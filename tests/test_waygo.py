@@ -16,11 +16,12 @@ SKILL_ROOT = Path(__file__).resolve().parent.parent
 SCRIPTS_DIR = SKILL_ROOT / "scripts"
 sys.path.insert(0, str(SCRIPTS_DIR))
 
-from lib import amap, feishu_auth, rail12306
+from lib import amap, feishu_auth, journal, photos, rail12306
 from lib.deeplinks import build_stop_nav_links, generate_links
 from lib.feishu import (
     FeishuClient,
     FeishuError,
+    auto_send_map_images_to_personal_dm,
     build_doc_lines,
     build_rich_doc_spec,
     build_sync_plan,
@@ -652,6 +653,7 @@ class WayGoTestSuite(unittest.TestCase):
         # Verify links in Docx runs are properly percent-encoded for Feishu Docx v1 API
         spec_json = json.dumps(spec, ensure_ascii=False)
         self.assertIn("https%3A%2F%2Furi.amap.com%2F", spec_json)
+        self.assertIn("https%3A%2F%2Fwww.xiaohongshu.com%2Fsearch_result", spec_json)
         self.assertIn("https%3A%2F%2Ffeishu.cn%2Fbase%2Fapp_demo", spec_json)
         # Verify native Todo blocks preserve done states
         todo_blocks = [op["block"] for op in spec["ops"] if op["kind"] == "block" and op["block"].get("block_type") == 17]
@@ -664,6 +666,15 @@ class WayGoTestSuite(unittest.TestCase):
         self.assertIn("每日路线速览", card_json)
         self.assertIn("临海站 → 紫阳街酒店 → 台州府城墙", card_json)
         self.assertIn("📱 打开手机行程手账", card_json)
+        self.assertEqual(card["header"]["template"], "orange")
+
+        # When Route B EdgeOne H5 URL is published, card promotes H5 web button to primary
+        trip["journal"] = {"published_url": "https://waygo-trips.edgeone.app/t/abc1234567/"}
+        card_h5 = build_trip_card(trip)
+        action_btns = [el for el in card_h5["elements"] if el.get("tag") == "action"][0]["actions"]
+        self.assertEqual(action_btns[0]["text"]["content"], "✨ 打开手机互动手账网页")
+        self.assertEqual(action_btns[0]["type"], "primary")
+        self.assertEqual(action_btns[1]["type"], "default")
 
         # 3. Exercise FeishuClient.write_rich_doc (idempotent clear + callout + 3-step image + graceful fallback)
         client = FeishuClient("cli_demo", "sec_demo")
@@ -967,6 +978,42 @@ class WayGoTestSuite(unittest.TestCase):
             self.assertEqual(m_up.call_count, 2)
             self.assertEqual(m_send.call_count, 2)
 
+        # 4. Verify auto-push triggers ONLY for personal DM (open_id), skips group chat_id, and degrades gracefully
+        group_cfg = {"app_id": "cli_test", "app_secret": "sec_test", "chat_id": "oc_group", "receive_id_type": "chat_id"}
+        self.assertIsNone(auto_send_map_images_to_personal_dm(res["days"], group_cfg))
+        with (
+            mock.patch.object(FeishuClient, "upload_image", side_effect=["img_a", "img_b"]),
+            mock.patch.object(FeishuClient, "send_image", side_effect=[{"message_id": "m1"}, {"message_id": "m2"}]),
+        ):
+            auto_ok = auto_send_map_images_to_personal_dm(res["days"], cfg)
+            self.assertIsNotNone(auto_ok)
+            self.assertTrue(auto_ok["ok"])
+            self.assertTrue(auto_ok["auto"])
+            self.assertEqual(auto_ok["count"], 2)
+        with mock.patch.object(FeishuClient, "upload_image", side_effect=FeishuError("missing im:resource")):
+            auto_fb = auto_send_map_images_to_personal_dm(res["days"], cfg)
+            self.assertIsNotNone(auto_fb)
+            self.assertFalse(auto_fb["ok"])
+            self.assertTrue(auto_fb["skipped"])
+
+        # 5. Verify multi-target feishu sync gracefully skips calendar permission errors so doc/bitable/card still succeed
+        cal_trip = create_trip("日历降级测试", "上海", "泉州", "2027-01-04", "2027-01-07", trip_id="qz-cal-fb")
+        cal_trip["reminders"] = [{"key": "r1", "title": "出发", "start_time": "2027-01-04T10:00:00+08:00"}]
+        with (
+            mock.patch.object(FeishuClient, "upsert_calendar_event", side_effect=FeishuError("calendar scope pending")),
+            mock.patch.object(FeishuClient, "create_document", return_value=("doc_ok", "https://feishu.cn/docx/doc_ok")),
+            mock.patch.object(FeishuClient, "write_rich_doc", return_value={"blocks_written": 3, "images_embedded": 0, "images_skipped": 0, "replaced_existing": False}),
+            mock.patch.object(FeishuClient, "create_bitable_app", return_value=("bt_ok", "https://feishu.cn/base/bt_ok")),
+            mock.patch.object(FeishuClient, "create_bitable_table", return_value="tbl_1"),
+            mock.patch.object(FeishuClient, "add_bitable_records", return_value=0),
+            mock.patch.object(FeishuClient, "send_card", return_value={"message_id": "om_card_ok"}),
+        ):
+            partial = sync_trip_to_feishu(cal_trip, cfg, targets=["calendar", "doc", "bitable", "card"], dry_run=False)
+            self.assertTrue(partial["synced"]["calendar"]["skipped"])
+            self.assertEqual(partial["synced"]["doc"]["doc_id"], "doc_ok")
+            self.assertEqual(partial["synced"]["bitable"]["app_token"], "bt_ok")
+            self.assertEqual(partial["synced"]["card"]["message_id"], "om_card_ok")
+
     def test_mbti_planning_style_inheritance_formatting_map_and_feishu_doc(self) -> None:
         # 1. Default profile style is 'flexible' (also covers legacy profiles without the key)
         self.assertEqual(load_profile()["planning_style"], "flexible")
@@ -1112,6 +1159,96 @@ class WayGoTestSuite(unittest.TestCase):
         self.assertEqual(prof_after["default_pace"], "relaxed")
         self.assertEqual(prof_after["planning_style"], "p")
         self.assertIn("不吃香菜", prof_after["dietary_restrictions"])
+
+    def test_photos_mobile_journal_posters_and_edgeone_publish(self) -> None:
+        # 1. Clean query extraction & Xiaohongshu real-photo search URL
+        qs = photos.extract_photo_queries("返回古城吃斯丹姜母鸭（总店）", place="泉州斯丹姜母鸭", city="泉州")
+        self.assertTrue(any("姜母鸭" in q for q in qs))
+        xhs = photos.build_xiaohongshu_search_url("泉州开元寺", city="泉州")
+        self.assertIn("xiaohongshu.com/search_result", xhs)
+
+        # 2. Build mobile journal H5 + per-day vertical posters with mocked real photo fetch
+        trip = create_trip(
+            "上海→泉州漫游",
+            "上海",
+            "泉州",
+            "2027-01-04",
+            "2027-01-05",
+            companion="couple",
+            travelers=["我", "搭子"],
+            budget_cny=3200,
+            trip_id="qz-journal-test",
+        )
+        trip["itinerary"] = [
+            {
+                "date": "2027-01-04",
+                "theme": "古城夜色与炖牛排",
+                "plan_b": "非遗馆 + 老茶馆听南音",
+                "items": [
+                    {"time": "16:42", "type": "station", "title": "泉州南站", "lat": 24.81, "lng": 118.59},
+                    {"time": "18:00", "type": "spot", "title": "泉州开元寺", "place": "泉州开元寺", "note": "看东西双塔", "lat": 24.914, "lng": 118.582},
+                    {"time": "19:30", "type": "food", "title": "斯丹姜母鸭", "place": "泉州斯丹姜母鸭", "note": "麻油老姜慢炖", "lat": 24.908, "lng": 118.587},
+                ],
+            }
+        ]
+        trip["packing_checklist"] = {"证件": [{"item": "身份证", "done": False}]}
+        save_trip(trip)
+
+        fake_jpg_path = Path(self._tmp.name) / "kaiyuan.jpg"
+        fake_jpg_bytes = b"\xff\xd8\xff\xe0" + b"\x00" * 1200
+        fake_jpg_path.write_bytes(fake_jpg_bytes)
+        fake_photo = {
+            "url": "https://bkimg.cdn.bcebos.com/pic/demo.jpg",
+            "source": "baike",
+            "matched_title": "泉州开元寺",
+            "local_path": str(fake_jpg_path),
+            "data_uri": "data:image/jpeg;base64,/9j/4AAQ",
+        }
+        with (
+            mock.patch.object(photos, "resolve_stop_photo", return_value=fake_photo),
+            mock.patch.object(journal, "capture_vertical_poster_png", return_value=(False, "test_mock")),
+        ):
+            j_res = journal.render_trip_journal(
+                trip,
+                allow_network_geocode=False,
+                allow_network_photos=True,
+                render_posters=True,
+            )
+        self.assertTrue(j_res["ok"])
+        self.assertEqual(j_res["day_count"], 1)
+        self.assertGreaterEqual(j_res["photos_attached"], 2)
+        h5_html = Path(j_res["html_path"]).read_text(encoding="utf-8")
+        self.assertIn("data:image/jpeg;base64,/9j/4AAQ", h5_html)
+        self.assertIn("xiaohongshu.com/search_result", h5_html)
+        self.assertIn("uri.amap.com/marker", h5_html)
+        self.assertTrue(Path(j_res["posters"][0]["png_path"]).read_bytes().startswith(b"\x89PNG\r\n\x1a\n"))
+
+        # 3. Route B: Tencent Cloud EdgeOne Pages setup & publish flow (mocked CLI)
+        setup_res = journal.setup_publish_provider("edgeone", edgeone_project="waygo-demo")
+        self.assertTrue(setup_res["ok"])
+        self.assertEqual(load_config()["publish"]["provider"], "edgeone")
+        self.assertEqual(load_config()["publish"]["edgeone_project"], "waygo-demo")
+
+        fake_proc = mock.Mock(returncode=0, stdout="Deploy succeeded!\nProduction URL: https://waygo-demo.edgeone.app\n", stderr="")
+        with (
+            mock.patch.object(journal, "detect_edgeone_cli", return_value={"installed": True, "edgeone_bin": "/usr/local/bin/edgeone", "npx_available": False, "npx_bin": ""}),
+            mock.patch.object(journal.subprocess, "run", return_value=fake_proc) as m_run,
+        ):
+            pub_res = journal.publish_trip_journal(trip, j_res["html_path"])
+        self.assertTrue(pub_res["ok"])
+        self.assertEqual(pub_res["provider"], "edgeone")
+        self.assertTrue(pub_res["url"].startswith("https://waygo-demo.edgeone.app/t/"))
+        self.assertEqual(trip["journal"]["published_url"], pub_res["url"])
+        self.assertEqual(m_run.call_count, 1)
+        # Re-publishing preserves the exact same share_token URL
+        token_first = pub_res["share_token"]
+        with (
+            mock.patch.object(journal, "detect_edgeone_cli", return_value={"installed": True, "edgeone_bin": "/usr/local/bin/edgeone", "npx_available": False, "npx_bin": ""}),
+            mock.patch.object(journal.subprocess, "run", return_value=fake_proc),
+        ):
+            pub_res2 = journal.publish_trip_journal(trip, j_res["html_path"])
+        self.assertEqual(pub_res2["share_token"], token_first)
+        self.assertEqual(pub_res2["url"], pub_res["url"])
 
 
 if __name__ == "__main__":

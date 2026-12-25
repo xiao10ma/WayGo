@@ -20,6 +20,7 @@ from lib.deeplinks import generate_links
 from lib.domestic import domestic_search, domestic_status
 from lib.feishu import (
     FeishuError,
+    auto_send_map_images_to_personal_dm,
     build_trip_card,
     cleanup_feishu_calendar,
     send_map_image_to_feishu,
@@ -29,6 +30,12 @@ from lib.feishu import (
 from lib.feishu_auth import begin_qr_registration, poll_qr_registration
 from lib.guides import travel_guides
 from lib.itinerary import patch_itinerary
+from lib.journal import (
+    detect_edgeone_cli,
+    publish_trip_journal,
+    render_trip_journal,
+    setup_publish_provider,
+)
 from lib.pricing import (
     compare_offpeak_windows,
     compare_quotes,
@@ -573,9 +580,9 @@ def cmd_map(args: argparse.Namespace) -> None:
             planning_style=planning_style,
         )
 
+    cfg = load_config()
+    day_entries = [d for d in res.get("days", []) if d.get("png_path")]
     if args.send_feishu:
-        cfg = load_config()
-        day_entries = [d for d in res.get("days", []) if d.get("png_path")]
         if day_entries:
             res["feishu_send"] = send_map_images_to_feishu(
                 day_entries,
@@ -588,8 +595,102 @@ def cmd_map(args: argparse.Namespace) -> None:
                 cfg["feishu"],
                 dry_run=not args.confirm,
             )
+    elif not getattr(args, "no_feishu", False) and not args.no_png:
+        targets_to_push = day_entries or ([res["png_path"]] if res.get("png_path") else [])
+        auto_res = auto_send_map_images_to_personal_dm(targets_to_push, cfg["feishu"])
+        if auto_res is not None:
+            res["feishu_send"] = auto_res
 
     _emit(res)
+
+
+def cmd_journal(args: argparse.Namespace) -> None:
+    """Generate warm mobile travel journal H5 + vertical per-day photo posters (+ optional EdgeOne publish & Feishu push)."""
+    trip = load_trip(args.trip)
+    cfg = load_config()
+    res = render_trip_journal(
+        trip,
+        allow_network_geocode=not args.no_geocode,
+        allow_network_photos=not args.no_photos,
+        render_posters=not args.no_poster,
+        day_filter=args.day,
+        planning_style=args.planning_style,
+    )
+
+    # Route B: publish interactive H5 when explicitly asked or when a provider is configured (unless --no-publish)
+    pub_cfg = cfg.get("publish") or {}
+    should_publish = bool(args.publish) or (bool(pub_cfg.get("provider")) and not args.no_publish)
+    if should_publish:
+        pub_res = publish_trip_journal(trip, res["html_path"], publish_cfg=pub_cfg)
+        res["publish"] = pub_res
+        if pub_res.get("ok") and pub_res.get("url"):
+            res["published_url"] = pub_res["url"]
+
+    save_trip(trip)
+
+    # Route A + B delivery to Feishu
+    poster_entries = [p for p in res.get("posters", []) if p.get("png_path")]
+    if args.send_feishu:
+        if poster_entries:
+            res["feishu_send"] = send_map_images_to_feishu(
+                poster_entries,
+                cfg["feishu"],
+                dry_run=not args.confirm,
+            )
+        if res.get("published_url") and args.confirm:
+            res["feishu_card"] = sync_trip_to_feishu(
+                trip,
+                cfg["feishu"],
+                targets=["card"],
+                dry_run=False,
+                extra_note="✨ 手机互动手账网页已发布，点上方按钮可直接打开带实拍图与地图的网页版！",
+            )
+            save_trip(trip)
+    elif not getattr(args, "no_feishu", False) and poster_entries:
+        auto_res = auto_send_map_images_to_personal_dm(poster_entries, cfg["feishu"])
+        if auto_res is not None:
+            res["feishu_send"] = auto_res
+        if res.get("published_url") and auto_res and auto_res.get("ok"):
+            try:
+                res["feishu_card"] = sync_trip_to_feishu(
+                    trip,
+                    cfg["feishu"],
+                    targets=["card"],
+                    dry_run=False,
+                    extra_note="✨ 手机互动手账网页已上线（国内秒开），点上方按钮即可在手机打开！",
+                )
+                save_trip(trip)
+            except FeishuError as exc:
+                res["feishu_card_warning"] = str(exc)
+
+    _emit(res)
+
+
+def cmd_publish(args: argparse.Namespace) -> None:
+    """Inspect or configure Route B static H5 publishing (Tencent Cloud EdgeOne Pages or custom command)."""
+    if args.action == "status":
+        cfg = load_config().get("publish") or {}
+        _emit(
+            {
+                "configured": bool(cfg.get("provider")),
+                "provider": cfg.get("provider", ""),
+                "edgeone_project": cfg.get("edgeone_project", ""),
+                "edgeone_env": cfg.get("edgeone_env", "production"),
+                "base_url": cfg.get("base_url", ""),
+                "edgeone_cli": detect_edgeone_cli(),
+            }
+        )
+    elif args.action == "setup":
+        res = setup_publish_provider(
+            provider=args.provider,
+            edgeone_project=args.project or "",
+            edgeone_env=args.env or "production",
+            edgeone_token=args.token or "",
+            custom_command=args.custom_command or "",
+            base_url=args.base_url or "",
+            run_login=bool(args.login),
+        )
+        _emit(res)
 
 
 def cmd_feishu(args: argparse.Namespace) -> None:
@@ -1001,9 +1102,48 @@ def build_parser() -> argparse.ArgumentParser:
     )
     s_map.add_argument("--no-geocode", action="store_true", help="跳过在线地理编码，仅使用已有 lat/lng")
     s_map.add_argument("--no-png", action="store_true", help="仅生成交互式 HTML，不截 PNG 图")
-    s_map.add_argument("--send-feishu", action="store_true", help="按天将地图 PNG 上传并依次发送到飞书（默认 Dry-run，加 --confirm 执行）")
+    s_map.add_argument("--no-feishu", action="store_true", help="跳过自动推送到飞书个人私聊（默认已绑个人飞书时自动发图）")
+    s_map.add_argument("--send-feishu", action="store_true", help="显式按天将地图 PNG 上传并依次发送到飞书（群聊默认 Dry-run，加 --confirm 执行）")
     s_map.add_argument("--confirm", action="store_true", help="确认发送地图图片到飞书")
     s_map.set_defaults(func=cmd_map)
+
+    # journal (warm mobile photo travel journal H5 + per-day vertical posters + optional EdgeOne publish)
+    s_jrn = sub.add_parser(
+        "journal",
+        help="生成带景点/美食实拍图的暖色手机漫游手账（竖屏手账海报图 + 可交互手机 H5，支持腾讯云 EdgeOne 一键发布与飞书直发）",
+    )
+    s_jrn.add_argument("--trip", required=True, help="已建档的 trip_id")
+    s_jrn.add_argument("--day", type=int, help="仅生成指定天数的竖屏海报（如 --day 1）")
+    s_jrn.add_argument(
+        "--planning-style",
+        choices=["j", "flexible", "p"],
+        help="覆盖本次手账的时间展示风格",
+    )
+    s_jrn.add_argument("--no-photos", action="store_true", help="跳过在线拉取景点/美食实拍图")
+    s_jrn.add_argument("--no-poster", action="store_true", help="仅生成手机互动 H5，不截竖屏海报 PNG")
+    s_jrn.add_argument("--no-geocode", action="store_true", help="跳过在线地理编码")
+    s_jrn.add_argument("--publish", action="store_true", help="发布手机互动 H5 到腾讯云 EdgeOne Pages / 自定义托管")
+    s_jrn.add_argument("--no-publish", action="store_true", help="即使已配置托管也跳过本次发布")
+    s_jrn.add_argument("--no-feishu", action="store_true", help="跳过自动推送手账海报到飞书个人私聊")
+    s_jrn.add_argument("--send-feishu", action="store_true", help="显式按天推送竖屏手账海报到飞书（加 --confirm 执行）")
+    s_jrn.add_argument("--confirm", action="store_true", help="确认发送到飞书")
+    s_jrn.set_defaults(func=cmd_journal)
+
+    # publish (configure Tencent Cloud EdgeOne Pages or custom static host for Route B)
+    s_pub = sub.add_parser("publish", help="配置或查看手机手账网页托管（推荐国内秒开的腾讯云 EdgeOne Pages）")
+    pub_sub = s_pub.add_subparsers(dest="action", required=True)
+    pub_st = pub_sub.add_parser("status", help="查看当前网页托管配置与 EdgeOne CLI 状态")
+    pub_st.set_defaults(func=cmd_publish)
+
+    pub_set = pub_sub.add_parser("setup", help="一键配置腾讯云 EdgeOne Pages 或自定义上传命令")
+    pub_set.add_argument("--provider", choices=["edgeone", "custom"], default="edgeone")
+    pub_set.add_argument("--project", default="waygo-trips", help="EdgeOne Pages 项目名（默认 waygo-trips）")
+    pub_set.add_argument("--env", default="production", choices=["production", "preview"])
+    pub_set.add_argument("--token", help="可选：EdgeOne API Token（无界面环境使用）")
+    pub_set.add_argument("--custom-command", help="custom 模式下的上传命令模板，支持 {dir}/{html}/{slug}/{trip_id}")
+    pub_set.add_argument("--base-url", help="自定义域名或公开访问根 URL（如 https://trips.example.com）")
+    pub_set.add_argument("--login", action="store_true", help="配置后立即调用 edgeone login 弹出浏览器扫码登录")
+    pub_set.set_defaults(func=cmd_publish)
 
     # feishu
     s_fs = sub.add_parser("feishu", help="飞书三件套 Dry-run 预览、幂等同步与清理")

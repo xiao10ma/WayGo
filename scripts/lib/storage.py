@@ -46,6 +46,14 @@ DEFAULT_CONFIG: dict[str, Any] = {
         "folder_token": "",
         "base_url": "https://open.feishu.cn",
     },
+    "publish": {
+        "provider": "",  # edgeone | custom
+        "edgeone_project": "waygo-trips",
+        "edgeone_env": "production",
+        "edgeone_token": "",
+        "custom_command": "",
+        "base_url": "",
+    },
 }
 
 
@@ -283,6 +291,8 @@ def load_config() -> dict[str, Any]:
     cfg["amap_api_key"] = stored.get("amap_api_key", "")
     if isinstance(stored.get("feishu"), dict):
         cfg["feishu"].update(stored["feishu"])
+    if isinstance(stored.get("publish"), dict):
+        cfg["publish"].update(stored["publish"])
 
     # Environment variable overrides take highest precedence.
     env_map = {
@@ -294,6 +304,11 @@ def load_config() -> dict[str, Any]:
         "FEISHU_RECEIVE_ID_TYPE": ("feishu", "receive_id_type"),
         "FEISHU_FOLDER_TOKEN": ("feishu", "folder_token"),
         "FEISHU_BASE_URL": ("feishu", "base_url"),
+        "WAYGO_PUBLISH_PROVIDER": ("publish", "provider"),
+        "WAYGO_EDGEONE_PROJECT": ("publish", "edgeone_project"),
+        "WAYGO_EDGEONE_ENV": ("publish", "edgeone_env"),
+        "EDGEONE_API_TOKEN": ("publish", "edgeone_token"),
+        "WAYGO_PUBLISH_BASE_URL": ("publish", "base_url"),
     }
     for env_key, keys in env_map.items():
         val = os.environ.get(env_key)
@@ -323,7 +338,9 @@ def capability_status() -> dict[str, Any]:
     """Inspect which progressive capability tiers are currently enabled."""
     cfg = load_config()
     feishu = cfg.get("feishu", {})
+    pub = cfg.get("publish", {})
     feishu_ready = bool(feishu.get("app_id") and feishu.get("app_secret"))
+    publish_provider = str(pub.get("provider") or "").strip()
     return {
         "waygo_home": str(get_waygo_home()),
         "core_tier": True,
@@ -333,6 +350,10 @@ def capability_status() -> dict[str, Any]:
         "feishu_app_id": mask_secret(feishu.get("app_id", "")),
         "feishu_chat_configured": bool(feishu.get("chat_id")),
         "feishu_calendar_id": feishu.get("calendar_id", "primary"),
+        "publish_tier": bool(publish_provider),
+        "publish_provider": publish_provider,
+        "publish_project": pub.get("edgeone_project", "") if publish_provider == "edgeone" else "",
+        "publish_base_url": pub.get("base_url", ""),
     }
 
 

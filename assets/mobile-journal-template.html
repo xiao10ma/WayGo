@@ -1,0 +1,1343 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="UTF-8" />
+<meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no, viewport-fit=cover" />
+<title>WayGo 漫游手账</title>
+<link rel="stylesheet" href="https://unpkg.com/leaflet@1.9.4/dist/leaflet.css" crossorigin="" />
+<style>
+  :root {
+    --paper: #fbf6ee;
+    --paper-deep: #f4eadc;
+    --card: #fffdf9;
+    --ink: #342721;
+    --ink-soft: #66544a;
+    --muted: #938074;
+    --line: #eee1d2;
+    --terracotta: #de7356;
+    --terracotta-soft: #fdf0eb;
+    --sage: #449483;
+    --sage-soft: #e7f4f0;
+    --honey: #d8902e;
+    --honey-soft: #fdf3df;
+    --twilight: #507391;
+    --twilight-soft: #e8eff5;
+    --plum: #8d6b8e;
+    --shadow-card: 0 8px 24px rgba(105, 65, 38, 0.075);
+    --shadow-hero: 0 14px 34px rgba(176, 94, 58, 0.16);
+    --radius-lg: 22px;
+    --radius-md: 16px;
+  }
+
+  * { box-sizing: border-box; margin: 0; padding: 0; -webkit-tap-highlight-color: transparent; }
+
+  body {
+    font-family: -apple-system, BlinkMacSystemFont, "PingFang SC", "Hiragino Sans GB", "Noto Sans CJK SC", "Microsoft YaHei", sans-serif;
+    background-color: var(--paper);
+    background-image: radial-gradient(rgba(168, 126, 92, 0.13) 1px, transparent 1px);
+    background-size: 18px 18px;
+    color: var(--ink);
+    min-height: 100vh;
+    line-height: 1.55;
+    -webkit-font-smoothing: antialiased;
+  }
+
+  .app-shell {
+    max-width: 520px;
+    margin: 0 auto;
+    padding: 14px 14px 44px;
+  }
+
+  /* Poster mode locks clean 430px vertical mobile journal canvas */
+  body.poster-mode {
+    background-color: var(--paper);
+    overflow: hidden;
+    width: 430px;
+  }
+  body.poster-mode .app-shell {
+    width: 100%;
+    max-width: 430px;
+    padding: 14px 14px 20px;
+  }
+  body.poster-mode .tabs-wrap,
+  body.poster-mode .nav-actions,
+  body.poster-mode .interactive-only {
+    display: none !important;
+  }
+
+  /* Warm Editorial Hero Cover (with optional real destination photo backdrop!) */
+  .hero-card {
+    position: relative;
+    overflow: hidden;
+    border-radius: 26px;
+    padding: 20px 20px 18px;
+    background: linear-gradient(135deg, #f3a17c 0%, #e47d5e 46%, #d96f55 100%);
+    background-size: cover;
+    background-position: center;
+    color: #fffaf4;
+    box-shadow: var(--shadow-hero);
+  }
+  .hero-card.has-photo::before {
+    content: "";
+    position: absolute;
+    inset: 0;
+    width: auto;
+    height: auto;
+    border-radius: 0;
+    top: 0;
+    right: 0;
+    background: linear-gradient(160deg, rgba(58, 30, 20, 0.28) 0%, rgba(148, 66, 42, 0.48) 54%, rgba(40, 22, 16, 0.72) 100%);
+    pointer-events: none;
+  }
+  .hero-card::before {
+    content: "";
+    position: absolute;
+    width: 190px;
+    height: 190px;
+    border-radius: 50%;
+    background: radial-gradient(circle, rgba(255, 240, 214, 0.34) 0%, rgba(255, 240, 214, 0) 72%);
+    top: -64px;
+    right: -40px;
+    pointer-events: none;
+  }
+  .hero-card::after {
+    content: "";
+    position: absolute;
+    width: 150px;
+    height: 150px;
+    border-radius: 50%;
+    background: radial-gradient(circle, rgba(255, 224, 184, 0.22) 0%, rgba(255, 224, 184, 0) 72%);
+    bottom: -60px;
+    left: -30px;
+    pointer-events: none;
+  }
+  .hero-top {
+    position: relative;
+    z-index: 2;
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 8px;
+    margin-bottom: 10px;
+  }
+  .brand-stamp {
+    display: inline-flex;
+    align-items: center;
+    gap: 6px;
+    background: rgba(255, 250, 244, 0.22);
+    border: 1px solid rgba(255, 250, 244, 0.34);
+    backdrop-filter: blur(6px);
+    padding: 4px 11px;
+    border-radius: 999px;
+    font-size: 11px;
+    font-weight: 700;
+    letter-spacing: 0.04em;
+  }
+  .day-counter-pill {
+    font-size: 11px;
+    font-weight: 700;
+    background: rgba(58, 35, 25, 0.22);
+    padding: 4px 10px;
+    border-radius: 999px;
+  }
+  .hero-title {
+    position: relative;
+    z-index: 2;
+    font-size: 23px;
+    font-weight: 800;
+    letter-spacing: 0.01em;
+    line-height: 1.28;
+    margin-bottom: 6px;
+  }
+  .hero-subtitle {
+    position: relative;
+    z-index: 2;
+    font-size: 13px;
+    color: rgba(255, 249, 242, 0.92);
+    line-height: 1.5;
+    margin-bottom: 14px;
+  }
+
+  /* Boarding-pass / ticket stub bar */
+  .ticket-stub {
+    position: relative;
+    z-index: 2;
+    background: rgba(255, 252, 247, 0.95);
+    color: var(--ink);
+    border-radius: 16px;
+    padding: 11px 14px;
+    display: flex;
+    flex-direction: column;
+    gap: 7px;
+    box-shadow: 0 6px 16px rgba(96, 44, 24, 0.14);
+  }
+  .ticket-route {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 10px;
+  }
+  .ticket-city {
+    font-size: 15px;
+    font-weight: 800;
+    color: var(--ink);
+  }
+  .ticket-arrow {
+    flex: 1;
+    display: flex;
+    align-items: center;
+    justify-content: center;
+    gap: 6px;
+    color: var(--terracotta);
+    font-size: 11px;
+    font-weight: 700;
+  }
+  .ticket-dash {
+    flex: 1;
+    height: 0;
+    border-top: 1.5px dashed #e7c8b4;
+  }
+  .ticket-meta {
+    display: flex;
+    flex-wrap: wrap;
+    gap: 6px 10px;
+    font-size: 11.5px;
+    color: var(--ink-soft);
+    padding-top: 6px;
+    border-top: 1px dashed var(--line);
+  }
+  .ticket-meta-item {
+    display: inline-flex;
+    align-items: center;
+    gap: 4px;
+    font-weight: 600;
+  }
+
+  /* Poster Day Hero Variant */
+  .poster-day-banner {
+    margin-top: 12px;
+    background: linear-gradient(120deg, #fffaf2 0%, #fcefe1 100%);
+    border: 1px solid #efd8c2;
+    border-radius: 18px;
+    padding: 12px 14px;
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 10px;
+    box-shadow: var(--shadow-card);
+  }
+  .poster-day-banner > div:first-child {
+    min-width: 0;
+    flex: 1;
+  }
+  .poster-day-tag {
+    display: inline-flex;
+    align-items: center;
+    gap: 5px;
+    font-size: 11px;
+    font-weight: 800;
+    color: #fff;
+    background: var(--terracotta);
+    padding: 3px 10px;
+    border-radius: 999px;
+    margin-bottom: 4px;
+  }
+  .poster-day-theme {
+    font-size: 15px;
+    font-weight: 800;
+    color: var(--ink);
+    line-height: 1.38;
+  }
+
+  /* Sticky Mobile Tabs */
+  .tabs-wrap {
+    position: sticky;
+    top: 0;
+    z-index: 900;
+    margin: 12px -14px 12px;
+    padding: 8px 14px;
+    background: rgba(251, 246, 238, 0.92);
+    backdrop-filter: blur(10px);
+    border-bottom: 1px solid rgba(235, 220, 203, 0.7);
+  }
+  .tabs-scroll {
+    display: flex;
+    gap: 8px;
+    overflow-x: auto;
+    scrollbar-width: none;
+  }
+  .tabs-scroll::-webkit-scrollbar { display: none; }
+  .tab-btn {
+    flex-shrink: 0;
+    border: 1px solid #ead9c7;
+    background: var(--card);
+    color: var(--ink-soft);
+    border-radius: 999px;
+    padding: 7px 14px;
+    font-size: 12.5px;
+    font-weight: 700;
+    cursor: pointer;
+    transition: all 0.18s ease;
+    display: inline-flex;
+    align-items: center;
+    gap: 5px;
+  }
+  .tab-btn.active {
+    background: var(--ink);
+    border-color: var(--ink);
+    color: #fffaf4;
+    box-shadow: 0 5px 14px rgba(52, 39, 33, 0.2);
+  }
+  .tab-dot {
+    width: 7px;
+    height: 7px;
+    border-radius: 50%;
+    display: inline-block;
+  }
+
+  /* Day Intro Header */
+  .day-intro {
+    margin: 12px 2px 10px;
+    display: flex;
+    flex-direction: column;
+    gap: 4px;
+  }
+  .day-intro-kicker {
+    display: inline-flex;
+    align-items: center;
+    gap: 7px;
+    font-size: 12px;
+    font-weight: 700;
+    color: var(--terracotta);
+  }
+  .day-intro-title {
+    font-size: 17px;
+    font-weight: 800;
+    color: var(--ink);
+    line-height: 1.38;
+  }
+
+  /* Framed Cozy Map Card */
+  .map-card {
+    position: relative;
+    margin-top: 10px;
+    margin-bottom: 14px;
+    background: #f2ebe1;
+    border: 1px solid #e9dac8;
+    border-radius: var(--radius-lg);
+    overflow: hidden;
+    box-shadow: var(--shadow-card);
+    height: 235px;
+  }
+  body.poster-mode .map-card {
+    height: 220px;
+  }
+  #map {
+    width: 100%;
+    height: 100%;
+  }
+  .leaflet-tile-pane {
+    filter: grayscale(0.2) sepia(0.11) brightness(1.02) contrast(1.03);
+  }
+  #route-overlay {
+    position: absolute;
+    top: 0;
+    left: 0;
+    pointer-events: none;
+    overflow: visible;
+  }
+  #fallback-svg {
+    width: 100%;
+    height: 100%;
+    display: none;
+    background: radial-gradient(circle at 24% 20%, #fffbf4 0%, #f3e8da 100%);
+  }
+  .map-badge {
+    position: absolute;
+    left: 10px;
+    top: 10px;
+    z-index: 600;
+    background: rgba(255, 252, 247, 0.94);
+    border: 1px solid #ecdac7;
+    border-radius: 999px;
+    padding: 4px 10px;
+    font-size: 11px;
+    font-weight: 700;
+    color: var(--ink-soft);
+    box-shadow: 0 4px 12px rgba(96, 62, 38, 0.1);
+  }
+  .suburban-pill {
+    position: absolute;
+    right: 10px;
+    bottom: 10px;
+    z-index: 620;
+    background: rgba(255, 253, 249, 0.96);
+    border: 1.5px solid #bfd3e4;
+    border-radius: 12px;
+    padding: 5px 10px;
+    font-size: 11px;
+    font-weight: 700;
+    color: #324f68;
+    display: inline-flex;
+    align-items: center;
+    gap: 6px;
+    box-shadow: 0 4px 14px rgba(64, 88, 112, 0.14);
+  }
+  .suburban-pill-num {
+    background: var(--twilight);
+    color: #fff;
+    padding: 1px 6px;
+    border-radius: 999px;
+    font-size: 10px;
+  }
+  .map-pin {
+    width: 26px;
+    height: 26px;
+    border-radius: 50%;
+    color: #fff;
+    font-size: 12px;
+    font-weight: 800;
+    display: flex;
+    align-items: center;
+    justify-content: center;
+    border: 2.5px solid #fffdf9;
+    box-shadow: 0 4px 12px rgba(58, 39, 28, 0.28);
+  }
+  .map-label-chip {
+    background: rgba(255, 253, 249, 0.95);
+    color: var(--ink);
+    border: 1px solid #ead8c5;
+    border-radius: 999px;
+    padding: 2px 8px;
+    font-size: 10.5px;
+    font-weight: 700;
+    white-space: nowrap;
+    box-shadow: 0 3px 10px rgba(90, 56, 34, 0.14);
+  }
+
+  /* Warm Stop Journal Cards (with real attraction & food photography!) */
+  .stops-stack {
+    display: flex;
+    flex-direction: column;
+    gap: 0;
+  }
+  .stop-card {
+    background: var(--card);
+    border: 1px solid #efe2d3;
+    border-radius: 20px;
+    overflow: hidden;
+    box-shadow: var(--shadow-card);
+    transition: transform 0.15s ease, border-color 0.15s ease;
+  }
+  .stop-card-body {
+    padding: 13px 14px;
+  }
+  .stop-photo-wrap {
+    position: relative;
+    width: 100%;
+    height: 162px;
+    overflow: hidden;
+    background: #f0e4d5;
+  }
+  body.poster-mode .stop-photo-wrap {
+    height: 152px;
+  }
+  .stop-photo {
+    width: 100%;
+    height: 100%;
+    object-fit: cover;
+    display: block;
+  }
+  .stop-photo-scrim {
+    position: absolute;
+    inset: 0;
+    background: linear-gradient(180deg, rgba(35, 22, 16, 0.16) 0%, rgba(35, 22, 16, 0) 45%, rgba(35, 22, 16, 0.34) 100%);
+    pointer-events: none;
+  }
+  .stop-photo-badge {
+    position: absolute;
+    left: 10px;
+    top: 10px;
+    display: inline-flex;
+    align-items: center;
+    gap: 6px;
+    background: rgba(255, 252, 247, 0.92);
+    backdrop-filter: blur(6px);
+    padding: 3px 10px 3px 4px;
+    border-radius: 999px;
+    font-size: 11px;
+    font-weight: 800;
+    color: var(--ink);
+    box-shadow: 0 4px 12px rgba(45, 28, 18, 0.18);
+  }
+  .stop-photo-num {
+    width: 21px;
+    height: 21px;
+    border-radius: 50%;
+    color: #fff;
+    font-size: 11px;
+    font-weight: 800;
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+  }
+  .stop-photo-time {
+    position: absolute;
+    right: 10px;
+    top: 10px;
+    background: rgba(42, 28, 22, 0.68);
+    backdrop-filter: blur(6px);
+    color: #fffaf4;
+    padding: 3px 9px;
+    border-radius: 999px;
+    font-size: 11px;
+    font-weight: 700;
+    font-variant-numeric: tabular-nums;
+  }
+  .nav-btn.xhs {
+    background: #fff0f2;
+    color: #d62c47;
+    border-color: #f8c6ce;
+  }
+  .stop-card.active {
+    border-color: var(--terracotta);
+    box-shadow: 0 10px 26px rgba(222, 115, 86, 0.18);
+  }
+  .stop-head {
+    display: flex;
+    align-items: flex-start;
+    gap: 10px;
+  }
+  .stop-num {
+    width: 26px;
+    height: 26px;
+    border-radius: 50%;
+    color: #fff;
+    font-size: 12px;
+    font-weight: 800;
+    display: flex;
+    align-items: center;
+    justify-content: center;
+    flex-shrink: 0;
+    margin-top: 1px;
+    box-shadow: 0 3px 8px rgba(84, 52, 32, 0.18);
+  }
+  .stop-main {
+    flex: 1;
+    min-width: 0;
+  }
+  .stop-meta-row {
+    display: flex;
+    align-items: center;
+    flex-wrap: wrap;
+    gap: 6px;
+    margin-bottom: 3px;
+  }
+  .stop-time-chip {
+    font-size: 11px;
+    font-weight: 800;
+    color: #8b5b3c;
+    background: #f8ece0;
+    padding: 1px 8px;
+    border-radius: 999px;
+    font-variant-numeric: tabular-nums;
+  }
+  .stop-type-chip {
+    font-size: 10.5px;
+    font-weight: 700;
+    padding: 1px 8px;
+    border-radius: 999px;
+  }
+  .type-station { background: var(--twilight-soft); color: #395975; }
+  .type-hotel { background: var(--honey-soft); color: #9a6016; }
+  .type-food { background: var(--terracotta-soft); color: #b94a30; }
+  .type-spot { background: var(--sage-soft); color: #2b7162; }
+
+  .stop-title {
+    font-size: 15px;
+    font-weight: 800;
+    color: var(--ink);
+    line-height: 1.38;
+  }
+  .stop-place {
+    font-size: 11.5px;
+    color: var(--muted);
+    margin-top: 2px;
+  }
+  .stop-note {
+    margin-top: 7px;
+    padding: 8px 10px;
+    background: #faf5ed;
+    border-left: 3px solid #e8cbb1;
+    border-radius: 0 10px 10px 0;
+    font-size: 12.5px;
+    color: var(--ink-soft);
+    line-height: 1.5;
+  }
+  .nav-actions {
+    margin-top: 9px;
+    display: flex;
+    align-items: center;
+    gap: 8px;
+    flex-wrap: wrap;
+  }
+  .nav-btn {
+    text-decoration: none;
+    display: inline-flex;
+    align-items: center;
+    gap: 4px;
+    font-size: 11.5px;
+    font-weight: 700;
+    padding: 5px 11px;
+    border-radius: 999px;
+    background: #fff5ee;
+    color: #c2573a;
+    border: 1px solid #f2cfc0;
+  }
+  .nav-btn.secondary {
+    background: #f6f2ec;
+    color: #6b5a50;
+    border-color: #e6dbce;
+  }
+
+  /* Transit connector between stop cards */
+  .leg-connector {
+    display: flex;
+    align-items: center;
+    gap: 8px;
+    padding: 5px 0 5px 25px;
+  }
+  .leg-stem {
+    width: 0;
+    height: 18px;
+    border-left: 2px dashed #dec6b0;
+  }
+  .leg-chip {
+    font-size: 11px;
+    font-weight: 700;
+    color: #9b6a48;
+    background: rgba(255, 250, 243, 0.92);
+    border: 1px dashed #e6ccb5;
+    padding: 2px 10px;
+    border-radius: 999px;
+  }
+
+  /* Sticky-note Rainy Plan B card */
+  .planb-note {
+    position: relative;
+    margin-top: 14px;
+    background: linear-gradient(135deg, #fff9ea 0%, #fdf1d5 100%);
+    border: 1px solid #eed6a4;
+    border-radius: 18px;
+    padding: 13px 15px;
+    box-shadow: 0 6px 18px rgba(173, 128, 42, 0.09);
+  }
+  .planb-tape {
+    position: absolute;
+    top: -8px;
+    left: 22px;
+    width: 58px;
+    height: 15px;
+    background: rgba(235, 190, 120, 0.52);
+    border-radius: 3px;
+    transform: rotate(-2deg);
+  }
+  .planb-title {
+    font-size: 12.5px;
+    font-weight: 800;
+    color: #8f5c16;
+    margin-bottom: 4px;
+    display: flex;
+    align-items: center;
+    gap: 6px;
+  }
+  .planb-body {
+    font-size: 12.5px;
+    color: #634922;
+    line-height: 1.5;
+  }
+
+  /* Packing Checklist & Budget/Reminders Panels */
+  .section-card {
+    background: var(--card);
+    border: 1px solid #efe2d3;
+    border-radius: 18px;
+    padding: 14px 15px;
+    margin-bottom: 12px;
+    box-shadow: var(--shadow-card);
+  }
+  .section-title {
+    font-size: 14.5px;
+    font-weight: 800;
+    color: var(--ink);
+    margin-bottom: 10px;
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+  }
+  .progress-bar-bg {
+    height: 7px;
+    background: #f1e5d7;
+    border-radius: 999px;
+    overflow: hidden;
+    margin-bottom: 12px;
+  }
+  .progress-bar-fill {
+    height: 100%;
+    background: linear-gradient(90deg, var(--sage) 0%, #66b8a5 100%);
+    border-radius: 999px;
+    transition: width 0.25s ease;
+  }
+  .check-group-title {
+    font-size: 12px;
+    font-weight: 800;
+    color: var(--terracotta);
+    margin: 10px 0 6px;
+  }
+  .check-item {
+    display: flex;
+    align-items: center;
+    gap: 10px;
+    padding: 9px 10px;
+    border-radius: 12px;
+    cursor: pointer;
+    font-size: 13.5px;
+    color: var(--ink);
+    border: 1px solid transparent;
+  }
+  .check-item:active { background: #faf2e8; }
+  .check-item.done {
+    color: var(--muted);
+    text-decoration: line-through;
+  }
+  .check-box {
+    width: 20px;
+    height: 20px;
+    border-radius: 6px;
+    border: 2px solid #d7bfa8;
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    flex-shrink: 0;
+    font-size: 12px;
+    color: #fff;
+    background: #fff;
+  }
+  .check-item.done .check-box {
+    background: var(--sage);
+    border-color: var(--sage);
+  }
+
+  .quote-item {
+    padding: 10px 12px;
+    border-radius: 14px;
+    background: #faf5ed;
+    border: 1px solid #eee0cf;
+    margin-bottom: 8px;
+  }
+  .quote-item:last-child { margin-bottom: 0; }
+  .quote-top {
+    display: flex;
+    justify-content: space-between;
+    align-items: center;
+    gap: 8px;
+    margin-bottom: 4px;
+  }
+  .quote-name { font-size: 13.5px; font-weight: 800; color: var(--ink); }
+  .quote-price { font-size: 15px; font-weight: 800; color: var(--terracotta); }
+  .quote-detail { font-size: 11.5px; color: var(--ink-soft); }
+  .win-badge {
+    font-size: 10px;
+    font-weight: 800;
+    padding: 2px 7px;
+    border-radius: 999px;
+    background: var(--sage-soft);
+    color: #256e5f;
+    margin-left: 5px;
+  }
+
+  .rem-item {
+    display: flex;
+    gap: 10px;
+    padding: 9px 0;
+    border-bottom: 1px dashed var(--line);
+  }
+  .rem-item:last-child { border-bottom: none; padding-bottom: 0; }
+  .rem-time {
+    font-size: 11px;
+    font-weight: 800;
+    color: var(--terracotta);
+    background: var(--terracotta-soft);
+    padding: 3px 8px;
+    border-radius: 8px;
+    white-space: nowrap;
+    height: fit-content;
+    font-variant-numeric: tabular-nums;
+  }
+  .rem-title { font-size: 13px; font-weight: 800; color: var(--ink); }
+  .rem-desc { font-size: 11.5px; color: var(--ink-soft); margin-top: 2px; }
+
+  .journal-footer {
+    margin-top: 18px;
+    text-align: center;
+    font-size: 11px;
+    color: var(--muted);
+    letter-spacing: 0.04em;
+  }
+
+  .panel { display: none; }
+  .panel.active { display: block; }
+</style>
+</head>
+<body>
+<div class="app-shell">
+  <section class="hero-card" id="hero-card"></section>
+  <div id="poster-banner-slot"></div>
+  <nav class="tabs-wrap" id="tabs-wrap"><div class="tabs-scroll" id="tabs-scroll"></div></nav>
+  <main id="main-panels"></main>
+  <footer class="journal-footer" id="journal-footer">WayGo 漫游手账 · 慢慢走，好好吃，祝旅途愉快 ✦</footer>
+</div>
+
+<script id="waygo-journal-data" type="application/json">__WAYGO_JOURNAL_DATA__</script>
+<script src="https://unpkg.com/leaflet@1.9.4/dist/leaflet.js" crossorigin=""></script>
+<script>
+(function () {
+  const DATA = JSON.parse(document.getElementById("waygo-journal-data").textContent || "{}");
+  const DAY_COLORS = ["#de7356", "#449483", "#d8902e", "#507391", "#8d6b8e", "#c95b72"];
+  const TYPE_META = {
+    station: { label: "高铁 / 车站", cls: "type-station", color: "#507391" },
+    train:   { label: "高铁 / 火车", cls: "type-station", color: "#507391" },
+    airport: { label: "机场 / 航班", cls: "type-station", color: "#507391" },
+    flight:  { label: "航班",        cls: "type-station", color: "#507391" },
+    hotel:   { label: "住宿锚点",    cls: "type-hotel",   color: "#d8902e" },
+    food:    { label: "地道美食",    cls: "type-food",    color: "#de7356" },
+    spot:    { label: "打卡漫游",    cls: "type-spot",    color: "#449483" },
+  };
+
+  const posterMode = Boolean(DATA.poster_mode);
+  const posterDayIdx = DATA.poster_day_index || 1;
+  if (posterMode) document.body.classList.add("poster-mode");
+
+  function esc(s) {
+    return String(s == null ? "" : s)
+      .replace(/&/g, "&amp;")
+      .replace(/</g, "&lt;")
+      .replace(/>/g, "&gt;")
+      .replace(/"/g, "&quot;");
+  }
+
+  function stopColor(stop, dayIdx) {
+    const t = stop.type || "spot";
+    if (TYPE_META[t]) return TYPE_META[t].color;
+    return DAY_COLORS[(dayIdx - 1) % DAY_COLORS.length];
+  }
+
+  // ---- 1. Render Warm Editorial Hero ----
+  const heroEl = document.getElementById("hero-card");
+  const days = DATA.days || [];
+  const totalDays = DATA.day_count || days.length || 1;
+  const dateRange = DATA.start_date && DATA.end_date
+    ? (DATA.start_date === DATA.end_date ? DATA.start_date : `${DATA.start_date} ~ ${DATA.end_date.slice(5)}`)
+    : "";
+
+  const heroSubtitle = posterMode
+    ? `愿今天阳光正好、胃口常开，沿着顺路动线慢慢逛 ✨`
+    : (DATA.subtitle || `从 ${DATA.origin || "出发地"} 出发，去 ${DATA.destination || "远方"} 慢慢走 ${totalDays} 天 ✨`);
+
+  const metaBits = [];
+  if (dateRange) metaBits.push(`📅 ${dateRange}`);
+  if (DATA.companion_label) metaBits.push(`👥 ${DATA.companion_label}`);
+  if (DATA.budget_cny) metaBits.push(`💰 预算 ¥${Math.round(DATA.budget_cny)}`);
+  if (DATA.hotel_anchor) metaBits.push(`🏨 ${DATA.hotel_anchor}`);
+
+  const coverSrc = (posterMode && days.find(d => d.day_index === posterDayIdx)?.cover_photo_src) || DATA.cover_photo_src || "";
+  if (coverSrc) {
+    heroEl.classList.add("has-photo");
+    heroEl.style.backgroundImage = `url("${coverSrc}")`;
+  }
+  heroEl.innerHTML = `
+    <div class="hero-top">
+      <span class="brand-stamp">✦ WAYGO 漫游手账</span>
+      <span class="day-counter-pill">${posterMode ? `Day ${posterDayIdx} / ${totalDays}` : `共 ${totalDays} 天`}</span>
+    </div>
+    <h1 class="hero-title">${esc(DATA.title || `${DATA.destination || "旅行"} 漫游手账`)}</h1>
+    <p class="hero-subtitle">${esc(heroSubtitle)}</p>
+    <div class="ticket-stub">
+      <div class="ticket-route">
+        <span class="ticket-city">${esc(DATA.origin || "出发")}</span>
+        <span class="ticket-arrow"><span class="ticket-dash"></span>✈︎ / 🚄<span class="ticket-dash"></span></span>
+        <span class="ticket-city">${esc(DATA.destination || "目的地")}</span>
+      </div>
+      ${metaBits.length ? `<div class="ticket-meta">${metaBits.map(m => `<span class="ticket-meta-item">${esc(m)}</span>`).join("")}</div>` : ""}
+    </div>
+  `;
+
+  // ---- 2. Render Tabs & Panels ----
+  const tabsScroll = document.getElementById("tabs-scroll");
+  const mainPanels = document.getElementById("main-panels");
+  const posterBannerSlot = document.getElementById("poster-banner-slot");
+
+  const hasChecklist = DATA.packing_checklist && Object.keys(DATA.packing_checklist).length > 0;
+  const hasQuotes = (DATA.price_quotes || []).length > 0;
+  const hasReminders = (DATA.reminders || []).length > 0;
+  const hasToolkit = hasQuotes || hasReminders;
+
+  let activeTab = posterMode ? `day-${posterDayIdx}` : (days.length ? `day-${days[0].day_index}` : "toolkit");
+  let leafletMap = null;
+  let currentMarkerBySeq = {};
+
+  function buildDayHtml(day) {
+    const dColor = DAY_COLORS[(day.day_index - 1) % DAY_COLORS.length];
+    const dateShort = day.date ? day.date.slice(5) : "";
+    const stops = day.stops || [];
+
+    const cardsHtml = stops.map((s, idx) => {
+      const tm = TYPE_META[s.type] || TYPE_META.spot;
+      const col = stopColor(s, day.day_index);
+      const showPlace = s.place && s.place !== s.name && !String(s.name || "").includes(s.place);
+      const navBtns = [];
+      if (s.nav && s.nav.primary_url) {
+        navBtns.push(`<a class="nav-btn" href="${esc(s.nav.primary_url)}" target="_blank" rel="noopener">📍 ${esc(s.nav.primary_label || "导航")}</a>`);
+      }
+      if (s.xhs_url) {
+        navBtns.push(`<a class="nav-btn xhs" href="${esc(s.xhs_url)}" target="_blank" rel="noopener">📕 小红书实拍</a>`);
+      }
+      if (s.nav && s.nav.baidu) {
+        navBtns.push(`<a class="nav-btn secondary" href="${esc(s.nav.baidu)}" target="_blank" rel="noopener">百度</a>`);
+      }
+      const legHtml = (idx < stops.length - 1 && s.leg_to_next)
+        ? `<div class="leg-connector"><span class="leg-stem"></span><span class="leg-chip">↓ ${esc(s.leg_to_next)}</span></div>`
+        : (idx < stops.length - 1 ? `<div class="leg-connector"><span class="leg-stem"></span></div>` : "");
+
+      const photoSrc = s.photo_src || s.photo_url || "";
+      const photoHtml = photoSrc
+        ? `<div class="stop-photo-wrap">
+             <img class="stop-photo" src="${esc(photoSrc)}" alt="${esc(s.name)}" loading="eager" />
+             <div class="stop-photo-scrim"></div>
+             <span class="stop-photo-badge">
+               <span class="stop-photo-num" style="background:${col}">${s.seq}</span>
+               <span>${esc(tm.label)}</span>
+             </span>
+             ${s.time ? `<span class="stop-photo-time">${esc(s.time)}</span>` : ""}
+           </div>`
+        : "";
+
+      const headHtml = photoSrc
+        ? `<div class="stop-main">
+             <div class="stop-title">${esc(s.name)}</div>
+             ${showPlace ? `<div class="stop-place">📌 ${esc(s.place)}</div>` : ""}
+             ${s.note ? `<div class="stop-note">${esc(s.note)}</div>` : ""}
+             ${navBtns.length ? `<div class="nav-actions">${navBtns.join("")}</div>` : ""}
+           </div>`
+        : `<div class="stop-head">
+             <span class="stop-num" style="background:${col}">${s.seq}</span>
+             <div class="stop-main">
+               <div class="stop-meta-row">
+                 ${s.time ? `<span class="stop-time-chip">${esc(s.time)}</span>` : ""}
+                 <span class="stop-type-chip ${tm.cls}">${esc(tm.label)}</span>
+               </div>
+               <div class="stop-title">${esc(s.name)}</div>
+               ${showPlace ? `<div class="stop-place">📌 ${esc(s.place)}</div>` : ""}
+               ${s.note ? `<div class="stop-note">${esc(s.note)}</div>` : ""}
+               ${navBtns.length ? `<div class="nav-actions">${navBtns.join("")}</div>` : ""}
+             </div>
+           </div>`;
+
+      return `
+        <article class="stop-card" data-seq="${s.seq}" data-day="${day.day_index}">
+          ${photoHtml}
+          <div class="stop-card-body">${headHtml}</div>
+        </article>
+        ${legHtml}
+      `;
+    }).join("");
+
+    const planBHtml = day.plan_b
+      ? `<div class="planb-note">
+           <div class="planb-tape"></div>
+           <div class="planb-title">☔ 下雨 / 闭馆不扫兴 · 室内备选 Plan B</div>
+           <div class="planb-body">${esc(day.plan_b)}</div>
+         </div>`
+      : "";
+
+    const introHtml = posterMode
+      ? ""
+      : `<div class="day-intro">
+           <div class="day-intro-kicker">
+             <span class="tab-dot" style="background:${dColor}"></span>
+             <span>Day ${day.day_index}${dateShort ? ` · ${esc(dateShort)}` : ""}</span>
+             <span>· 共 ${stops.length} 站</span>
+           </div>
+           ${day.theme ? `<h2 class="day-intro-title">${esc(day.theme)}</h2>` : ""}
+         </div>`;
+
+    return `
+      ${introHtml}
+      <div class="map-card" id="map-card-${day.day_index}">
+        <span class="map-badge">🗺️ Day ${day.day_index} 顺路动线</span>
+        <div id="map-slot-${day.day_index}" style="width:100%;height:100%"></div>
+        <svg id="svg-slot-${day.day_index}" viewBox="0 0 400 220" style="display:none;width:100%;height:100%;background:radial-gradient(circle at 24% 20%, #fffbf4 0%, #f3e8da 100%)"></svg>
+        <div id="hub-slot-${day.day_index}"></div>
+      </div>
+      <div class="stops-stack">${cardsHtml}</div>
+      ${planBHtml}
+    `;
+  }
+
+  function buildChecklistHtml() {
+    const groups = DATA.packing_checklist || {};
+    const storageKey = `waygo_cl_${DATA.trip_id || "default"}`;
+    let saved = {};
+    try { saved = JSON.parse(localStorage.getItem(storageKey) || "{}"); } catch (_) {}
+
+    let total = 0, done = 0;
+    const body = Object.entries(groups).map(([gName, items]) => {
+      const rows = (items || []).map((it, idx) => {
+        const key = `${gName}::${it.item || idx}`;
+        const isDone = key in saved ? Boolean(saved[key]) : Boolean(it.done);
+        total += 1;
+        if (isDone) done += 1;
+        return `
+          <div class="check-item ${isDone ? "done" : ""}" data-ckey="${esc(key)}">
+            <span class="check-box">${isDone ? "✓" : ""}</span>
+            <span>${esc(it.item || "")}</span>
+          </div>
+        `;
+      }).join("");
+      return `<div class="check-group-title">✦ ${esc(gName)}</div>${rows}`;
+    }).join("");
+
+    const pct = total ? Math.round((done / total) * 100) : 0;
+    return `
+      <div class="section-card">
+        <div class="section-title">
+          <span>🧳 行前打包与证件清单</span>
+          <span id="cl-counter" style="font-size:12px;color:var(--sage)">${done} / ${total} 已就绪</span>
+        </div>
+        <div class="progress-bar-bg"><div class="progress-bar-fill" id="cl-fill" style="width:${pct}%"></div></div>
+        <div id="cl-list">${body}</div>
+      </div>
+    `;
+  }
+
+  function buildToolkitHtml() {
+    const quotes = DATA.price_quotes || [];
+    const reminders = DATA.reminders || [];
+    const comp = DATA.price_summary || {};
+    let html = "";
+
+    if (reminders.length) {
+      html += `
+        <div class="section-card">
+          <div class="section-title"><span>⏰ 关键抢票、预约与出发节点</span></div>
+          ${reminders.map(r => `
+            <div class="rem-item">
+              <span class="rem-time">${esc((r.start_time || "").slice(5, 16).replace("T", " "))}</span>
+              <div>
+                <div class="rem-title">${esc(r.title || "")}</div>
+                ${r.description ? `<div class="rem-desc">${esc(String(r.description).split("\n")[0])}</div>` : ""}
+              </div>
+            </div>
+          `).join("")}
+        </div>
+      `;
+    }
+
+    if (quotes.length) {
+      html += `
+        <div class="section-card">
+          <div class="section-title"><span>💰 交通与比价参考（真实落地总现金）</span></div>
+          ${quotes.map(q => {
+            const isCheapest = comp.lowest_id && q.id === comp.lowest_id;
+            const isFastest = comp.fastest_id && q.id === comp.fastest_id;
+            return `
+              <div class="quote-item">
+                <div class="quote-top">
+                  <div class="quote-name">
+                    ${esc(q.label)}
+                    ${isCheapest ? `<span class="win-badge">最省钱</span>` : ""}
+                    ${isFastest ? `<span class="win-badge" style="background:var(--twilight-soft);color:#395975">最快</span>` : ""}
+                  </div>
+                  <div class="quote-price">¥${Math.round(q.true_cash_total || q.base_fare || 0)}</div>
+                </div>
+                <div class="quote-detail">
+                  ${esc(q.platform || "-")} · 裸价 ¥${Math.round(q.base_fare || 0)} + 隐性现金 ¥${Math.round(q.hidden_cash_total || 0)} · 门到门 ${esc(q.door_to_door_display || "-")}
+                </div>
+              </div>
+            `;
+          }).join("")}
+        </div>
+      `;
+    }
+    return html || `<div class="section-card"><div class="quote-detail">暂无待办提醒或比价记录。</div></div>`;
+  }
+
+  function renderTabs() {
+    const btns = days.map(d => {
+      const col = DAY_COLORS[(d.day_index - 1) % DAY_COLORS.length];
+      const dShort = d.date ? ` ${d.date.slice(5)}` : "";
+      return `<button class="tab-btn ${activeTab === `day-${d.day_index}` ? "active" : ""}" data-tab="day-${d.day_index}">
+        <span class="tab-dot" style="background:${col}"></span>Day ${d.day_index}${esc(dShort)}
+      </button>`;
+    });
+    if (hasChecklist) {
+      btns.push(`<button class="tab-btn ${activeTab === "checklist" ? "active" : ""}" data-tab="checklist">🧳 打包清单</button>`);
+    }
+    if (hasToolkit) {
+      btns.push(`<button class="tab-btn ${activeTab === "toolkit" ? "active" : ""}" data-tab="toolkit">⏰ 提醒与比价</button>`);
+    }
+    tabsScroll.innerHTML = btns.join("");
+    tabsScroll.querySelectorAll(".tab-btn").forEach(btn => {
+      btn.addEventListener("click", () => switchTab(btn.dataset.tab));
+    });
+  }
+
+  function renderPanels() {
+    const sections = [];
+    const targetDays = posterMode ? days.filter(d => d.day_index === posterDayIdx) : days;
+    if (posterMode && targetDays.length) {
+      const d = targetDays[0];
+      const dateStr = d.date ? d.date.slice(5) : "";
+      posterBannerSlot.innerHTML = `
+        <div class="poster-day-banner">
+          <div>
+            <span class="poster-day-tag">Day ${d.day_index}${dateStr ? ` · ${esc(dateStr)}` : ""}</span>
+            <div class="poster-day-theme">${esc(d.theme || `第 ${d.day_index} 天漫游路线`)}</div>
+          </div>
+          <div style="font-size:24px;flex-shrink:0">🧭</div>
+        </div>
+      `;
+    }
+
+    targetDays.forEach(d => {
+      sections.push(`<section class="panel ${activeTab === `day-${d.day_index}` ? "active" : ""}" id="panel-day-${d.day_index}">${buildDayHtml(d)}</section>`);
+    });
+    if (!posterMode && hasChecklist) {
+      sections.push(`<section class="panel ${activeTab === "checklist" ? "active" : ""}" id="panel-checklist">${buildChecklistHtml()}</section>`);
+    }
+    if (!posterMode && hasToolkit) {
+      sections.push(`<section class="panel ${activeTab === "toolkit" ? "active" : ""}" id="panel-toolkit">${buildToolkitHtml()}</section>`);
+    }
+    mainPanels.innerHTML = sections.join("");
+
+    // Bind interactive checklist persistence
+    const clList = document.getElementById("cl-list");
+    if (clList) {
+      const storageKey = `waygo_cl_${DATA.trip_id || "default"}`;
+      clList.addEventListener("click", (ev) => {
+        const row = ev.target.closest(".check-item");
+        if (!row) return;
+        row.classList.toggle("done");
+        const isDone = row.classList.contains("done");
+        row.querySelector(".check-box").textContent = isDone ? "✓" : "";
+        let saved = {};
+        try { saved = JSON.parse(localStorage.getItem(storageKey) || "{}"); } catch (_) {}
+        saved[row.dataset.ckey] = isDone;
+        try { localStorage.setItem(storageKey, JSON.stringify(saved)); } catch (_) {}
+        const allRows = clList.querySelectorAll(".check-item");
+        const doneCount = clList.querySelectorAll(".check-item.done").length;
+        const pct = allRows.length ? Math.round((doneCount / allRows.length) * 100) : 0;
+        const counter = document.getElementById("cl-counter");
+        const fill = document.getElementById("cl-fill");
+        if (counter) counter.textContent = `${doneCount} / ${allRows.length} 已就绪`;
+        if (fill) fill.style.width = `${pct}%`;
+      });
+    }
+
+    // Bind card -> map focus interaction
+    mainPanels.querySelectorAll(".stop-card").forEach(card => {
+      card.addEventListener("click", (ev) => {
+        if (ev.target.closest("a")) return;
+        const seq = Number(card.dataset.seq);
+        const marker = currentMarkerBySeq[seq];
+        mainPanels.querySelectorAll(".stop-card.active").forEach(c => c.classList.remove("active"));
+        card.classList.add("active");
+        if (marker && leafletMap) {
+          leafletMap.panTo(marker.getLatLng(), { animate: true });
+        }
+      });
+    });
+  }
+
+  // ---- 3. Render Warm Map for Active Day ----
+  function renderFallbackSvg(day, svgEl) {
+    const plotted = (day.stops || []).filter(s => s.map_lat != null && s.map_lng != null && !s.is_remote_origin && !s.is_suburban_hub);
+    const pts = plotted.length >= 2 ? plotted : (day.stops || []).filter(s => s.map_lat != null && s.map_lng != null);
+    svgEl.style.display = "block";
+    if (!pts.length) {
+      svgEl.innerHTML = `<text x="200" y="115" text-anchor="middle" fill="#938074" font-size="13">行程站点坐标定位中</text>`;
+      return;
+    }
+    const minLat = Math.min(...pts.map(p => p.map_lat));
+    const maxLat = Math.max(...pts.map(p => p.map_lat));
+    const minLng = Math.min(...pts.map(p => p.map_lng));
+    const maxLng = Math.max(...pts.map(p => p.map_lng));
+    const sLat = Math.max(0.008, maxLat - minLat);
+    const sLng = Math.max(0.008, maxLng - minLng);
+    const padX = 52, padY = 36, W = 400, H = 220;
+
+    const coords = pts.map(p => ({
+      x: padX + ((p.map_lng - minLng) / sLng) * (W - 2 * padX),
+      y: H - padY - ((p.map_lat - minLat) / sLat) * (H - 2 * padY),
+      stop: p,
+    }));
+
+    const lineColor = DAY_COLORS[(day.day_index - 1) % DAY_COLORS.length];
+    const segs = [];
+    for (let i = 0; i < coords.length - 1; i++) {
+      const a = coords[i], b = coords[i + 1];
+      const mx = (a.x + b.x) / 2, my = (a.y + b.y) / 2;
+      const dx = b.x - a.x, dy = b.y - a.y;
+      const cx = mx - dy * 0.14, cy = my + dx * 0.14;
+      segs.push(`<path d="M${a.x.toFixed(1)},${a.y.toFixed(1)} Q${cx.toFixed(1)},${cy.toFixed(1)} ${b.x.toFixed(1)},${b.y.toFixed(1)}" fill="none" stroke="${lineColor}" stroke-width="3" stroke-linecap="round" stroke-dasharray="6 5" opacity="0.82"/>`);
+    }
+    const pins = coords.map(c => {
+      const col = stopColor(c.stop, day.day_index);
+      const label = esc(c.stop.short_name || c.stop.name || "");
+      return `
+        <g>
+          <circle cx="${c.x.toFixed(1)}" cy="${c.y.toFixed(1)}" r="12" fill="${col}" stroke="#fffdf9" stroke-width="2.5"/>
+          <text x="${c.x.toFixed(1)}" y="${(c.y + 4).toFixed(1)}" text-anchor="middle" fill="#fff" font-size="11" font-weight="800">${c.stop.seq}</text>
+          <text x="${c.x.toFixed(1)}" y="${(c.y - 16).toFixed(1)}" text-anchor="middle" fill="#3a2e28" font-size="10.5" font-weight="700">${label}</text>
+        </g>
+      `;
+    }).join("");
+    svgEl.innerHTML = segs.join("") + pins;
+  }
+
+  function renderDayMap(dayIndex) {
+    const day = days.find(d => d.day_index === dayIndex);
+    if (!day) return;
+    const mapSlot = document.getElementById(`map-slot-${dayIndex}`);
+    const svgSlot = document.getElementById(`svg-slot-${dayIndex}`);
+    const hubSlot = document.getElementById(`hub-slot-${dayIndex}`);
+    if (!mapSlot) return;
+
+    if (leafletMap) {
+      leafletMap.remove();
+      leafletMap = null;
+    }
+    currentMarkerBySeq = {};
+
+    const stops = day.stops || [];
+    const suburbanHubs = stops.filter(s => s.is_suburban_hub);
+    if (hubSlot && suburbanHubs.length) {
+      const h = suburbanHubs[0];
+      hubSlot.innerHTML = `<div class="suburban-pill"><span class="suburban-pill-num">${h.seq}</span>${esc(h.short_name || h.name)} · 距核心区 ${esc(h.hub_distance_km || "")}km</div>`;
+    }
+
+    const corePts = stops.filter(s => s.map_lat != null && s.map_lng != null && !s.is_remote_origin && !s.is_suburban_hub);
+    const plotted = corePts.length >= 1 ? corePts : stops.filter(s => s.map_lat != null && s.map_lng != null && !s.is_remote_origin);
+
+    if (typeof L === "undefined" || !plotted.length) {
+      mapSlot.style.display = "none";
+      renderFallbackSvg(day, svgSlot);
+      return;
+    }
+
+    leafletMap = L.map(mapSlot, {
+      zoomControl: !posterMode,
+      attributionControl: false,
+      dragging: !posterMode,
+      scrollWheelZoom: false,
+    });
+
+    const tileUrl = DATA.use_amap_tiles
+      ? "https://wprd0{s}.is.autonavi.com/appmaptile?lang=zh_cn&size=1&style=7&x={x}&y={y}&z={z}"
+      : "https://{s}.basemaps.cartocdn.com/rastertiles/voyager/{z}/{x}/{y}{r}.png";
+    L.tileLayer(tileUrl, {
+      subdomains: DATA.use_amap_tiles ? "1234" : "abcd",
+      maxZoom: 18,
+    }).addTo(leafletMap);
+
+    const lineColor = DAY_COLORS[(day.day_index - 1) % DAY_COLORS.length];
+    for (let i = 0; i < plotted.length - 1; i++) {
+      const a = plotted[i], b = plotted[i + 1];
+      const polyPts = Array.isArray(a.route_polyline) && a.route_polyline.length >= 2
+        ? a.route_polyline
+        : [[a.map_lat, a.map_lng], [b.map_lat, b.map_lng]];
+      L.polyline(polyPts, {
+        color: "#fffdf9",
+        weight: 6.5,
+        opacity: 0.9,
+        lineCap: "round",
+        lineJoin: "round",
+      }).addTo(leafletMap);
+      L.polyline(polyPts, {
+        color: lineColor,
+        weight: 3.5,
+        opacity: 0.92,
+        dashArray: Array.isArray(a.route_polyline) && a.route_polyline.length >= 2 ? null : "7 6",
+        lineCap: "round",
+        lineJoin: "round",
+      }).addTo(leafletMap);
+    }
+
+    const latLngs = [];
+    plotted.forEach(s => {
+      const ll = [s.map_lat, s.map_lng];
+      latLngs.push(ll);
+      const col = stopColor(s, day.day_index);
+      const icon = L.divIcon({
+        className: "",
+        html: `<div class="map-pin" style="background:${col}">${s.seq}</div>`,
+        iconSize: [26, 26],
+        iconAnchor: [13, 13],
+      });
+      const marker = L.marker(ll, { icon }).addTo(leafletMap);
+      if (!posterMode || plotted.length <= 3) {
+        marker.bindTooltip(`<span class="map-label-chip">${esc(s.short_name || s.name)}</span>`, {
+          permanent: plotted.length <= 4,
+          direction: "top",
+          offset: [0, -14],
+          className: "",
+        });
+      }
+      marker.on("click", () => {
+        const card = document.querySelector(`.stop-card[data-day="${dayIndex}"][data-seq="${s.seq}"]`);
+        if (card) {
+          document.querySelectorAll(".stop-card.active").forEach(c => c.classList.remove("active"));
+          card.classList.add("active");
+          card.scrollIntoView({ behavior: "smooth", block: "center" });
+        }
+      });
+      currentMarkerBySeq[s.seq] = marker;
+    });
+
+    if (latLngs.length === 1) {
+      leafletMap.setView(latLngs[0], 14);
+    } else {
+      leafletMap.fitBounds(L.latLngBounds(latLngs), { padding: [36, 36], maxZoom: 15 });
+    }
+  }
+
+  function switchTab(tabId) {
+    activeTab = tabId;
+    tabsScroll.querySelectorAll(".tab-btn").forEach(b => b.classList.toggle("active", b.dataset.tab === tabId));
+    mainPanels.querySelectorAll(".panel").forEach(p => p.classList.toggle("active", p.id === `panel-${tabId}`));
+    if (tabId.startsWith("day-")) {
+      const idx = Number(tabId.replace("day-", ""));
+      setTimeout(() => renderDayMap(idx), 30);
+    }
+  }
+
+  renderTabs();
+  renderPanels();
+  if (activeTab.startsWith("day-")) {
+    renderDayMap(Number(activeTab.replace("day-", "")));
+  }
+  if (posterMode) {
+    const stampHeight = () => {
+      const shell = document.querySelector(".app-shell");
+      if (shell) {
+        const h = Math.ceil(shell.getBoundingClientRect().height) + 16;
+        document.body.setAttribute("data-poster-height", String(h));
+      }
+    };
+    stampHeight();
+    setTimeout(stampHeight, 300);
+  }
+})();
+</script>
+</body>
+</html>

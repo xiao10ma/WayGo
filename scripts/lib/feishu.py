@@ -20,6 +20,7 @@ from pathlib import Path
 from typing import Any
 
 from .deeplinks import build_stop_nav_links
+from .photos import build_xiaohongshu_search_url
 from .pricing import compare_quotes, current_quotes
 from .storage import format_item_time, resolve_planning_style
 
@@ -602,8 +603,34 @@ def _doc_divider_block() -> dict[str, Any]:
     return {"block_type": 22, "divider": {}}
 
 
-def _collect_route_map_images(trip: dict[str, Any]) -> list[dict[str, Any]]:
-    """Collect per-day (preferred) or legacy single route map PNG entries for a trip."""
+def _collect_journal_posters(trip: dict[str, Any]) -> list[dict[str, Any]]:
+    """Collect per-day vertical mobile journal poster PNGs when generated."""
+    journal = trip.get("journal") or {}
+    posters = journal.get("posters")
+    if isinstance(posters, list) and posters:
+        out: list[dict[str, Any]] = []
+        for idx, p in enumerate(posters, start=1):
+            png = p.get("png_path", "")
+            if png:
+                out.append(
+                    {
+                        "day_index": p.get("day_index") or idx,
+                        "day_label": p.get("day_label") or f"Day {p.get('day_index') or idx} 漫游手账",
+                        "png_path": png,
+                        "kind": "poster",
+                    }
+                )
+        if out:
+            return out
+    return []
+
+
+def _collect_route_map_images(trip: dict[str, Any], prefer_posters: bool = True) -> list[dict[str, Any]]:
+    """Collect per-day vertical journal posters (preferred) or route map PNG entries for a trip."""
+    if prefer_posters:
+        posters = _collect_journal_posters(trip)
+        if posters:
+            return posters
     rmap = trip.get("route_map") or {}
     days = rmap.get("days")
     if isinstance(days, list) and days:
@@ -616,13 +643,14 @@ def _collect_route_map_images(trip: dict[str, Any]) -> list[dict[str, Any]]:
                         "day_index": d.get("day_index") or idx,
                         "day_label": d.get("day_label") or f"Day {d.get('day_index') or idx}",
                         "png_path": p,
+                        "kind": "route_map",
                     }
                 )
         if out:
             return out
     single = rmap.get("png_path", "")
     if single:
-        return [{"day_index": 1, "day_label": "行程动线地图", "png_path": single}]
+        return [{"day_index": 1, "day_label": "行程动线地图", "png_path": single, "kind": "route_map"}]
     return []
 
 
@@ -754,12 +782,23 @@ def build_rich_doc_spec(
                 ]
             )
         )
+    journal = trip.get("journal") or {}
+    journal_url = str(journal.get("published_url") or "").strip()
+    if journal_url:
+        overview_blocks.append(
+            _doc_text_block(
+                [
+                    _doc_run("✨ 手机互动手账网页：", bold=True),
+                    _doc_run("点此打开带实拍图与互动地图的手机网页版", bold=True, link_url=journal_url),
+                ]
+            )
+        )
     if bt_url:
         overview_blocks.append(
             _doc_text_block(
                 [
                     _doc_run("📊 协作明细表：", bold=True),
-                    _doc_run("点击打开比价与每日行程多维表格", bold=True, link_url=bt_url),
+                    _doc_run("比价与每日行程多维表格", bold=True, link_url=bt_url),
                 ]
             )
         )
@@ -767,26 +806,31 @@ def build_rich_doc_spec(
         _doc_text_block(
             [
                 _doc_run(
-                    "💡 手机使用贴士：点右下角目录可按天快切 · 站点旁点「导航」直达地图 · 底部打包清单可直接打勾（支持离线查看）",
+                    "✨ 旅途愉快：点右下角目录按天快切 · 每站附「小红书实拍」与「地图导航」· 底部打包清单支持手机直接打勾",
                     italic=True,
                 )
             ]
         )
     )
-    _add_callout(overview_blocks, background_color=5, border_color=5, emoji_id="pushpin")
+    _add_callout(overview_blocks, background_color=2, border_color=2, emoji_id="sunny")
 
-    # 2. Day-by-Day Itinerary with Embedded Maps, One-Tap Navigation & Rainy Plan B Callout
-    map_entries = _collect_route_map_images(trip)
+    # 2. Day-by-Day Itinerary with Embedded Posters/Maps, Real Stop Photos, XHS & Nav Links
+    map_entries = _collect_route_map_images(trip, prefer_posters=True)
     map_by_day: dict[int, dict[str, Any]] = {}
     for entry in map_entries:
         d_idx = int(entry.get("day_index") or 1)
         if d_idx not in map_by_day:
             map_by_day[d_idx] = entry
 
+    stop_photo_lookup: dict[tuple[int, int], dict[str, Any]] = {}
+    for sp in journal.get("stop_photos") or []:
+        if sp.get("photo_local_path") and Path(sp["photo_local_path"]).is_file():
+            stop_photo_lookup[(int(sp.get("day_index") or 1), int(sp.get("seq") or 0))] = sp
+
     itinerary = trip.get("itinerary") or []
     if itinerary:
         _add_block(_doc_divider_block())
-        _add_heading("🗓️ 每日行程与一键导航", level=2)
+        _add_heading("🗓️ 每日漫游手账（附实拍与导航）", level=2)
 
         for idx, day in enumerate(itinerary, start=1):
             date_str = day.get("date", "")
@@ -794,7 +838,7 @@ def build_rich_doc_spec(
             day_title = f"Day {idx}" + (f"｜{date_str}" if date_str else "") + (f" · {theme}" if theme else "")
             _add_heading(day_title, level=3)
 
-            # Embed this day's route map PNG right under the Day header
+            # Embed this day's vertical journal poster (or route map PNG) right under the Day header
             day_map = map_by_day.get(idx)
             if day_map and day_map.get("png_path"):
                 ops.append(
@@ -825,10 +869,8 @@ def build_rich_doc_spec(
                 runs.append(_doc_run(title, bold=True))
                 if place and place != title and place not in title:
                     runs.append(_doc_run(f"（{place}）"))
-                if note:
-                    runs.append(_doc_run(f" — {note}"))
 
-                # Append clickable mobile navigation links right next to each stop
+                # Append one-tap navigation & Xiaohongshu real-photo search links cleanly
                 nav_query = place or title
                 if nav_query:
                     nav = build_stop_nav_links(
@@ -843,14 +885,33 @@ def build_rich_doc_spec(
                     nav_link_count += 1
                     runs.append(_doc_run("  "))
                     runs.append(_doc_run(f"📍{nav['primary_label']}", bold=True, link_url=nav["primary_url"]))
-                    if scope == "domestic" and nav.get("baidu"):
-                        runs.append(_doc_run(" / "))
-                        runs.append(_doc_run("百度", link_url=nav["baidu"]))
+                    if itype not in ("station", "train", "airport", "flight"):
+                        xhs_url = build_xiaohongshu_search_url(nav_query, city=str(item.get("city") or dest))
+                        runs.append(_doc_run(" · "))
+                        runs.append(_doc_run("📕小红书实拍", link_url=xhs_url))
 
                 if style == "p":
                     _add_block(_doc_text_block(runs))
                 else:
                     _add_block(_doc_bullet_block(runs))
+
+                if note:
+                    _add_block(_doc_text_block([_doc_run(f"    💬 {note}", italic=True)]))
+
+                # Embed cached real attraction/food photo when not already using full photo posters
+                if day_map and day_map.get("kind") == "poster":
+                    continue
+                sp = stop_photo_lookup.get((idx, stop_idx))
+                if sp and sp.get("photo_local_path"):
+                    ops.append(
+                        {
+                            "kind": "image",
+                            "day_index": idx,
+                            "label": title,
+                            "png_path": sp["photo_local_path"],
+                        }
+                    )
+                    embedded_map_count += 1
 
             if day.get("plan_b"):
                 _add_callout(
@@ -1040,14 +1101,30 @@ def build_trip_card(
         {"tag": "markdown", "content": "\n".join(summary_lines)},
     ]
 
-    # Prominent mobile-friendly action buttons (open directly in Feishu mobile app!)
+    # Prominent mobile-friendly action buttons (EdgeOne interactive H5 first if published!)
+    journal = trip.get("journal") or {}
+    journal_url = str(journal.get("published_url") or "").strip()
     actions: list[dict[str, Any]] = []
+    if journal_url:
+        actions.append(
+            {
+                "tag": "button",
+                "text": {"tag": "plain_text", "content": "✨ 打开手机互动手账网页"},
+                "type": "primary",
+                "multi_url": {
+                    "url": journal_url,
+                    "pc_url": "",
+                    "android_url": "",
+                    "ios_url": "",
+                },
+            }
+        )
     if sync.get("doc_url"):
         actions.append(
             {
                 "tag": "button",
                 "text": {"tag": "plain_text", "content": "📱 打开手机行程手账"},
-                "type": "primary",
+                "type": "default" if journal_url else "primary",
                 "multi_url": {
                     "url": sync["doc_url"],
                     "pc_url": "",
@@ -1076,16 +1153,16 @@ def build_trip_card(
 
     key_entries = list(image_keys or [])
     if not key_entries and image_key:
-        key_entries = [{"day_label": f"{trip.get('title', trip['trip_id'])} 动线可视化地图", "image_key": image_key}]
+        key_entries = [{"day_label": f"{trip.get('title', trip['trip_id'])} 漫游手账海报", "image_key": image_key}]
     if key_entries:
         elements.append({"tag": "hr"})
     for entry in key_entries:
         ikey = entry.get("image_key", "")
         if not ikey:
             continue
-        label = entry.get("day_label") or f"Day {entry.get('day_index', 1)} 动线地图"
+        label = entry.get("day_label") or f"Day {entry.get('day_index', 1)} 漫游手账"
         if len(key_entries) > 1:
-            elements.append({"tag": "markdown", "content": f"**🗺️ {label}**"})
+            elements.append({"tag": "markdown", "content": f"**✨ {label}**"})
         elements.append(
             {
                 "tag": "img",
@@ -1100,7 +1177,7 @@ def build_trip_card(
             "elements": [
                 {
                     "tag": "plain_text",
-                    "content": "📱 手机手账支持离线查看、每站一键地图导航、雨天 Plan B 与行前清单云端勾选",
+                    "content": "✨ 实拍景点美食手账海报可长按存手机相册；点上方按钮直达导航、小红书实拍与行前勾选清单",
                 }
             ],
         }
@@ -1109,8 +1186,8 @@ def build_trip_card(
     return {
         "config": {"wide_screen_mode": True},
         "header": {
-            "title": {"tag": "plain_text", "content": f"WayGo 手机行程手账｜{trip.get('title', trip['trip_id'])}"},
-            "template": "blue",
+            "title": {"tag": "plain_text", "content": f"WayGo 漫游手账｜{trip.get('title', trip['trip_id'])}"},
+            "template": "orange",
         },
         "elements": elements,
     }
@@ -1361,16 +1438,26 @@ def sync_trip_to_feishu(
     if "calendar" in targets:
         cal_id = feishu_cfg.get("calendar_id") or "primary"
         created = updated = 0
-        for r in trip.get("reminders") or []:
-            ex_id = sync_state["calendar_events"].get(r["key"], "")
-            ev_id = client.upsert_calendar_event(cal_id, r, existing_event_id=ex_id)
-            if ev_id:
-                sync_state["calendar_events"][r["key"]] = ev_id
-            if ex_id:
-                updated += 1
-            else:
-                created += 1
-        results["synced"]["calendar"] = {"calendar_id": cal_id, "created": created, "updated": updated}
+        try:
+            for r in trip.get("reminders") or []:
+                ex_id = sync_state["calendar_events"].get(r["key"], "")
+                ev_id = client.upsert_calendar_event(cal_id, r, existing_event_id=ex_id)
+                if ev_id:
+                    sync_state["calendar_events"][r["key"]] = ev_id
+                if ex_id:
+                    updated += 1
+                else:
+                    created += 1
+            results["synced"]["calendar"] = {"calendar_id": cal_id, "created": created, "updated": updated}
+        except FeishuError as exc:
+            if len(targets) == 1:
+                raise
+            results["synced"]["calendar"] = {
+                "ok": False,
+                "skipped": True,
+                "calendar_id": cal_id,
+                "warning": f"飞书日历写入跳过（其余模块继续同步）：{exc}",
+            }
 
     if "bitable" in targets:
         bt = build_bitable_payload(trip)
@@ -1549,6 +1636,39 @@ def send_map_images_to_feishu(
         "message_id": sent[0]["message_id"],
         "receive_id": chat_id,
     }
+
+
+def is_personal_feishu_dm_ready(feishu_cfg: dict[str, Any]) -> bool:
+    """Return True when Feishu credentials are configured for the user's own private DM (`open_id`)."""
+    app_id = str(feishu_cfg.get("app_id") or "").strip()
+    app_secret = str(feishu_cfg.get("app_secret") or "").strip()
+    chat_id = str(feishu_cfg.get("chat_id") or "").strip()
+    recv_type = str(feishu_cfg.get("receive_id_type") or "").strip()
+    return bool(app_id and app_secret and chat_id and recv_type == "open_id")
+
+
+def auto_send_map_images_to_personal_dm(
+    images: list[dict[str, Any] | str | Path],
+    feishu_cfg: dict[str, Any],
+) -> dict[str, Any] | None:
+    """Automatically push generated daily route maps to the user's personal Feishu DM (`open_id`).
+
+    Never sends to group chats (`chat_id`) without explicit confirmation, and degrades
+    gracefully on API/permission errors so local map generation never fails.
+    """
+    if not images or not is_personal_feishu_dm_ready(feishu_cfg):
+        return None
+    try:
+        res = send_map_images_to_feishu(images, feishu_cfg, dry_run=False)
+        res["auto"] = True
+        return res
+    except FeishuError as exc:
+        return {
+            "ok": False,
+            "auto": True,
+            "skipped": True,
+            "warning": f"自动发送动线图到飞书私聊跳过（本地地图已正常生成）：{exc}",
+        }
 
 
 def send_map_image_to_feishu(

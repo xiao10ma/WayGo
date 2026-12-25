@@ -119,11 +119,11 @@ python3 scripts/waygo.py profile show
   4. **双层错峰 + 同伴画像 + J/P 排程风格**：落实日期大错峰与景点/餐厅微观错峰（反常规动线、热门店线上取号时间）；按 `solo / couple / parents / kids / friends / commando` 调整步行强度与午休缓冲，并按 `j / flexible / p` 区分时间呈现颗粒度（动线地图与飞书云文档同步联动，且不改写原始行程数据）。
   5. **增量微调与一键切雨天 Plan B**：行程导入后会为每个站点自动生成稳定 `item_id`，支持随时增量改单站、增删站点、跨天调序或一键切雨天 Plan B（自动保留车站/酒店锚点且可恢复 Plan A），无需整份重写：
      `python3 scripts/waygo.py trip patch-itinerary --trip <trip_id> --op add_item|update_item|remove_item|move_item|replace_day|switch_plan_b --day <N> ...`
-  6. **按天生成动线可视化地图（默认每天一张高清 PNG）并可按天直发飞书**：
-     - 行程导入后直接调用内置地图模板——**默认按每天一张独立地图生成**（Day 1 一张、Day 2 一张……每张独立从 ① 开始编号、聚焦当天核心片区，采用清晰弯曲指向箭头且自动避开图标/标签，避免多天路线重叠混乱）：
-       `python3 scripts/waygo.py map --trip <trip_id>`（或 `--file stops.json`；加 `--day 1` 可单出某天）
-     - 若用户已绑定飞书，可将每天的地图 PNG 按天依次推送到飞书供手机随时对照查看（须先确认再加 `--confirm`）：
-       `python3 scripts/waygo.py map --trip <trip_id> --send-feishu --confirm`
+  6. **生成暖色「手机漫游手账」（实拍景点/美食图 + 竖屏手账海报 + 可交互 H5）与按天动线地图**：
+     - 行程定稿后，优先调用 `journal` 生成**带景点与美食实拍图、每日顺路地图、每站高德/百度导航与小红书实拍直达、以及便签风雨天 Plan B** 的暖色手机手账（**路线 A + B 双轨**：默认零配置生成每天一张 430px 2x 竖屏手账海报 PNG，已绑个人飞书私聊时自动按天直发；如已配置腾讯云 EdgeOne Pages 还会自动发布国内秒开的独立手机互动 H5 网页）：
+       `python3 scripts/waygo.py journal --trip <trip_id>`（加 `--publish` 可显式发布网页；若尚未配置托管可用 `waygo.py publish setup --provider edgeone` 一次配置）
+     - 如需纯横屏动线地图（如阶段 3 草案确认片区阶段），仍可调用 `python3 scripts/waygo.py map --trip <trip_id>`（按每天一张独立生成、自动同日折返检测；已绑个人飞书私聊时同样自动发图，加 `--no-feishu` 可跳过）。
+     - 若接收对象是同行群聊（`chat_id`），仍须先获用户确认再加 `--send-feishu --confirm` 发送。
   7. **天气 & 雨天 Plan B & 打包清单**：
      - 若此前尚未查天气，或日期有变动，执行 `python3 scripts/waygo.py weather --trip <trip_id>`；如新查到下雨且用户尚未确认保留原日期，必须先触发「下雨先确认是否改期」流程，展示附近几天天气并给出改期选项后再定稿。
      - 确认保留雨天日期时，为每个户外重点附带同区域室内 Plan B（并支持用 `trip patch-itinerary --op switch_plan_b` 一键切换）。
@@ -136,7 +136,7 @@ python3 scripts/waygo.py profile show
   1. 先反推全部时间节点（含 12306 提前 15 天放票、热门景点放票、值机、出发去机场/车站、热门餐厅线上取号，以及**行前 3 天复查天气与票价的飞书日历兜底提醒**）：
      `python3 scripts/waygo.py reminders --trip <trip_id> --save`
   2. **强制 Dry-run 预览确认**：先运行 `python3 scripts/waygo.py feishu preview --trip <trip_id>`，把即将写入飞书日历的事件数、云文档章节、多维表格与卡片摘要展示给用户。
-  3. **用户明确确认后**再执行真实写入（按 `trip_id` 幂等更新，绝不重复轰炸日历；云文档自动生成含**每日内嵌动线图 + 每站高德/百度/Google 一键导航 + 雨天 Plan B 高亮卡 + 可勾选打包清单**的手机行程手账并原地刷新，卡片附「📱 打开手机行程手账」直达按钮）：
+  3. **用户明确确认后**再执行真实写入（按 `trip_id` 幂等更新，绝不重复轰炸日历；若尚未生成手机手账海报可先运行 `waygo.py journal --trip <trip_id> --no-feishu` 补齐实拍图与竖屏手账海报；同步后卡片附 **「✨ 打开手机互动手账网页」** / **「📱 打开手机行程手账」** 按钮与每日实拍手账海报，云文档每站附地图导航与 **📕 小红书实拍** 链接及可勾选打包清单）：
      `python3 scripts/waygo.py feishu sync --trip <trip_id> --confirm`
   4. 如取消或大改行程，支持一键撤销该 `trip_id` 的飞书日历事件：
      `python3 scripts/waygo.py feishu cleanup --trip <trip_id> --confirm`
@@ -166,7 +166,7 @@ python3 scripts/waygo.py profile show
 
 1. **绝不绕过反爬/验证码/登录墙**：携程、飞猪、美团、12306、小红书如遇登录或人机验证，必须交给用户在浏览器中自行处理，或退回深链 + 用户提供报价/截图。
 2. **绝不把敏感信息写入 Skill 或版本库**：身份证号、护照号、飞书 `app_secret`、高德 Key 只允许存在 `~/.config/waygo/`（文件权限 `600`）或环境变量中。
-3. **写飞书前必先 Dry-run**：未经用户确认，不直接调用 `--confirm` 写入飞书日历、云文档、多维表格或群消息。
+3. **写飞书共享/持久化资产前必先 Dry-run**：未经用户确认，不直接调用 `--confirm` 写入飞书日历、云文档、多维表格或群聊消息（仅私发给用户本人 `open_id` 查看刚生成的动线地图预览图可由 `waygo.py map` 自动发送）。
 4. **境外行程自动切换轻量兼容模式**：创建行程时标记 `--scope international`，自动切换海外查价深链、Google Maps 与护照/签证/汇率/时差提醒。
 5. **查到下雨先问改期，再定后续方案**：凡是未来 15 天内查到计划日期有降雨/恶劣天气风险，必须先展示附近几天天气并询问用户“改期 / 保留原日期走室内 Plan B / 换目的地”，绝不跳过确认直接输出整套方案。
 6. **先出无酒店行程草案，再沟通定酒店，最后出定稿每日动线地图**：不要开局就替用户定死酒店；先结合车站/机场与小红书顺路攻略给出无酒店的行程草案（可附草案动线图），等用户确认大致行程后再推荐顺路住宿片区并与用户敲定酒店，随后补入酒店接驳并调用 `waygo.py map` 输出每日独立动线地图（已绑飞书时按天依次发图）。
