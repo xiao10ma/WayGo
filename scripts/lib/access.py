@@ -89,10 +89,19 @@ def _route(task, points, key, adults=1):
             if not cash or not math.isfinite(cash) or cash < 0 or info["duration_min"] <= 0:
                 continue
             units = adults if choice == "transit" else math.ceil(adults / 4)
-            return {"mode": choice, "source": info["source"], "cash": round(cash * units, 2), "estimated": True,
-                    "unit_cash": cash, "units": units, "unit": "person" if choice == "transit" else "vehicle",
-                    "minutes": info["duration_min"], "buffer_min": buffer, "from": start["name"], "to": end["name"],
-                    "lines": info.get("lines", []), "route_time": day + " " + hour if choice == "transit" else None}
+            leg = {"mode": choice, "source": info["source"], "cash": round(cash * units, 2), "estimated": True,
+                   "unit_cash": cash, "units": units, "unit": "person" if choice == "transit" else "vehicle",
+                   "minutes": info["duration_min"], "buffer_min": buffer, "from": start["name"], "to": end["name"],
+                   "lines": info.get("lines", []), "route_time": day + " " + hour if choice == "transit" else None}
+            # Amap can return a taxi estimate alongside a transit itinerary. It
+            # has no driving time and must never be added to the transit fare.
+            taxi = info.get("taxi_cost_cny")
+            if mode == "auto" and choice == "transit" and taxi and math.isfinite(taxi) and taxi > 0:
+                cars = math.ceil(adults / 4)
+                leg["taxi_alternative"] = {"source": info["source"], "estimated": True, "unit": "vehicle",
+                                           "unit_cash": taxi, "units": cars, "cash": round(taxi * cars, 2),
+                                           "minutes": None, "included_in_total": False}
+            return leg
         except _ERRORS:
             continue
     return None

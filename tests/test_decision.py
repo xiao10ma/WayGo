@@ -166,6 +166,47 @@ class TripTests(unittest.TestCase):
                 self.assertEqual((leg["cash"], leg["minutes"], leg["unit"]), (amount, 10, "vehicle"))
                 self.assertTrue(leg["estimated"])
 
+    def test_transit_quote_keeps_taxi_separate_without_a_second_api_call(self):
+        points = {("杭州", label): {"id": label, "name": label, "lat": 30, "lng": lng}
+                  for label, lng in [("甲", 120), ("乙", 121)]}
+        task = ("杭州", "甲", "乙", "auto", self.dates[0], "12:00", 0)
+        reply = {"status": "1", "route": {"taxi_cost": "31.25", "transits": [
+            {"cost": "6.5", "duration": "1200", "segments": [{"bus": {"buslines": [{"name": "地铁"}]}}]}]}}
+        with patch.object(access.amap, "_http_json", return_value=reply) as get:
+            leg = access._route(task, points, "test", 5)
+        self.assertEqual(get.call_count, 1)
+        self.assertEqual((leg["cash"], leg["minutes"]), (32.5, 20))
+        taxi = leg["taxi_alternative"]
+        self.assertEqual((taxi["cash"], taxi["units"], taxi["minutes"]), (62.5, 2, None))
+        self.assertFalse(taxi["included_in_total"])
+        self.assertNotIn("key=", str(leg))
+        for invalid in ("", "0", 0, None, "NaN", "7-12", True, "-2", "0.009"):
+            self.assertIsNone(access.amap._fare(invalid))
+        with patch.object(access.amap, "_http_json", return_value=dict(reply, status="0")):
+            self.assertIsNone(access._route(task, points, "test", 5))
+
+    def test_agent_estimates_keep_sources_and_never_become_known_expenses(self):
+        days = [dict(date=d, cash=9, commute_min=20, estimate_source="amap") for d in self.dates]
+        args = dict(adults=3, arrive_by="13:00", return_after="15:00", stay="arranged",
+                    stay_cost=600, days=days, other_budget=200,
+                    outbound_transfers={"北京南": {"cash": 3, "estimate_source": "baidu_maps"},
+                                        "杭州西": {"cash": 42, "scope": "party", "estimate_source": "didi"}},
+                    return_transfers={"杭州东": {"cash": 6}, "北京南": {"cash": 3}})
+        plan, = self.decide(**args)["plans"]
+        self.assertEqual(plan["outbound"]["cost"]["reported_estimate_sources"],
+                         {"origin_transfer": "baidu_maps", "dest_transfer": "didi"})
+        cash = plan["cash"]
+        self.assertEqual((cash["basis"], cash["estimated_access"], cash["known_access"]), ("estimated", 51, 27))
+        self.assertEqual(cash["estimated_local_transport"], 27)
+        self.assertIsNone(cash["known_local_transport"])
+        for invalid in ({"cash": 4, "estimate_source": "didi"}, {"cash": 0, "estimate_source": "amap"},
+                        {"cash": 9, "estimate_source": "baidu_maps", "estimated": False},
+                        {"cash": 3, "estimate_source": "private-url"}):
+            with self.assertRaises(ValueError):
+                self.decide(outbound_transfers={"北京南": invalid})
+        with self.assertRaises(ValueError):
+            self.decide(days=[{"date": self.dates[1], "stops": ["甲", "乙"], "estimate_source": "baidu_maps"}])
+
     def test_open_maps_never_use_key_or_guess_driving_cost(self):
         self.sources.update({"amap", "photon", "osrm"})
         days = [dict(date=self.dates[0], mode="walking", stops=["甲", "乙"]),

@@ -9,7 +9,10 @@ from .fare_rules import metro_reference, stop_key
 from .pricing import evaluate_quote
 
 _NUMBER = {"type": "number", "minimum": 0, "maximum": 1000000}
+ESTIMATE_SOURCE = {"type": "string", "enum": ["amap", "baidu_maps", "didi", "other"],
+                   "description": "Caller-reported source of a CNY estimate. Never implies a verified payment."}
 _TRANSFER = {"cash": _NUMBER, "minutes": _NUMBER, "buffer_min": _NUMBER, "estimated": {"type": "boolean"},
+             "estimate_source": ESTIMATE_SOURCE,
              "scope": {"type": "string", "enum": ["per_person", "party"], "default": "per_person"}}
 _FEES = {"airport_fee": _NUMBER, "fuel_surcharge": _NUMBER, "included": {"type": "boolean", "enum": [True]}}
 COST_FIELDS = {
@@ -27,6 +30,14 @@ COST_FIELDS = {
 }
 
 
+def validate_estimate(values: dict) -> None:
+    if "estimate_source" not in values:
+        return
+    if (values["estimate_source"] not in ESTIMATE_SOURCE["enum"] or values.get("estimated", True) is not True
+            or type(values.get("cash")) not in (int, float) or values["cash"] <= 0):
+        raise ValueError("外部估价须有明确来源和正数金额，不能标为已确认支出。")
+
+
 def validate_costs(request: dict, kind: str) -> None:
     for field in COST_FIELDS:
         items = request.get(field, {})
@@ -36,6 +47,9 @@ def validate_costs(request: dict, kind: str) -> None:
             if not isinstance(key, str) or not key.strip() or not isinstance(values, dict):
                 raise ValueError("费用须按站点、航班号或报价 ID 分组。")
             if field == "transfers":
+                validate_estimate(values)
+                if values.get("estimate_source") == "didi" and values.get("scope") != "party":
+                    raise ValueError("滴滴接驳费请用 scope=party 填全员所需车辆的合计估价。")
                 if ("cash" not in values or values.keys() - _TRANSFER.keys()
                         or type(values.get("estimated", False)) is not bool
                         or values.get("scope", "per_person") not in ("per_person", "party")):
@@ -45,7 +59,7 @@ def validate_costs(request: dict, kind: str) -> None:
             elif values.keys() != {"airport_fee", "fuel_surcharge"}:
                 raise ValueError("请确认已含税费 included=true，或同时提供机建费和燃油费。")
             for name, amount in values.items():
-                if name in ("estimated", "scope"):
+                if name in ("estimated", "scope", "estimate_source"):
                     continue
                 if (type(amount) not in (int, float) or not 0 <= amount <= _NUMBER["maximum"]
                         or not math.isfinite(amount) or round(amount, 2) != amount):
@@ -74,7 +88,7 @@ def _cost(q: dict, cities: tuple, request: dict, entry: dict | None) -> dict:
     cash = dict(q.get("hidden_cash_costs") or {})
     is_flight = q["mode"] == "flight"
     missing, refs, legs = [], {}, {}
-    estimated = []
+    estimated, reported = [], {}
     for (stop, side, clock), city in zip((("from_stop", "origin", "departure"), ("to_stop", "dest", "arrival")), cities):
         raw = q.get(stop, "")
         key = stop_key(raw, city, is_flight)
@@ -88,7 +102,9 @@ def _cost(q: dict, cities: tuple, request: dict, entry: dict | None) -> dict:
         if leg:
             legs[raw] = leg
             cash[field] = leg["cash"]
-            if leg.get("estimated") and leg["cash"] is not None:
+            if leg.get("estimate_source"):
+                reported[field] = leg["estimate_source"]
+            if (leg.get("estimated") or field in reported) and leg["cash"] is not None:
                 estimated.append(field)
         elif (cash.get(field) is None and not transfers and personal not in request
               and request.get("transfer_mode") != "taxi" and ("access" not in q or request.get("map_provider") == "open")):
@@ -115,6 +131,7 @@ def _cost(q: dict, cities: tuple, request: dict, entry: dict | None) -> dict:
         minutes += 30 if is_flight else 10
     return {"status": "incomplete" if missing else ("estimated" if estimated else "complete"),
             "total": total, "missing": missing, "metro_anchors": refs, "estimated_transfers": estimated,
+            "reported_estimate_sources": reported,
             "origin_transfer_min": legs.get(q.get("from_stop"), {}).get("minutes"),
             "dest_transfer_min": legs.get(q.get("to_stop"), {}).get("minutes"),
             "buffer_min": legs.get(q.get("from_stop"), {}).get("buffer_min"),

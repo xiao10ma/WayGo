@@ -4,6 +4,17 @@
 
 用户只提供出发地、目的地和日期。先比大交通，住宿在确认区域和人数后单独查。能核对的票面价展示平台、时间和核价入口。查不到实时价时仍给出平台入口。会员价、券后价和最终支付在用户自己的 App 内确认。不要向普通用户索要开发者密钥、账号密码、Cookie 或验证码。
 
+## 试用范围与上线检查
+
+当前候选版本适合在本地做只读查价。推荐先验证一次不登录的出行查询，观察 `sources`、`coverage`、`warnings`、`cash.missing` 和响应时间。多人航班仅用已适配的整单报价，未覆盖全平台。可列出缺少费用的方案，但不能声称全网最低或保证可订。
+
+面向公众开放前，团队需要逐项确认以下条件。
+
+- **分发**　确认目标分支含 `quick` 和 `decide`。用干净账号新装和重复安装，运行 `python3 -S -m unittest discover -s tests`，再用实际 Agent 检查天气确认、单程、多人往返、缺价和超时。
+- **授权**　逐个确认供应商允许的用户范围、比价、接口展示与限额。免费配额和访客访问都不能单独证明获得再分发许可。公共演示路网不承担生产流量。
+- **凭证**　只读查价无需飞书。仓库提交版的飞书凭证是权限受限的本地 JSON，部分引导文字错误地称其为加密。开放账号绑定前，统一存储和提示，验证旧配置迁移、撤销与隔离。
+- **服务端**　生产部署应隔离个人档案，验证来源白名单、调用方鉴权、每用户限流、供应商超时、用量告警和日志脱敏。内置 HTTP 桥的共享令牌和并发限制适合受控试用，未完成公网容量验证。
+
 ## 往返组合决策
 
 MCP 调用 `waygo_decide_trip`，HTTP 调用 `POST /api/decide`，命令行示例为 `python3 scripts/waygo.py decide --origin 北京 --destination 杭州 --start 2027-01-01 --end 2027-01-03 --budget 2500 --stay private`。日期换成未来的实际日期。只读，不建单、不保存、不推送。调用示例如下。
@@ -34,6 +45,17 @@ MCP 调用 `waygo_decide_trip`，HTTP 调用 `POST /api/decide`，命令行示�
 - `origin_place`、`destination_place` 用于估算与车站和机场间的驾车时间，单程最多查 4 对位置。不含实时堵车和候车。每天的 `stops` 默认按驾车估时，也可明确选步行。步行整段查通才记 0 元。公交、打车费和营业时间不由开源路网提供。未给具体接驳地点时部分枢纽有单列地铁参考价。
 - [Photon 公共服务](https://github.com/komoot/photon#usage)仅适合偶尔查询。[OSRM 演示服务](https://github.com/Project-OSRM/osrm-backend/wiki/Demo-server)限制为合理非商业使用，每秒最多一次。工具在单进程内为演示路由限速。对外产品需准备有授权及容量的后端，自建也有部署成本。运营方可设置 `WAYGO_PHOTON_URL`（完整搜索地址，含 `/api/`）、`WAYGO_OSRM_DRIVING_URL`（含 `/route/v1/driving`）和 `WAYGO_OSRM_WALKING_URL`（含 `/route/v1/foot`）。未设置的各项仍使用公共服务。只读 HTTP 服务还需在 `WAYGO_BRIDGE_PROVIDERS` 同时开启 `photon,osrm` 才能查路线。客户端不能指定服务器地址。
 - 需要高德时，按[官方指引](https://lbs.amap.com/api/webservice/create-project-and-key)创建应用并添加「Web 服务」Key，仅在后端配置 `AMAP_API_KEY`，使用 `map_provider=auto`。先核对[计费与配额](https://lbs.amap.com/pages/base_service_price)和[使用许可](https://lbs.amap.com/upgrade)。个人非商业配额不代表已获公开商用授权。
+
+## 外部估价
+
+高德 Web 服务是当前内置的公交和打车费用来源。[公交路径规划](https://lbs.amap.com/api/webservice/guide/api/direction)可返回 `transits[].cost` 和 `route.taxi_cost`。在自动模式下，公交方案可用时只计公交费。若同一响应还含出租车估价，则在接驳或每日路段的 `taxi_alternative` 中给出全员参考费用，不增加请求，不复用公交耗时。出租车估价不能代表特定网约车平台的最终成交价。开源模式不会调用高德。
+
+若本地 Agent 已在允许的使用范围内取得其他来源的本次估价，可以通过 `transfers`、`outbound_transfers`、`return_transfers` 或 `days[]` 传入。WayGo 不会因此调用或代理百度、滴滴接口。
+
+- 核实起终点、方向、时段、车型和人民币金额。只接受明确正数。保留 `estimate_source` 为 `amap`、`baidu_maps`、`didi` 或 `other`。来源由调用方声明，接驳明细见 `cost.reported_estimate_sources`。不传账号、密钥、订单标识、追踪 ID 或原始响应。
+- 公交或地铁单人接驳用 `scope=per_person`。打车用 `scope=party` 并传所需全部车辆的合计估价。全天市内交通 `days[].cash` 用全员金额，剔除已算的车站接驳。保留真实时长，无法确认时省略。不得把当前即时估价套到未来预约行程上。
+- [百度轻量公交路线规划](https://lbsyun.baidu.com/docs/webapi/directionlite/guide/webservice-lwrouteplanapi/transit)有路线总票价和分时出租车估价字段。[开发者权益](https://lbsyun.baidu.com/solutions/privilege)中的地点检索和路线规划额度分别计算。[服务条款](https://lbsyun.baidu.com/docs/pcsa/law/open/law)第 2.3、3.3.4 条对商业用途和接口封装有限制。公开接入前须核实对应许可。
+- 使用个人已授权的[滴滴 MCP](https://mcp.didichuxing.com/api)时只询价 `taxi_estimate`，同一车型、同一时段的价格才可作估算。不能确认金额、返回起价或区间时保留缺项。不要调用创建或取消订单工具。
 
 ## 一次调用完成查价
 

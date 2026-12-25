@@ -33,13 +33,20 @@ Agent 先查天气，再比较直达动车组二等座和直飞经济舱。先�
 
 ## 智能体一键安全安装（推荐）
 
-**不需要敲命令行。** 直接复制下方这段话发给你的 AI 智能体（Antigravity、Claude Code 等），它会自动完成安全检查与安装，随后在对话里用选择题带你完成初始化：
+当前比价功能在 `feat/mcp-data-pipeline` 分支试用。推荐先用本地 Agent 做只读查价，暂不对外提供公共 API。安装脚本支持 Claude Code 和 Antigravity，需要 Python 3.10 或更高版本。可以直接把这段话发给 Agent。
 
 ```text
-帮我安装并初始化 https://github.com/xiao10ma/WayGo.git ：请先检查本机运行环境及本地 Skill 目录，绝不覆盖无关文件；然后克隆或更新仓库到 ~/WayGo，运行 `./install.sh --non-interactive` 完成安装并验证运行正常。安装完成后，不要让我自己敲命令行。如果我已提出查价需求，先在对话里直接用 quick 查价。需要完整初始化时，再用选择题依次帮我完成：① 设置常住出发城市、偏好节奏以及 MBTI 排程风格（J人列出具体时刻表 / 混合型按上午下午大块 / P人只列地点与顺路顺序不列游玩时间，均可跳过）；② 询问是否需要通过飞书扫码一键绑定日程提醒与多维表格（直接生成并展示飞书二维码供我手机扫码，凭证自动加密写入本地配置，切勿在对话中输出明文密钥），以及是否要接入手机端扣子/灵光；③ 全部就绪后给我 3 个起步选项：帮我推荐不知道去哪玩的灵感方案、规划已有目的地行程、或先保存配置下次再用。
+请安装 https://github.com/xiao10ma/WayGo.git 的 feat/mcp-data-pipeline 分支。先检查 Python 和现有技能目录。在 ~/WayGo-beta 新装或复用同一仓库的这个分支。遇到同名文件、其他分支或未提交改动请保留原样，禁止覆盖。核对脚本后运行 ./install.sh --non-interactive，验证 python3 scripts/waygo.py decide --help 可用。完成后直接在对话里查价，不用我打开文件。先不要绑定账号、下单或写入飞书。
 ```
 
-> **提示**：如果你习惯在终端手动操作，也可以运行 `git clone https://github.com/xiao10ma/WayGo.git ~/WayGo && cd ~/WayGo && ./install.sh`，安装完成后会自动弹出终端交互向导。
+手动新装可运行下列命令。遇到同名目录、文件或指向其他版本的链接时，安装脚本会停止并保留原文件。
+
+```bash
+git clone --branch feat/mcp-data-pipeline --single-branch https://github.com/xiao10ma/WayGo.git ~/WayGo-beta &&
+  cd ~/WayGo-beta && ./install.sh --non-interactive
+```
+
+**凭证说明**　查价试用无需绑定飞书。仓库提交版通过本机文件权限保护配置，未实现凭证静态加密。请勿上传配置目录或向他人分享个人账户密钥。面向多人部署须先阅读[试用范围与上线检查](references/domestic-search.md#试用范围与上线检查)。
 
 ---
 

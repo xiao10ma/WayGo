@@ -11,11 +11,13 @@ from . import access, quick
 from .deeplinks import CITY_META
 from .options import build_plans
 from .storage import now_iso
+from .transport_cost import ESTIMATE_SOURCE, validate_estimate
 
 REQUIRED = ["origin", "destination", "start_date", "end_date"]
 _MONEY = {"type": "number", "minimum": 0, "maximum": 1000000}
 _CLOCK = {"type": "string", "pattern": r"^(?:[01][0-9]|2[0-3]):[0-5][0-9]$"}
 _DAY = {"date": {"type": "string", "format": "date"},
+        "estimate_source": ESTIMATE_SOURCE,
         "mode": {"type": "string", "enum": ["walking", "driving"],
                  "description": "Only with map_provider=open and public stops. Defaults to driving, price unknown."},
         "stops": {"type": "array", "minItems": 2, "maxItems": 7,
@@ -41,7 +43,7 @@ FIELDS = {
     "outbound_transfers": quick.QUICK_FIELDS["transfers"],
     "return_transfers": quick.QUICK_FIELDS["transfers"],
     "days": {"type": "array", "maxItems": 15,
-             "description": "Daily routes excluding station access. Give ordered public stops, or actual minutes and party cash. Never invent missing values.",
+             "description": "Daily routes excluding station access. Give public stops or minutes and party cash. Mark external estimates with estimate_source. Never invent missing values.",
              "items": {"type": "object", "properties": _DAY, "required": ["date"], "additionalProperties": False}},
 }
 
@@ -114,6 +116,7 @@ def _queries(req):
                 or dt.date.fromisoformat(day["date"]).isoformat() != day["date"]):
             raise ValueError("市内动线须在行程范围内，日期不可重复。")
         seen.add(day["date"])
+        validate_estimate(day)
         if "mode" in day and (req.get("map_provider") != "open" or "stops" not in day
                               or day["mode"] not in _DAY["mode"]["enum"]):
             raise ValueError("仅在开源地图模式下可为每日地标指定步行或驾车。")
@@ -135,6 +138,9 @@ def _queries(req):
 def _local_days(req, sources):
     """Keep location lookups separate from inventory. A partial day is never a free day."""
     days = {d["date"]: dict(d) for d in req.get("days", [])}
+    for day in days.values():
+        if "estimate_source" in day:
+            day["estimated"] = True
     city = req["destination"].removesuffix("市")
     tasks = [(city, a, b, req.get("transfer_mode", "auto"), date, "12:00", 0)
              for date, d in days.items() for a, b in zip(d.get("stops", []), d.get("stops", [])[1:])]

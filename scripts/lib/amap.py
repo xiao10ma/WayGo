@@ -16,6 +16,8 @@ from __future__ import annotations
 import json
 import math
 import re
+import threading
+import time
 import urllib.error
 import urllib.parse
 import urllib.request
@@ -32,6 +34,8 @@ from .routemap import (
 from .storage import load_config
 
 USER_AGENT = "WayGo-Skill/1.0"
+_AMAP_LOCK = threading.Lock()
+_NEXT_CALL = {}
 
 MAP_PROVIDER = {"type": "string", "enum": ["auto", "open"], "default": "auto",
                 "description": "Use open to skip Amap entirely. Only send public landmarks to Photon/OSRM."}
@@ -54,6 +58,14 @@ def _use_open(provider):
 
 
 def _http_json(url: str, timeout: int = 8) -> dict[str, Any]:
+    # The outbound and return searches share personal per-API rate limits.
+    endpoint = urllib.parse.urlsplit(url)
+    if endpoint.hostname == "restapi.amap.com":
+        with _AMAP_LOCK:
+            delay = _NEXT_CALL.get(endpoint.path, 0) - time.monotonic()
+            if delay > 0:
+                time.sleep(delay)
+            _NEXT_CALL[endpoint.path] = time.monotonic() + 0.34
     req = urllib.request.Request(url, headers={"User-Agent": USER_AGENT})
     with urllib.request.build_opener(_NoRedirect).open(req, timeout=timeout) as resp:
         raw = resp.read(2_000_001)
@@ -88,6 +100,13 @@ def _safe_float(val: Any) -> float | None:
         return round(float(val), 2)
     except (ValueError, TypeError):
         return None
+
+
+def _fare(value: Any) -> float | None:
+    """Zero, placeholders and ranges are not evidence of a free journey."""
+    if not re.fullmatch(r"[0-9]{1,7}(?:\.[0-9]{1,2})?", str(value)):
+        return None
+    return float(value) or None
 
 
 def _safe_str(val: Any) -> str:
@@ -425,6 +444,8 @@ def _amap_driving(orig: dict[str, Any], dest: dict[str, Any], api_key: str) -> d
         }
     )
     data = _http_json(f"https://restapi.amap.com/v5/direction/driving?{params}")
+    if str(data.get("status")) != "1":
+        return None
     route = data.get("route") or {}
     paths = route.get("paths") or []
     if not paths:
@@ -432,8 +453,8 @@ def _amap_driving(orig: dict[str, Any], dest: dict[str, Any], api_key: str) -> d
     p0 = paths[0]
     cost_obj = p0.get("cost") or {}
     dur_s = float(cost_obj.get("duration") or p0.get("duration") or 0)
-    taxi_cost = _safe_float(route.get("taxi_cost"))
-    tolls = _safe_float(cost_obj.get("tolls")) or 0.0
+    taxi_cost = _fare(route.get("taxi_cost"))
+    tolls = _safe_float(cost_obj.get("tolls"))
     return {
         "available": True,
         "source": "amap_v5",
@@ -452,12 +473,15 @@ def _amap_transit(orig: dict[str, Any], dest: dict[str, Any], city: str, dest_ci
         "destination": f"{dest['lng']:.6f},{dest['lat']:.6f}",
         "city": city or dest_city or "北京",
         "strategy": "0",
+        "extensions": "all",
     }
     if date and time:
         params.update(date=date, time=time)
     if dest_city:
         params["cityd"] = dest_city
     data = _http_json(f"https://restapi.amap.com/v3/direction/transit/integrated?{urllib.parse.urlencode(params)}")
+    if str(data.get("status")) != "1":
+        return None
     route = data.get("route") or {}
     transits = route.get("transits") or []
     if not transits:
@@ -478,8 +502,8 @@ def _amap_transit(orig: dict[str, Any], dest: dict[str, Any], city: str, dest_ci
         "distance_km": round(float(t0.get("distance") or 0) / 1000.0, 2),
         "duration_min": max(1, int(round(dur_s / 60.0))) if dur_s else 0,
         "walking_distance_m": int(float(t0.get("walking_distance") or 0)),
-        "cost_cny": _safe_float(t0.get("cost")),
-        "taxi_cost_cny": _safe_float(route.get("taxi_cost")),
+        "cost_cny": _fare(t0.get("cost")),
+        "taxi_cost_cny": _fare(route.get("taxi_cost")),
         "lines": [ln for ln in lines if ln],
     }
 
@@ -616,14 +640,18 @@ def estimate_route(
     if w_info.get("available") and w_info.get("duration_min", 999) <= 20:
         recommendation = f"步行直达最佳：约 {w_info['duration_min']} 分钟（{w_info['distance_km']}km，¥0）。"
     elif t_info.get("available") and d_info.get("available"):
-        t_cost = f"¥{t_info['cost_cny']:.0f}" if t_info.get("cost_cny") is not None else "公交票价"
-        d_cost = f"打车约 ¥{d_info['taxi_cost_cny']:.0f}" if d_info.get("taxi_cost_cny") is not None else "打车"
+        t_cost = f"¥{t_info['cost_cny']:.2f}/人" if t_info.get("cost_cny") is not None else "票价待核"
+        d_cost = f"打车约 ¥{d_info['taxi_cost_cny']:.2f}/车" if d_info.get("taxi_cost_cny") is not None else "车费待核"
         recommendation = (
             f"公共交通约 {t_info['duration_min']} 分钟（{t_cost}）；"
             f"驾车/{d_cost} 约 {d_info['duration_min']} 分钟（{d_info['distance_km']}km）。"
         )
+    elif t_info.get("available"):
+        fare = t_info.get("cost_cny")
+        price = f"约 ¥{fare:.2f}/人" if fare is not None else "票价待核"
+        recommendation = f"公共交通约 {t_info['duration_min']} 分钟，{price}。"
     elif d_info.get("available"):
-        d_cost = f"，打车估价约 ¥{d_info['taxi_cost_cny']:.0f}" if d_info.get("taxi_cost_cny") is not None else ""
+        d_cost = f"，打车估价约 ¥{d_info['taxi_cost_cny']:.2f}/车" if d_info.get("taxi_cost_cny") is not None else ""
         recommendation = f"驾车约 {d_info['duration_min']} 分钟（{d_info['distance_km']}km{d_cost}）。"
     else:
         recommendation = f"两地直线距离约 {straight_km}km。"

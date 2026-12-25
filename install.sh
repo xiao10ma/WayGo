@@ -16,7 +16,7 @@ for arg in "$@"; do
   esac
 done
 
-if ! command -v python3 >/dev/null 2>&1; then
+if ! command -v python3 >/dev/null 2>&1 || ! python3 -c 'import sys; sys.exit(sys.version_info < (3, 10))'; then
   echo "Error: python3 (>= 3.10) is required to run WayGo." >&2
   exit 1
 fi
@@ -27,20 +27,29 @@ TARGETS=(
 )
 
 echo "Installing WayGo from: ${SKILL_DIR}"
-chmod +x "${SKILL_DIR}/scripts/waygo.py" "${SKILL_DIR}/scripts/mcp_server.py" "${SKILL_DIR}/scripts/http_bridge.py"
-
+# Check every target before writing any link. A checkout in the skill directory
+# itself, or a symlink already pointing to our checkout, needs no replacement.
 for dir in "${TARGETS[@]}"; do
-  mkdir -p "${dir}"
   link_path="${dir}/${SKILL_NAME}"
-  if [ -L "${link_path}" ] || [ -e "${link_path}" ]; then
-    rm -rf "${link_path}"
+  if [[ ( -L "${link_path}" || -e "${link_path}" ) && ! "${link_path}" -ef "${SKILL_DIR}" ]]; then
+    echo "Installation stopped. Existing path left untouched: ${link_path}" >&2
+    exit 1
   fi
-  ln -s "${SKILL_DIR}" "${link_path}"
+done
+
+python3 "${SKILL_DIR}/scripts/waygo.py" status >/dev/null
+for dir in "${TARGETS[@]}"; do
+  link_path="${dir}/${SKILL_NAME}"
+  if [[ "${link_path}" -ef "${SKILL_DIR}" ]]; then
+    echo "  -> Already installed at ${link_path}"
+    continue
+  fi
+  mkdir -p "${dir}"
+  python3 -c 'import os, sys; os.symlink(*sys.argv[1:])' "${SKILL_DIR}" "${link_path}"
   echo "  -> Linked ${link_path} -> ${SKILL_DIR}"
 done
 
 echo "Installation verified:"
-python3 "${SKILL_DIR}/scripts/waygo.py" status
 
 if [ "${NON_INTERACTIVE}" -eq 0 ] && [ -t 0 ] && [ -t 1 ]; then
   exec python3 "${SKILL_DIR}/scripts/waygo.py" setup
