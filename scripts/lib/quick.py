@@ -5,6 +5,7 @@ from __future__ import annotations
 import datetime as dt
 import http.client
 import re
+from threading import Lock
 from concurrent.futures import ThreadPoolExecutor
 from typing import Any
 
@@ -22,7 +23,7 @@ from .transport_cost import COST_FIELDS, cost_quotes, validate_costs
 from .weather import fetch_weather
 from .wego import wego_quotes
 
-SOURCES = frozenset({"weather", "12306", "wego", "tourmind", "fuel", "amap", "photon", "tavily",
+SOURCES = frozenset({"weather", "12306", "wego", "tourmind", "amap", "photon", "tavily",
                      *PROVIDERS, *SUPPLIERS})
 QUICK_FIELDS = {
     **COST_FIELDS, **ACCESS_FIELDS,
@@ -43,6 +44,13 @@ QUICK_FIELDS = {
 _REQUIRED = {"destination", "start_date"}
 _PROVIDER_ERRORS = (OSError, ValueError, RuntimeError, TypeError, AttributeError, KeyError,
                     IndexError, OverflowError, http.client.HTTPException)
+_RAIL_SLOT = Lock()
+
+
+def _rail_search(origin, destination, start):
+    # Round trips can fan out to two dates. Keep 12306 reads serial.
+    with _RAIL_SLOT:
+        return direct_rail_quotes(origin, destination, start)
 
 
 def _forecast(city: str, start: str, end: str) -> dict:
@@ -67,7 +75,7 @@ def _rank(rows: list[dict], preference: str, price, duration):
     return min(allowed, key=lambda q: (duration(q), price(q))), cheapest
 
 
-_COST_LABELS = {"ticket_fees": "机建燃油", "origin_transfer": "出发接驳", "dest_transfer": "到达接驳"}
+_COST_LABELS = {"ticket_fees": "机票税费", "origin_transfer": "出发接驳", "dest_transfer": "到达接驳"}
 
 
 def _recommend(rows: list[dict], preference: str) -> dict:
@@ -79,22 +87,28 @@ def _recommend(rows: list[dict], preference: str) -> dict:
         return {"pick": fare["id"], "basis": "stay_total",
                 "message": f"已查到的含税全程价中，{fare['label']} 最低，¥{fare['base_fare']:g}。请核对房型和取消条件。"}
 
-    priced = [q for q in rows if q["cost"]["total"] is not None]
-    modes = {q["mode"] for q in rows}
-    comparable = {q["mode"] for q in priced} == modes
-    # With no complete quote in a mode, compare only components available on both sides.
-    alternatives = priced if comparable else rows
-    # Keep provisional fares as alternatives when a seller provides a documented total.
     confirmed_bases = {"included", "provider", "provided"}
-    known = any(q["cost"].get("fee_basis") in confirmed_bases for q in alternatives)
-    pool = [q for q in alternatives if not known or q["mode"] != "flight"
-            or q["cost"].get("fee_basis") in confirmed_bases]
+    eligible = [q for q in rows if q["mode"] == "train" or q["cost"].get("fee_basis") in confirmed_bases]
+    if not eligible:
+        display = {}
+        for q in sorted(rows, key=lambda q: q["base_fare"]):
+            if q["source"] in ("fliggy/flight", "ctrip/flight") and q.get("url"):
+                display.setdefault(q["platform"], q["id"])
+        return {"basis": "display_only", "price_basis": "fare_only", "lowest_fare": fare["id"],
+                "lowest_total": None, "domestic_lowest_display": display,
+                "message": "目前只有机票标价，未确认是否含税，暂不推荐最低总价。"}
+    priced = [q for q in eligible if q["cost"]["total"] is not None]
+    modes = {q["mode"] for q in eligible}
+    comparable = {q["mode"] for q in priced} == modes
+    pool = priced if comparable else eligible
     fields = [k for k in _COST_LABELS if all(q["cost"][k] is not None for q in pool)
               and (k != "ticket_fees" or "flight" in modes)]
     basis = "total" if comparable else ("subtotal" if fields else "fare_only")
     door = all(q["cost"]["door_to_door_min"] for q in (rows if preference == "time" else pool))
 
     def price(q):
+        if q["cost"].get("fee_basis") == "unknown":
+            return None
         if comparable:
             return q["cost"]["total"]
         # The fastest option can be outside the price pool and lack one of its fees.
@@ -121,7 +135,7 @@ def _recommend(rows: list[dict], preference: str) -> dict:
         verified = min(confirmed, key=lambda q: q["base_fare"] + q["cost"]["ticket_fees"])
         rec["lowest_verified_flight"] = verified["id"]
         rec["verified_flight_price"] = round(verified["base_fare"] + verified["cost"]["ticket_fees"], 2)
-    if len(pool) != len(alternatives):
+    if len(eligible) < len(rows):
         rec["requires_verified_fees"] = True
     time_label = "门到门" if door else "在途"
     price_label = {"total": "总价", "subtotal": "小计", "fare_only": "票面价"}[basis]
@@ -143,7 +157,7 @@ def _recommend(rows: list[dict], preference: str) -> dict:
     elif len(priced) < len(rows):
         message += "总价排名仅含费用齐全的方案。"
     if rec.get("requires_verified_fees"):
-        message += "优先比较能核实税费的机票。"
+        message += "税费不明的机票仅列标价，不参与金额排名。"
     if not door:
         message += "耗时只比较车程或飞行时间。"
     if (pick != cheapest and price(pick) is not None and price(pick) >= price(cheapest)
@@ -157,19 +171,6 @@ def _recommend(rows: list[dict], preference: str) -> dict:
             message += f"按两边最低{price_label}算，{lower}便宜 ¥{abs(diff):g}。"
         else:
             message += f"两边最低{price_label}相同。"
-    scenarios = [q for q in alternatives if all(q["cost"][k] is not None for k in fields)]
-    if ("ticket_fees" in fields and any(q["cost"].get("fee_basis") == "reference" for q in scenarios)):
-        def inclusive(q):
-            c = q["cost"]
-            return round(price(q) - c["ticket_fees"], 2) if c.get("fee_basis") == "reference" else price(q)
-
-        alt, low = _rank(scenarios, preference, inclusive, duration)
-        flight = min((q for q in scenarios if q["mode"] == "flight"), key=inclusive)
-        rec["if_included"] = {"lowest_total": low["id"] if comparable else None, "lowest_flight": flight["id"],
-                              "flight_amount": inclusive(flight), "pick": alt["id"] if preference != "time" else pick["id"]}
-        message += f"若按参考费率估算的机票已含机建燃油，参与比较的飞机最低{price_label}约 ¥{inclusive(flight):g}。"
-        if preference != "time" and pick != alt:
-            message += f"这种情况下建议看 {alt['platform']} {alt['label']}。"
     if confirmed:
         message += f"明确含费或有税费明细的机票中，{verified['platform']} 最低 ¥{rec['verified_flight_price']:g}，未计接驳。"
     # Keep each domestic platform's own best card available even if its fee basis
@@ -190,8 +191,8 @@ def _warnings(rows: list[dict]) -> list[str]:
         warnings.append("高德接驳按时段估算。门到门含飞机出发前 100 分钟、抵达后 30 分钟，火车分别为 35 和 10 分钟。")
     if any(c["metro_anchors"] for c in costs):
         warnings.append("接驳按标明的市区地铁站及普通单程票估算，需核对首末班、换乘和实际住址。")
-    if any(c.get("fee_basis") == "reference" for c in costs):
-        warnings.append("机票按成人普通直飞、未含机建燃油估算。已含时看 total_if_included，豁免、实际里程及费率以出票时为准。")
+    if any(c.get("fee_basis") == "unknown" for c in costs):
+        warnings.append("未确认税费的机票仅显示标价，不按航程补税，不复制其他卖家的税费。")
     if any(c["missing"] for c in costs):
         warnings.append("部分接驳费或机建燃油费待核，未按免费计算。仅在费用齐全的方案中比较总价。")
     return warnings
@@ -229,8 +230,7 @@ def _same_flights(rows, request, recommendation):
                 else:
                     sellers[seller] = q["id"]
             if cost["ticket_fees"] is not None:
-                field = "estimated_ticket_total" if cost["fee_basis"] == "reference" else "ticket_total"
-                offer[field] = round(q["base_fare"] + cost["ticket_fees"], 2)
+                offer["ticket_total"] = round(q["base_fare"] + cost["ticket_fees"], 2)
             offers.append(offer)
         matches.append({"number": number, "from_stop": a, "to_stop": b, "departure": dep, "arrival": arr,
                         "arrival_day_offset": offset, "offers": offers})
@@ -238,7 +238,7 @@ def _same_flights(rows, request, recommendation):
     def priority(match):
         offers = match["offers"]
         return (not any(o["quote_id"] in leaders for o in offers), -sum("same_seller_as" not in o for o in offers),
-                min(o["ticket_total"] or o.get("estimated_ticket_total", float("inf")) for o in offers))
+                min(o["ticket_total"] or float("inf") for o in offers))
 
     return sorted(matches, key=priority)[:3]
 
@@ -247,7 +247,6 @@ def _shortlist(rows: list[dict], recommendation: dict, comparisons: list[dict]) 
     """Rank before trimming, so an inexpensive sleeper cannot hide a much faster daytime option."""
     leaders = {recommendation.get(k) for k in ("pick", "lowest_fare", "fastest_leg", "lowest_total", "lowest_verified_flight")}
     leaders.update(recommendation.get("lowest_by_mode", {}).values())
-    leaders.update(recommendation.get("if_included", {}).values())
     leaders.update(recommendation.get("domestic_lowest_display", {}).values())
     leaders.update(o["quote_id"] for m in comparisons for o in m["offers"])
     by_source = {}
@@ -276,8 +275,7 @@ def _wego(product: str, params: dict) -> dict:
     return {"status": "unavailable", "quotes": []}
 
 
-def quick_search(request: dict[str, Any], *, sources: frozenset[str] = SOURCES) -> dict:
-    """No trip record, profile, account setup, HTML or booking. Only the host chooses providers."""
+def validate_query(request: dict[str, Any]) -> None:
     if not isinstance(request, dict) or request.keys() - QUICK_FIELDS.keys() or not _REQUIRED <= request.keys():
         raise ValueError("请提供目的地和出发日期，交通另需出发地。")
     kind = request.get("kind", "transport")
@@ -312,12 +310,25 @@ def quick_search(request: dict[str, Any], *, sources: frozenset[str] = SOURCES) 
 
     validate_costs(request, kind if transport else "hotel")
     validate_access(request, kind if transport else "hotel")
-    weather = _forecast(dest, start, end) if "weather" in sources else {"status": "not_enabled"}
+
+
+def quick_search(request: dict[str, Any], *, sources: frozenset[str] = SOURCES, trip_weather=None) -> dict:
+    """Only the internal round-trip planner supplies a prechecked forecast and needs all rows."""
+    validate_query(request)
+    kind, preference = request.get("kind", "transport"), request.get("preference", "balanced")
+    adults, topic = request.get("adults", 1), request.get("guide_topic", "")
+    dest, start = request["destination"], request["start_date"]
+    end = request.get("end_date", start)
+    transport = kind not in ("hotel", "explore")
+    origin = request["origin"] if transport else dest
+    weather = trip_weather
+    if weather is None:
+        weather = _forecast(dest, start, end) if "weather" in sources else {"status": "not_enabled"}
     result = {"ok": True, "kind": kind, "destination": dest, "start_date": start, "end_date": end,
               "weather": weather, "quotes": [], "sources": {}, "saved": False}
     if transport:
         result["origin"] = origin
-    if weather.get("advisory", {}).get("should_confirm_date") and not keep_dates:
+    if weather.get("advisory", {}).get("should_confirm_date") and not request.get("keep_dates"):
         return {**result, "status": "confirm_dates", "message": "有降水风险，请先确认保留日期还是改期。"}
 
     need_map = topic or (transport and not request.get("transfers"))
@@ -344,11 +355,12 @@ def quick_search(request: dict[str, Any], *, sources: frozenset[str] = SOURCES) 
         if topic:
             jobs["guides"] = pool.submit(discover, dest, topic, key, sources)
         if rail:
-            jobs["12306"] = pool.submit(direct_rail_quotes, origin, dest, start)
+            jobs["12306"] = pool.submit(_rail_search, origin, dest, start)
         if providers and not (kind == "train" and rail):
             jobs["domestic"] = pool.submit(domestic_search, product, providers=providers, limit=10, **params)
         if "tourmind" in sources and product in ("flight", "hotel"):
-            jobs["tourmind"] = pool.submit(tourmind_quotes, product, **params)
+            extra = {"all_rooms": True} if product == "hotel" and trip_weather is not None else {}
+            jobs["tourmind"] = pool.submit(tourmind_quotes, product, **params, **extra)
         if "wego" in sources and (product == "hotel" or (product == "flight" and request.get("depth") != "fast")):
             jobs["wego"] = pool.submit(_wego, product, params)
         if request.get("depth") != "fast":
@@ -390,7 +402,10 @@ def quick_search(request: dict[str, Any], *, sources: frozenset[str] = SOURCES) 
     if transport:
         if rows and ("amap" in sources or request.keys() & ACCESS_FIELDS.keys()):
             rows, status["amap"] = access_routes(rows, request, key)
-        rows = cost_quotes(rows, request, refresh="fuel" in sources)
+        rows = cost_quotes(rows, request)
+    if trip_weather is not None:
+        # Do not discard daytime departures or rooms before combining both legs.
+        return {**result, "quotes": rows, "checked_at": now_iso()}
     recommendation = _recommend(rows, preference)
     comparisons = _same_flights(rows, request, recommendation) if product == "flight" else []
     if comparisons:

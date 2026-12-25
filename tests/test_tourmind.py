@@ -46,6 +46,9 @@ class TourMindTests(unittest.TestCase):
         row, = q["quotes"]
         self.assertEqual((row["number"], row["base_fare"], row["cost"]["ticket_fees"]), ("HO1253", 351.05, 200))
         self.assertEqual((row["ticket_total"], row["cost"]["total"]), (551.05, 600.05))
+        self.assertEqual(row["cost"]["fee_detail"], "aggregate")
+        self.assertNotIn("airport_fee", row["cost"])
+        self.assertEqual(str(row["fee_evidence"]["adult_tax"]), str(self.offer["adult_tax"]))
         self.assertEqual(row["baggage"], {"checked": {"weight_kg": 20}})
         self.assertEqual(q["recommendation"]["verified_flight_price"], 551.05)
         self.assertNotIn("private", str(q))
@@ -62,16 +65,15 @@ class TourMindTests(unittest.TestCase):
                 dict(card, id="overnight", arrival_day_offset=1, base_fare=100),
                 dict(card, id="later", departure="18:50", base_fare=150), card, fly]
         with mock.patch.object(tourmind, "_post", side_effect=[{}, {"offers": [self.offer]}]), \
-                mock.patch.object(quick, "domestic_search", return_value={"providers": {}, "quotes": rows}), \
-                mock.patch("lib.transport_cost.fuel_schedule", return_value=(dt.date.today(), 80, 150)):
+                mock.patch.object(quick, "domestic_search", return_value={"providers": {}, "quotes": rows}):
             q = quick.quick_search(self.flight, sources={"fliggy", "ctrip", "tourmind"})
         match, = q["flight_comparisons"]
         self.assertEqual(match["number"], "HO1253")
         offers = {o["platform"]: o for o in match["offers"]}
         self.assertEqual(len(match["offers"]), 3)
         self.assertIsNone(offers["携程"]["ticket_total"])
-        self.assertEqual(offers["携程"]["estimated_ticket_total"], 545)
-        self.assertEqual(offers["飞猪"]["estimated_ticket_total"], 527)
+        self.assertIsNone(offers["飞猪"]["ticket_total"])
+        self.assertNotIn("estimated_ticket_total", str(offers))
         self.assertEqual(offers["TourMind"]["ticket_total"], 551.05)
         self.assertEqual(q["recommendation"]["domestic_lowest_display"], {"飞猪": "fg", "携程": "overnight"})
         ids = {r["id"]: r.get("url") for r in q["quotes"]}

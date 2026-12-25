@@ -212,6 +212,14 @@ def _onebooking(q):
     def listing(item):
         _require(item["country_code"] == "CN" and item["city"].casefold() == q.city.casefold()
                  and item["cheapest_offer_summary"].get("on_request") is False)
+        # The top-level city can echo the query even for hotels in a different province.
+        # Require independent location evidence when the nested property record is present.
+        if "hotel" in item:
+            h = item["hotel"]
+            evidence = " ".join(str(x or "") for x in (item["name"], h.get("address"), h.get("name")))
+            _require(q.destination in evidence or re.search(rf"\b{re.escape(q.city)}\b", evidence, re.I))
+            if h.get("address") and re.search(r"\b(?:China|CN)\b", h["address"], re.I):
+                _require(q.destination in h["address"] or q.city.casefold() in h["address"].casefold())
         return parse(item, item["name"]), item["hotel_id"]
 
     matches = _items(data["results"], listing)

@@ -12,7 +12,7 @@ from unittest import mock
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "scripts"))
 import http_bridge
-from lib import access, amap, discovery, domestic, fare_rules, fliggy_top, quick, wego
+from lib import access, amap, discovery, domestic, fliggy_top, quick, wego
 from lib.pricing import evaluate_quote
 
 
@@ -142,24 +142,20 @@ class LiveSourceTests(unittest.TestCase):
             self.assertNotIn("secret-test", str(data))
             self.assertNotIn("上海", str(opener.return_value.open.call_args.args[0].data))
 
-    def test_fuel_notice_expiry_and_mainland_bounds(self):
-        start = dt.date(2026, 12, 5)
-        self.assertFalse(fare_rules._current(start, dt.date(2027, 1, 5)))
-        self.assertTrue(fare_rules._current(start, dt.date(2027, 1, 4)))
-        self.assertEqual(fare_rules.reference_fees("SHA", "NKG", (start, 80, 150))["fuel_surcharge"], 80)
-        self.assertIsNone(fare_rules.reference_fees("SHA", "HKG", (start, 80, 150)))
-        with mock.patch.object(fare_rules, "haversine_km", return_value=790):
-            self.assertIsNone(fare_rules.reference_fees("SHA", "PEK", (start, 80, 150)))
-        current = dt.date.today().replace(day=5)
-        if current > dt.date.today():
-            current = (current - dt.timedelta(days=8)).replace(day=5)
-        notice = (f"我司自{current.year}年{current.month}月5日零时（含）起（以出票时间为准），调整吉祥航空国内航线"
-                  "800公里（含）以下航线每位旅客征收40元/段，800公里以上航段每位旅客征收70元/段")
-        with mock.patch.object(fare_rules, "_FUEL", (dt.date(2010, 1, 5), 5, 10)), \
-             mock.patch("urllib.request.urlopen", return_value=io.BytesIO(notice.encode())) as call:
-            self.assertIsNone(fare_rules.fuel_schedule(False))
-            call.assert_not_called()
-            self.assertEqual(fare_rules.fuel_schedule(True), (current, 40, 70))
+    def test_no_automatic_fuel_even_with_legacy_bridge_setting(self):
+        flight = dict(self.flight)
+        flight.pop("hidden_cash_costs", None)
+        with mock.patch.dict(os.environ, {"WAYGO_BRIDGE_PROVIDERS": "fliggy,fuel"}), \
+             mock.patch.object(quick, "domestic_search", return_value={"providers": {}, "quotes": [flight]}), \
+             mock.patch("urllib.request.urlopen") as network:
+            result = http_bridge.handle_api_post("/api/quick", self.req, search_only=True)
+        network.assert_not_called()
+        self.assertEqual(result["recommendation"]["basis"], "display_only")
+        cost = result["quotes"][0]["cost"]
+        self.assertEqual(cost["fee_detail"], "unknown")
+        self.assertIsNone(cost["total"])
+        self.assertIsNone(cost["ticket_fees"])
+        self.assertNotIn("airport_fee", cost)
 
 
 if __name__ == "__main__":

@@ -87,6 +87,7 @@ def _flight(offer, src, dst, start):
         "from_stop": a, "to_stop": b, "departure": dep.strftime("%H:%M"), "arrival": arr.strftime("%H:%M"),
         "arrival_day_offset": (arr.date() - dep.date()).days, "main_leg_min": minutes,
         "base_fare": float(fare), "hidden_cash_costs": {"ticket_fees": float(tax)}, "ticket_total": float(total),
+        "fee_evidence": {k: offer[k] for k in ("adult_fare", "adult_tax", "total_price")},
         "checked_at": now_iso(), "notes": "单人含税查询价，税费为合计，未做出票前验价。支付手续费另核。",
     }
     for side, field in (("from", "departure_terminal"), ("to", "arrival_terminal")):
@@ -159,7 +160,7 @@ def _room(hotel, room, product, stay):
     return row
 
 
-def _hotels(dest, start, end, adults):
+def _hotels(dest, start, end, adults, all_rooms=False):
     regions = _post("search_location", keyword=dest)["regions"]
     # Other countries' cities can have the same translated name, even 北京.
     ids = {r["region_id"] for r in regions if r.get("region_type") == "City"
@@ -190,14 +191,17 @@ def _hotels(dest, start, end, adults):
                     row = _room(names[key], room, product, stay)
                 except _INVALID:
                     continue
-                if row and (key not in chosen or row["room_total"] < chosen[key]["room_total"]):
-                    chosen[key] = row
+                if not row:
+                    continue
+                group = (key, row["room"], row["cancellation"], row["breakfast_count"]) if all_rooms else key
+                if group not in chosen or row["room_total"] < chosen[group]["room_total"]:
+                    chosen[group] = row
     rooms = sorted(chosen.values(), key=lambda r: r["room_total"])
     return {"status": "room_rates" if rooms else "no_matching_price", "quotes": [],
-            "room_offers": rooms[:5], "hotels_priced": len(rooms)}
+            "room_offers": rooms if all_rooms else rooms[:5], "hotels_priced": len({r["hotel"] for r in rooms})}
 
 
-def tourmind_quotes(kind, *, origin, destination, start_date, end_date, adults):
+def tourmind_quotes(kind, *, origin, destination, start_date, end_date, adults, all_rooms=False):
     """One stateless guest search. An advisory version check never installs anything."""
     if kind not in ("flight", "hotel") or adults not in (1, 2) or (kind == "flight" and adults != 1):
         raise ValueError("Unsupported guest search")
@@ -208,4 +212,4 @@ def tourmind_quotes(kind, *, origin, destination, start_date, end_date, adults):
     dest = destination.removesuffix("市")
     if kind == "flight":
         return _flights(origin.removesuffix("市"), dest, start_date)
-    return _hotels(dest, start_date, end_date, adults)
+    return _hotels(dest, start_date, end_date, adults, all_rooms)

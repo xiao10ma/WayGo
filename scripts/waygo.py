@@ -41,6 +41,7 @@ from lib.pricing import (
     previous_prices,
     render_comparison_markdown,
 )
+from lib import decision
 from lib.quick import QUICK_FIELDS, quick_search
 from lib.rail import rail_configured, train_quotes
 from lib.rail12306 import merge_quotes_into_trip, query_12306_trains
@@ -269,6 +270,10 @@ def cmd_links(args: argparse.Namespace) -> None:
 
 def cmd_quick(args: argparse.Namespace) -> None:
     _emit(quick_search({k: getattr(args, k) for k in QUICK_FIELDS if getattr(args, k) is not None}))
+
+
+def cmd_decide(args: argparse.Namespace) -> None:
+    _emit(decision.decide_trip({k: getattr(args, k) for k in decision.FIELDS if getattr(args, k) is not None}))
 
 
 def cmd_domestic(args: argparse.Namespace) -> None:
@@ -910,6 +915,18 @@ def build_parser() -> argparse.ArgumentParser:
     s_links.add_argument("--scope", choices=["domestic", "international"], default="domestic")
     s_links.add_argument("--adults", type=int, default=1)
     s_links.set_defaults(func=cmd_links)
+
+    decide = sub.add_parser("decide", help="单人往返方案，比较票价、住宿、预算和游玩时间")
+    for field, spec in decision.FIELDS.items():
+        flag = {"start_date": "start", "end_date": "end"}.get(field, field.replace("_", "-"))
+        options = {"dest": field, "required": field in decision.REQUIRED, "help": spec.get("description")}
+        if spec["type"] == "boolean":
+            options["action"] = "store_true"
+        else:
+            options["type"] = {"object": json.loads, "array": json.loads, "number": float}.get(spec["type"], str)
+            options["choices"] = spec.get("enum")
+        decide.add_argument("--" + flag, **options)
+    decide.set_defaults(func=cmd_decide)
 
     quick = sub.add_parser("quick", help="免配置查天气、余票和机票，比较含接驳和机建燃油的总价或耗时")
     quick.add_argument("--guide-topic")

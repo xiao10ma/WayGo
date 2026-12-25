@@ -17,7 +17,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "scripts"))
 import http_bridge
 import mcp_server
 import waygo
-from lib import fare_rules, quick, rail, transport_cost
+from lib import quick, rail
 from lib.feishu import build_rich_doc_spec
 
 
@@ -33,7 +33,7 @@ class QuickSearchTests(unittest.TestCase):
         env.start()
         self.addCleanup(env.stop)
         for name, module, method in [
-            ("fuel", transport_cost, "fuel_schedule"), ("weather", quick, "fetch_weather"), ("rail", rail, "query_12306_trains"),
+            ("weather", quick, "fetch_weather"), ("rail", rail, "query_12306_trains"),
             ("domestic", quick, "domestic_search"), ("wego", quick, "wego_quotes"),
             ("tourmind", quick, "tourmind_quotes"),
             ("supplier", quick, "supplier_search"),
@@ -41,7 +41,6 @@ class QuickSearchTests(unittest.TestCase):
             patch = mock.patch.object(module, method)
             setattr(self, name, patch.start())
             self.addCleanup(patch.stop)
-        self.fuel.return_value = fare_rules._FUEL
         self.weather.return_value = {"ok": True, "days": [{"date": self.start}], "plan_b": {"packing_hints": []},
                                      "date_change_advisory": {"should_confirm_date": False}}
         self.seat = {"label": "二等座", "price": 340, "availability": "有", "available": True}
@@ -66,6 +65,8 @@ class QuickSearchTests(unittest.TestCase):
         self.assertNotIn("EX100", str(build_rich_doc_spec(trip, planning_style="flexible")))
 
     def test_agent_selects_best_without_setup_or_double_query(self):
+        for q in self.domestic.return_value["quotes"]:
+            q["hidden_cash_costs"] = {"ticket_fees": 0}
         result = mcp_server.handle_rpc({"jsonrpc": "2.0", "id": 1, "method": "tools/call", "params": {
             "name": "waygo_quick_search", "arguments": self.args}})
         self.assertFalse(result["result"]["isError"])
@@ -105,18 +106,18 @@ class QuickSearchTests(unittest.TestCase):
         self.domestic.return_value["quotes"] = [flight]
         return flight
 
-    def test_total_reverses_lowest_fare_and_keeps_inclusive_scenario(self):
+    def test_total_reverses_lowest_fare_only_with_confirmed_fees(self):
         self.seat["price"] = 344
         self.priced_flight()
-        data = mcp_server.dispatch_tool("waygo_quick_search", dict(self.args, preference="price"))
+        fees = {"flight-1": {"airport_fee": 50, "fuel_surcharge": 150}}
+        data = mcp_server.dispatch_tool("waygo_quick_search", dict(self.args, preference="price", flight_fees=fees))
         rec = data["recommendation"]
         self.assertEqual(rec["lowest_fare"], "flight-1")
         self.assertEqual(rec["price_basis"], "total")
         self.assertEqual(rec["amount_by_mode"], {"flight": 576, "train": 357})
         self.assertEqual(rec["pick"], rec["lowest_total"])
         self.assertIn("D32", rec["pick"])
-        self.assertEqual(rec["if_included"]["pick"], rec["pick"])
-        self.assertEqual(rec["if_included"]["flight_amount"], 376)
+        self.assertNotIn("if_included", rec)
         air = next(q for q in data["quotes"] if q["mode"] == "flight")
         self.assertNotIn("hidden_cash_costs", air)
         self.assertIsNone(quick.compare_quotes(data["quotes"])["lowest_true_cash"])
@@ -125,16 +126,18 @@ class QuickSearchTests(unittest.TestCase):
         self.assertEqual((cost["airport_fee"], cost["fuel_surcharge"]), (50, 150))
         self.assertEqual((cost["origin_transfer"], cost["dest_transfer"]), (10, 39))
         self.assertEqual(cost["metro_anchors"], {"origin": "上海人民广场", "dest": "北京西单"})
-        self.assertEqual(cost["total_if_included"], 376)
+        self.assertEqual(cost["fee_source"], "request")
         self.assertIn("¥219", rec["message"])
         self.assertNotIn("transfers", self.domestic.call_args.kwargs)
         self.assertEqual(list(self.home.iterdir()), [])
-        # With the same quotes, a time-sensitive traveler might switch if the fare is inclusive.
-        default = quick.quick_search(self.args)["recommendation"]
-        self.assertIn("D32", default["pick"])
-        self.assertEqual(default["if_included"]["pick"], "flight-1")
+        unknown = quick.quick_search(self.args)
+        self.assertNotIn("flight", unknown["recommendation"]["amount_by_mode"])
+        air = next(q for q in unknown["quotes"] if q["mode"] == "flight")
+        self.assertIsNone(air["cost"]["ticket_fees"])
+        self.assertIsNone(air["cost"]["total"])
+        self.assertNotIn("fuel_surcharge", air["cost"])
 
-    def test_default_full_prefers_verified_air_fees_but_keeps_estimates(self):
+    def test_default_full_prefers_verified_air_fees_without_guesses(self):
         q = self.priced_flight(base_fare=200)
         self.wego.return_value = {"ok": True, "complete": True, "quotes": [
             dict(q, id="official", platform="Wego", source="wego/flight", base_fare=570,
@@ -145,8 +148,7 @@ class QuickSearchTests(unittest.TestCase):
         self.assertTrue(rec["requires_verified_fees"])
         self.assertEqual(rec["verified_flight_price"], 570)
         self.assertEqual(rec["amount_by_mode"]["flight"], 619)
-        self.assertEqual(rec["if_included"]["flight_amount"], 249)
-        self.assertEqual(rec["if_included"]["pick"], q["id"])
+        self.assertNotIn("if_included", rec)
         self.assertEqual(rec["lowest_verified_flight"], "official")
 
     def test_confirmed_transfers_fees_and_door_to_door_time(self):
@@ -170,7 +172,6 @@ class QuickSearchTests(unittest.TestCase):
         self.assertIn("D32", data["recommendation"]["pick"])
         cost = next(q["cost"] for q in data["quotes"] if q["mode"] == "flight")
         self.assertEqual((cost["total"], cost["status"]), (462, "estimated"))
-        self.fuel.assert_not_called()
 
     def test_cli_explicit_fees_and_provider_zero_are_not_added_twice(self):
         flight = self.priced_flight()
@@ -184,10 +185,9 @@ class QuickSearchTests(unittest.TestCase):
             self.assertEqual(cost["total"], total)
             self.assertNotIn("total_if_included", cost)
             flight["hidden_cash_costs"] = {"ticket_fees": 0}
-        self.fuel.assert_not_called()
 
     def test_missing_transfers_use_only_shared_components(self):
-        self.priced_flight(departure="06:40")
+        self.priced_flight(departure="06:40", hidden_cash_costs={"ticket_fees": 200})
         data = quick.quick_search(dict(self.args, preference="price"))
         rec = data["recommendation"]
         self.assertEqual(rec["price_basis"], "subtotal")
@@ -205,16 +205,14 @@ class QuickSearchTests(unittest.TestCase):
 
     def test_no_stale_or_international_tax_and_no_incomplete_winner(self):
         flight = self.priced_flight()
-        self.fuel.return_value = None
         data = quick.quick_search(dict(self.args, kind="flight"))
         self.assertEqual(data["quotes"][0]["cost"]["missing"], ["ticket_fees"])
         self.assertIsNone(data["recommendation"]["lowest_total"])
-        self.fuel.return_value = fare_rules._FUEL
         flight.update(to_stop="HKG")
         data = quick.quick_search(dict(self.args, destination="香港", kind="flight"))
         self.assertIsNone(data["quotes"][0]["cost"]["ticket_fees"])
         flight.update(to_stop="PKX", departure="06:00", base_fare=1)
-        self.domestic.return_value["quotes"].append(dict(flight, id="day", departure="12:00", base_fare=330))
+        self.domestic.return_value["quotes"].append(dict(flight, id="day", departure="12:00", base_fare=330, hidden_cash_costs={"ticket_fees": 200}))
         data = quick.quick_search(dict(self.args, preference="price"))
         self.assertIn("D32", data["recommendation"]["pick"])
         self.assertEqual(data["recommendation"]["lowest_by_mode"]["flight"], "day")

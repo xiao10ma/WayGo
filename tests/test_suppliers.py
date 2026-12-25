@@ -62,8 +62,7 @@ class SupplierTests(unittest.TestCase):
             self.assertEqual(row["cost"]["fee_basis"], "unknown")
         self.assertNotIn("private", str(r))
 
-    @patch("lib.transport_cost.fuel_schedule")
-    def test_fastest_card_needs_no_subtotal_when_only_slower_fare_has_confirmed_fees(self, schedule):
+    def test_fastest_card_needs_no_subtotal_when_only_slower_fare_has_confirmed_fees(self):
         slow = dict(self.segment, arrivalTime=self.day + "T20:30", durationSeconds=9600, flightNumber="HO1255")
         self.kiwi["itineraries"].append(dict(self.item, outbound=dict(slow, segments=[slow], stops=0)))
         self.call.return_value = self.kiwi
@@ -76,7 +75,6 @@ class SupplierTests(unittest.TestCase):
         self.assertEqual(rec["amount_by_mode"]["flight"], 610)
         self.assertIn("费用未齐", rec["message"])
         self.assertNotIn("小计 ¥", rec["message"])
-        schedule.assert_not_called()
 
     def test_reject_inconsistent_flight_date_amount_cabin_airport_and_url(self):
         self.kiwi["itineraries"] += [
@@ -104,7 +102,8 @@ class SupplierTests(unittest.TestCase):
                        cheapest_offer_summary={"on_request": False}, price={"total": {"currency": "CNY", "amount": 220}},
                        total_price=220, booking_url=link)
         search = dict(stay, country="CN", destination="Beijing",
-                      results=[listing, dict(listing, booking_url=link + "&%70ick=private")])
+                      results=[listing, dict(listing, booking_url=link + "&%70ick=private"),
+                               dict(listing, name="Jinjiang Inn Kunshan", hotel={"address": "Kunshan, Suzhou"})])
         offer = dict(listing, rooms=[dict(room_name="Double", adults=2, children=0)], availability={"status": "available"},
                      on_request=False, cancellation={"kind": "non_refundable"}, meal_plan="room_only",
                      booking_url=link + "&pick=private#rooms", total_price=241, price={"total": {"currency": "CNY", "amount": 241}})

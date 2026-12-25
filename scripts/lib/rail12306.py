@@ -130,14 +130,14 @@ def parse_12306_price_chunks(yp_info_new: str) -> dict[str, float]:
         code = chunk[0]
         price_str = chunk[1:6]
         count_str = chunk[6:10]
-        if not price_str.isdigit():
+        if not re.fullmatch(r"[0-9]{9}", price_str + count_str):
             continue
         price = round(int(price_str) / 10.0, 1)
         if price <= 0:
             continue
 
         # In 12306 yp_info_new, count >= 3000 marks standing (无座) tickets
-        is_standing = count_str.isdigit() and int(count_str) >= 3000
+        is_standing = int(count_str) >= 3000
         seat_key = "wz" if is_standing else YP_CODE_MAP.get(code, "")
         if not seat_key:
             continue

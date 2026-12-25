@@ -2,12 +2,7 @@
 
 from __future__ import annotations
 
-import datetime as dt
-import http.client
 import re
-import urllib.request
-
-from .routemap import haversine_km
 
 # Ordinary single tickets to a common metro station, in CNY. No origin address is inferred.
 # Shanghai Metro, Beijing Metro distance tariffs and Shenzhen route prices, 2026-12-25.
@@ -65,50 +60,3 @@ def metro_reference(city: str, stop: str, key: str, clock: str, departing: bool,
     if key in fares:
         return city + anchor, fares[key]
     return None
-
-
-# First day of ticket ISSUE, short (<=800 km), long (>800 km). Review monthly.
-_FUEL = (dt.date(2026, 12, 5), 80, 150)
-_NOTICE = re.compile(
-    r"我司自(\d{4})年(\d{1,2})月(\d{1,2})日零时（含）起（以出票时间为准），调整吉祥航空国内航线"
-    r".{0,150}?800公里（含）以下航线每位旅客征收(\d{1,3})元/段，800公里以上航段每位旅客征收(\d{1,3})元/段"
-)
-
-
-def _current(start: dt.date, today: dt.date) -> bool:
-    # Stop carrying forward any rate on the next monthly review date.
-    month = (start.replace(day=1) + dt.timedelta(days=32)).replace(day=5)
-    return start <= today < month
-
-
-def fuel_schedule(refresh: bool) -> tuple[dt.date, int, int] | None:
-    today = dt.datetime.now(dt.timezone(dt.timedelta(hours=8))).date()
-    if _current(_FUEL[0], today):
-        return _FUEL
-    if not refresh:
-        return None
-    # Public airline notice, no route, traveler or credentials in the request.
-    try:
-        with urllib.request.urlopen("https://www.juneyaoair.com/", timeout=3) as response:
-            page = response.read(1_000_000).decode("utf-8")
-        valid = []
-        for match in _NOTICE.findall(page):
-            year, month, day, short, long = map(int, match)
-            start = dt.date(year, month, day)
-            if _current(start, today) and short <= long:
-                valid.append((start, short, long))
-        return max(valid, default=None)
-    except (OSError, ValueError, http.client.HTTPException):
-        return None
-
-
-def reference_fees(a: str, b: str, schedule: tuple | None) -> dict | None:
-    if a not in _AIRPORTS or b not in _AIRPORTS or a == b or schedule is None:
-        return None
-    km = haversine_km(*_AIRPORTS[a][1:], *_AIRPORTS[b][1:])
-    # Great-circle distance is not the carrier's tariff mileage. Leave borderline routes open.
-    if 650 < km < 810:
-        return None
-    start, short, long = schedule
-    return {"airport_fee": 50, "fuel_surcharge": long if km > 800 else short,
-            "effective_from": start.isoformat(), "distance_band": ">800km" if km > 800 else "<=800km"}
