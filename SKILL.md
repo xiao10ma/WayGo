@@ -64,6 +64,7 @@ python3 scripts/waygo.py profile show
      `python3 scripts/waygo.py links --trip <trip_id>`
   2. **先比大交通，不急着定死酒店**：先聚焦「飞机 vs 高铁 vs 空铁联运」与错峰日期窗口比价；除非用户已指定心仪酒店，否则把**具体酒店选址与比价留到阶段 3 出完无酒店行程草案后**，根据每日游玩片区重心再推荐住宿区域并与用户沟通确认。
   3. 采用**务实混合采集**：12306/开放接口或已配置的 MCP 优先；携程/飞猪/美团通过浏览器辅助或搜索采集。**硬性边界**：严禁绕过登录态、验证码或反爬校验；遇到登录/风控立即暂停，请用户在浏览器人工完成或提供截图/价格。
+     - 境内火车票在 `rail_mcp_configured=true` 时用 `waygo_train_quotes` 或 `python3 scripts/waygo.py trains --trip <trip_id>` 查询。先核实余票和实际车站，再补齐接驳成本与耗时。失败时提供核价链接，不沿用旧报价冒充实时票价。
   4. 通过脚本计算透明比价表：
      `python3 scripts/waygo.py compare --trip <trip_id> --file quotes.json --format markdown`
   5. **比价原则**：只把**硬性现金隐性成本**（接驳打车/地铁、行李额、退改差价、红眼额外住宿）计入「真实落地总现金」；**绝不把耗时折算成金钱**，「门到门总耗时」单独列一栏交由用户自行权衡。

@@ -22,8 +22,9 @@ from lib.feishu import FeishuError, send_map_image_to_feishu, send_map_images_to
 from lib.feishu_auth import begin_qr_registration, poll_qr_registration
 from lib.ledger import settle_expenses, tally_votes
 from lib.pricing import compare_offpeak_windows, compare_quotes, diff_price_snapshots, render_comparison_markdown
+from lib.rail import rail_configured, train_quotes
 from lib.reminders import generate_packing_checklist, generate_reminders
-from lib.routemap import render_route_map, render_trip_route_map
+from lib.routemap import geocode_place, render_route_map, render_trip_route_map
 from lib.storage import (
     capability_status,
     create_trip,
@@ -39,11 +40,12 @@ from lib.storage import (
 from lib.weather import fetch_weather
 
 PROTOCOL_VERSION = "2024-11-05"
+PROTOCOL_VERSIONS = (PROTOCOL_VERSION, "2025-06-18", "2025-11-25")
 
 TOOLS: list[dict[str, Any]] = [
     {
         "name": "waygo_status",
-        "description": "Check WayGo local storage status, user profile readiness, and unlocked tiers (weather/amap/feishu).",
+        "description": "Check WayGo local storage and configured sources (weather, rail MCP, Amap and Feishu).",
         "inputSchema": {"type": "object", "properties": {}},
     },
     {
@@ -133,12 +135,34 @@ TOOLS: list[dict[str, Any]] = [
         },
     },
     {
-        "name": "waygo_compare_quotes",
-        "description": "Compare transport/hotel quotes transparently by true landed cash cost (base fare + hard hidden cash costs - discounts) alongside independent door-to-door time.",
+        "name": "waygo_train_quotes",
+        "description": (
+            "Query direct 12306 trains with available seats via local 12306-mcp. Supply trip_id OR "
+            "origin, destination and depart_date. Returns single-adult fares for waygo_compare_quotes "
+            "and price_snapshot for waygo_monitor_trip. Only save=true refreshes the trip's auto rail "
+            "quotes. Check access costs separately. If blocked, stop and use the verification URL."
+        ),
         "inputSchema": {
             "type": "object",
-            "required": ["quotes"],
             "properties": {
+                "trip_id": {"type": "string"},
+                "origin": {"type": "string"},
+                "destination": {"type": "string"},
+                "depart_date": {"type": "string", "description": "YYYY-MM-DD"},
+                "seat": {"type": "string", "default": "二等座"},
+                "limit": {"type": "integer", "minimum": 1, "maximum": 20, "default": 5},
+                "save": {"type": "boolean", "default": False},
+            },
+            "additionalProperties": False,
+        },
+    },
+    {
+        "name": "waygo_compare_quotes",
+        "description": "Compare supplied quotes or a saved trip's quotes by cash cost and separate door-to-door time. Provide quotes OR trip_id. Train fares alone exclude station transfers.",
+        "inputSchema": {
+            "type": "object",
+            "properties": {
+                "trip_id": {"type": "string"},
                 "quotes": {"type": "array", "items": {"type": "object"}},
                 "include_markdown": {"type": "boolean", "default": True},
             },
@@ -249,6 +273,19 @@ TOOLS: list[dict[str, Any]] = [
         },
     },
     {
+        "name": "waygo_geocode_place",
+        "description": "Look up a place for waygo_render_route_map. Returns lat, lng, coordinate system and source. Uses Amap when configured for China or keyless OpenStreetMap providers.",
+        "inputSchema": {
+            "type": "object",
+            "required": ["place", "city"],
+            "properties": {
+                "place": {"type": "string"},
+                "city": {"type": "string"},
+                "scope": {"type": "string", "enum": ["domestic", "international"], "default": "domestic"},
+            },
+        },
+    },
+    {
         "name": "waygo_render_route_map",
         "description": "Render per-day (one clean map image per day by default) ordered visual route maps (HTML + Retina PNG) anchored on station/airport, hotel, and numbered daily spots/food, and optionally send each day's PNG in order to Feishu.",
         "inputSchema": {
@@ -290,8 +327,13 @@ TOOLS: list[dict[str, Any]] = [
 
 
 def dispatch_tool(name: str, args: dict[str, Any]) -> Any:
+    if name in ("waygo_feishu_sync", "waygo_render_route_map"):
+        for flag in ("confirm", "send_feishu"):
+            if flag in args and not isinstance(args[flag], bool):
+                raise ValueError(f"{flag} 必须是布尔值，写入飞书前请先预览并获得用户确认。")
     if name == "waygo_status":
         st = capability_status()
+        st["rail_mcp_configured"] = rail_configured()
         st["saved_trips"] = len(list_trips())
         return st
     if name == "waygo_profile_get":
@@ -324,8 +366,21 @@ def dispatch_tool(name: str, args: dict[str, Any]) -> Any:
             scope=args.get("scope", "domestic"),
             adults=int(args.get("adults", 1)),
         )
+    if name == "waygo_train_quotes":
+        return train_quotes(
+            trip_id=args.get("trip_id", ""), origin=args.get("origin", ""),
+            destination=args.get("destination", ""), depart_date=args.get("depart_date", ""),
+            seat=args.get("seat", "二等座"), limit=args.get("limit", 5), save=args.get("save", False),
+        )
     if name == "waygo_compare_quotes":
-        res = compare_quotes(args["quotes"])
+        if ("quotes" in args) == ("trip_id" in args):
+            raise ValueError("请提供 quotes 或 trip_id，二选一。")
+        if "trip_id" in args and not isinstance(args["trip_id"], str):
+            raise ValueError("行程编号须为字符串。")
+        quotes = args["quotes"] if "quotes" in args else load_trip(args["trip_id"])["price_quotes"]
+        if not isinstance(quotes, list) or not all(isinstance(q, dict) for q in quotes):
+            raise ValueError("quotes 必须是报价对象数组。")
+        res = compare_quotes(quotes)
         if args.get("include_markdown", True):
             res["markdown"] = render_comparison_markdown(res)
         return res
@@ -406,7 +461,19 @@ def dispatch_tool(name: str, args: dict[str, Any]) -> Any:
         )
     if name == "waygo_feishu_auth_poll":
         return poll_qr_registration(wait=bool(args.get("wait", False)), timeout_sec=int(args.get("timeout_sec", 30)))
+    if name == "waygo_geocode_place":
+        if not all(isinstance(args.get(k), str) and args[k].strip() for k in ("place", "city")):
+            raise ValueError("请提供地名和所在城市。")
+        geo = geocode_place(
+            args["place"], city=args["city"], scope=args.get("scope", "domestic"),
+            amap_key=load_config().get("amap_api_key", ""),
+        )
+        if not geo:
+            raise ValueError("无法定位，请补充城市、具体地名或经纬度。")
+        return {"name": args["place"], "city": args["city"], **geo}
     if name == "waygo_render_route_map":
+        if not args.get("trip_id") and not args.get("stops"):
+            raise ValueError("请提供行程编号或非空的地图站点列表。")
         split_by_day = not bool(args.get("combined", False))
         day_filter = args.get("day_index")
         if args.get("trip_id"):
@@ -486,8 +553,9 @@ def handle_rpc(msg: dict[str, Any]) -> dict[str, Any] | None:
 
     try:
         if method == "initialize":
+            requested = params.get("protocolVersion", PROTOCOL_VERSION)
             result = {
-                "protocolVersion": PROTOCOL_VERSION,
+                "protocolVersion": requested if requested in PROTOCOL_VERSIONS else PROTOCOL_VERSIONS[-1],
                 "capabilities": {"tools": {}},
                 "serverInfo": {"name": "waygo-mcp", "version": __version__},
             }
@@ -501,7 +569,7 @@ def handle_rpc(msg: dict[str, Any]) -> dict[str, Any] | None:
             payload = dispatch_tool(tool_name, tool_args)
             result = {
                 "content": [{"type": "text", "text": json.dumps(payload, ensure_ascii=False, indent=2)}],
-                "isError": False,
+                "isError": tool_name == "waygo_train_quotes" and not payload["ok"],
             }
         else:
             return {

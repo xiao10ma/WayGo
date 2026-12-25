@@ -32,6 +32,7 @@ from lib.pricing import (
     diff_price_snapshots,
     render_comparison_markdown,
 )
+from lib.rail import rail_configured, train_quotes
 from lib.reminders import generate_packing_checklist, generate_reminders
 from lib.routemap import render_route_map, render_trip_route_map
 from lib.storage import (
@@ -82,6 +83,7 @@ def _split_csv(val: str | None) -> list[str] | None:
 
 def cmd_status(_args: argparse.Namespace) -> None:
     status = capability_status()
+    status["rail_mcp_configured"] = rail_configured()
     profile = load_profile()
     status["profile_initialized"] = bool(profile.get("home_city") or profile.get("updated_at"))
     status["home_city"] = profile.get("home_city", "")
@@ -221,15 +223,29 @@ def cmd_links(args: argparse.Namespace) -> None:
     _emit(res)
 
 
+def cmd_trains(args: argparse.Namespace) -> None:
+    result = train_quotes(
+        trip_id=args.trip, origin=args.origin, destination=args.destination, depart_date=args.depart,
+        seat=args.seat, limit=args.limit, save=args.save,
+    )
+    _emit(result)
+    if not result["ok"]:
+        raise SystemExit(1)
+
+
 def cmd_compare(args: argparse.Namespace) -> None:
-    if args.file or args.json or not sys.stdin.isatty():
-        quotes = _read_json_arg(args.file, args.json)
-        if isinstance(quotes, dict) and "quotes" in quotes:
-            quotes = quotes["quotes"]
-        if args.trip:
-            trip = load_trip(args.trip)
-            trip["price_quotes"] = quotes
-            save_trip(trip)
+    inline = args.json
+    if not args.file and not inline and not sys.stdin.isatty():
+        inline = sys.stdin.read().strip()
+    if args.file or inline:
+        data = _read_json_arg(args.file, inline)
+        if isinstance(data, dict) and data.get("ok") is False:
+            raise ValueError("查询失败，未更新报价。")
+        quotes = data.get("quotes") if isinstance(data, dict) else data
+        if not isinstance(quotes, list) or not all(isinstance(q, dict) for q in quotes):
+            raise ValueError("报价应为数组或包含 quotes 数组的对象。")
+        if args.trip and isinstance(data, dict) and "price_snapshot" in data:
+            raise ValueError("请用 trains --trip <id> --save 保存车票，避免覆盖已有手动报价。")
     elif args.trip:
         trip = load_trip(args.trip)
         quotes = trip.get("price_quotes") or []
@@ -237,6 +253,10 @@ def cmd_compare(args: argparse.Namespace) -> None:
         raise ValueError("请通过 --trip 或 --file/--json 提供待比价方案。")
 
     res = compare_quotes(quotes)
+    if args.trip and (args.file or inline):
+        trip = load_trip(args.trip)
+        trip["price_quotes"] = quotes
+        save_trip(trip)
     if args.format == "markdown":
         _emit(render_comparison_markdown(res), as_json=False)
     else:
@@ -357,6 +377,15 @@ def cmd_monitor(args: argparse.Namespace) -> None:
 
     if args.snapshot_file or args.snapshot_json:
         current_items = _read_json_arg(args.snapshot_file, args.snapshot_json)
+        if isinstance(current_items, dict):
+            # Accept a complete 'trains' result without copying fares by hand.
+            query = (current_items.get("origin"), current_items.get("destination"), current_items.get("depart_date"))
+            route = (trip["origin"].strip(), trip["destination"].strip(), trip["start_date"])
+            if current_items.get("ok") is not True or query != route or not current_items.get("price_snapshot"):
+                raise ValueError("车票查询无有效报价或路线日期与行程不符，未记录快照。")
+            current_items = current_items["price_snapshot"]
+        if not isinstance(current_items, list) or not all(isinstance(item, dict) for item in current_items):
+            raise ValueError("价格快照应为数组或 trains 的完整查询结果。")
         snapshots = trip.setdefault("price_snapshots", [])
         prev_items = snapshots[-1]["items"] if snapshots else []
         diff = diff_price_snapshots(prev_items, current_items, target_price=args.target_price)
@@ -635,6 +664,16 @@ def build_parser() -> argparse.ArgumentParser:
     s_links.add_argument("--scope", choices=["domestic", "international"], default="domestic")
     s_links.add_argument("--adults", type=int, default=1)
     s_links.set_defaults(func=cmd_links)
+
+    s_trains = sub.add_parser("trains", help="通过本机 12306 MCP 查询有余票的直达车次和单人票面价")
+    s_trains.add_argument("--trip")
+    s_trains.add_argument("--origin")
+    s_trains.add_argument("--destination")
+    s_trains.add_argument("--depart")
+    s_trains.add_argument("--seat", default="二等座")
+    s_trains.add_argument("--limit", type=int, default=5)
+    s_trains.add_argument("--save", action="store_true", help="更新行程中的自动车票报价，保留手动报价")
+    s_trains.set_defaults(func=cmd_trains)
 
     # compare
     s_cmp = sub.add_parser("compare", help="计算真实落地总现金并对比门到门耗时")

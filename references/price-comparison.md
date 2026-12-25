@@ -22,6 +22,33 @@
    - **第二优先**：公开网页搜索或浏览器工具打开深链查看实时票价与酒店挂牌价。
    - **风控与登录红线**：携程/飞猪/美团/12306 普遍存在登录态、千人千面会员价（黑钻/88VIP/黑金）与验证码。**严禁尝试破解或绕过验证码/风控**；遇到拦截时立即暂停，请用户在自己的浏览器中点开上述深链查看并把截图或价格粘贴回来，由 WayGo 统一结构化录入计算。
 
+### 可选的 12306 实时车票查询
+
+先看 `waygo_status` 或 `python3 scripts/waygo.py status` 的 `rail_mcp_configured`。它只检查本机是否装好了查询工具，实际余票以本次查询为准。
+
+日期确认后，调用 `waygo_train_quotes` 并传 `trip_id`，也可以单独传 `origin`、`destination`、`depart_date`。同样的查询可从命令行运行。
+
+```bash
+python3 scripts/waygo.py trains --trip <trip_id> --seat 二等座 --limit 5
+```
+
+- 默认只读，按单人票面价从低到高返回最多 5 条直达车次。可选其他席别和 1 到 20 条结果。候补、无票和无有效票价的车次不参与排名。
+- `quotes` 可直接交给 `waygo_compare_quotes`。票价不含接驳，`duration` 只表示车上时间。跨方式比价前，请按实际车站补齐接驳费用、候车和在途时间。
+- 确需更新本地行程时传 `save=true` 或加 `--save`。成功后只替换上次自动获取的车票报价，保留手工录入的其他报价。再用 `waygo_compare_quotes` 传 `trip_id` 或运行 `python3 scripts/waygo.py compare --trip <trip_id>` 即可读回。查询失败或无匹配结果时，旧报价不会更新，不能当作当前余票。
+- 将 `price_snapshot` 传给 `waygo_monitor_trip` 可记录本次价格或与上次快照比对。命令行的 `monitor --trip <trip_id> --snapshot-file <文件>` 也能直接读取 `trains` 输出的完整 JSON。记录快照会写入本地行程。车次、日期、起止站和席别一致时才比较涨跌。
+- 查询失败时用返回的 `url` 人工核价。遇到验证请停止自动查询。此工具只查票，不下单。
+
+#### 开发环境配置
+
+可选数据源使用第三方 [12306-mcp](https://github.com/Joooook/12306-mcp)，需 Node.js 20 或以上版本。将固定版本安装在仓库外，不影响其他开发者的 Python 环境。
+
+```bash
+npm install --prefix "$HOME/.local/share/waygo/12306-mcp-0.3.11" --save-exact --ignore-scripts 12306-mcp@0.3.11
+python3 scripts/waygo.py status
+```
+
+WayGo 按需启动上述目录下的 `node_modules/12306-mcp/build/index.js`，通过标准输入输出查询。已有安装可把 `WAYGO_12306_MCP` 设为该 JS 文件的绝对路径。桌面客户端找不到 Node 时，将 `WAYGO_NODE` 设为 Node 可执行文件的绝对路径。无需开放端口，也无需配置铁路账号。未安装时原有的 `links` 和手动比价仍可用。
+
 ---
 
 ## 二、透明比价模型：真实落地总现金 vs 门到门耗时
