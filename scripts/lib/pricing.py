@@ -17,6 +17,7 @@ from .storage import load_trip, save_trip
 HIDDEN_CASH_KEYS = (
     "origin_transfer",
     "dest_transfer",
+    "ticket_fees",
     "baggage_fee",
     "refund_change_buffer",
     "extra_hotel_night",
@@ -40,14 +41,22 @@ TIME_KEYS = (
 
 def save_live_quotes(trip: dict[str, Any], source: str, quotes: list[dict[str, Any]]) -> None:
     """Refresh one feed only if nothing changed during the remote query."""
-    if not quotes:
+    save_live_batches(trip, {source: quotes})
+
+
+def save_live_batches(trip: dict[str, Any], batches: dict[str, list[dict]]) -> None:
+    """Refresh successful feeds together, leaving manual and unavailable sources alone."""
+    batches = {source: rows for source, rows in batches.items() if rows}
+    if not batches:
         return
     if load_trip(trip["trip_id"]) != trip:
         raise ValueError("查询期间行程已变更，未保存本次报价，请重新查询。")
-    fields = ("destination", "start_date", "end_date") if source == "wego/hotel" else ("origin", "destination", "start_date")
-    route = {field: trip[field] for field in fields}
-    kept = [q for q in trip["price_quotes"] if q.get("source") != source]
-    trip["price_quotes"] = kept + [{**q, "trip_query": route} for q in quotes]
+    kept = [q for q in trip["price_quotes"] if q.get("source") not in batches]
+    for source, quotes in batches.items():
+        fields = ("destination", "start_date", "end_date") if source.endswith("/hotel") else ("origin", "destination", "start_date")
+        route = {field: trip[field] for field in fields}
+        kept.extend({**q, "trip_query": route} for q in quotes)
+    trip["price_quotes"] = kept
     save_trip(trip)
 
 
@@ -107,11 +116,15 @@ def _with_transfers(quote: dict[str, Any], transfers: dict[str, Any]) -> dict[st
 
 def evaluate_quote(quote: dict[str, Any], transfers: dict[str, Any] | None = None) -> dict[str, Any]:
     """Compute true landed cash cost and independent door-to-door duration."""
-    live_fare = quote.get("source") in ("12306-mcp/get-tickets", "wego/flight")
+    domestic_flight = quote.get("source") in ("fliggy/flight", "ctrip/flight")
+    live_fare = domestic_flight or quote.get("source") in ("12306-mcp/get-tickets", "wego/flight", "fliggy/train")
     if live_fare:
         quote = _with_transfers(quote, transfers or {})
     base_fare = _num(quote.get("base_fare"))
     hidden_raw = quote.get("hidden_cash_costs") or {}
+    fees = hidden_raw.get("ticket_fees")
+    if fees is not None and (type(fees) not in (int, float) or not math.isfinite(fees) or fees < 0):
+        raise ValueError("请填写非负数字作为机建燃油等附加税费，已含时可填 0。")
     hidden_breakdown = {k: round(_num(hidden_raw.get(k)), 2) for k in HIDDEN_CASH_KEYS if _num(hidden_raw.get(k)) != 0}
     hidden_total = round(sum(hidden_breakdown.values()), 2)
 
@@ -120,7 +133,8 @@ def evaluate_quote(quote: dict[str, Any], transfers: dict[str, Any] | None = Non
     discount_total = round(sum(discount_breakdown.values()), 2)
 
     true_cash_total = round(max(0.0, base_fare + hidden_total - discount_total), 2)
-    if live_fare and any(hidden_raw.get(k) in (None, "") for k in ("origin_transfer", "dest_transfer")):
+    missing_fees = domestic_flight and hidden_raw.get("ticket_fees") in (None, "")
+    if missing_fees or (live_fare and any(hidden_raw.get(k) in (None, "") for k in ("origin_transfer", "dest_transfer"))):
         true_cash_total = None
 
     time_raw = quote.get("time_breakdown") or {}
@@ -144,7 +158,8 @@ def evaluate_quote(quote: dict[str, Any], transfers: dict[str, Any] | None = Non
         "discount_total": discount_total,
         "discount_breakdown": discount_breakdown,
         "true_cash_total": true_cash_total,
-        "cash_display": f"¥{true_cash_total:.2f}".rstrip("0").rstrip(".") if true_cash_total is not None else "接驳费待补",
+        "cash_display": (f"¥{true_cash_total:.2f}".rstrip("0").rstrip(".") if true_cash_total is not None
+                         else ("税费待核" if missing_fees else "接驳费待补")),
         "from_stop": quote.get("from_stop", ""),
         "to_stop": quote.get("to_stop", ""),
         "door_to_door_min": door_to_door_min,
@@ -204,7 +219,7 @@ def compare_quotes(quotes: list[dict[str, Any]], transfers: dict[str, Any] | Non
     warnings: list[str] = []
 
     if by_true_cash[-1]["true_cash_total"] is None:
-        warnings.append("部分票价缺少接驳费，未参与最低落地价排名。确认免费时可填 0。")
+        warnings.append("部分票价缺少接驳费或税费，未参与最低落地价排名。确认免费或已含时可填 0。")
     if cheapest and cheapest_base["true_cash_total"] is not None and cash_order(cheapest_base) > cash_order(cheapest):
         diff = round(cheapest_base["true_cash_total"] - cheapest["true_cash_total"], 2)
         warnings.append(

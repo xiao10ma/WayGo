@@ -7,6 +7,10 @@ WayGo 原生遵循「**一套核心逻辑，三种通用接入面**」设计：
 
 ---
 
+## 面向多人试用
+
+个人模式可读写行程并连接飞书。多人产品请单独部署[只读查询模式](domestic-search.md#多人试用和公开发布)，使用 `--search-only` 启动并导出 OpenAPI。国内上游由运营方按授权启用，不向普通用户索取开发者凭证。
+
 ## 一、各平台适配矩阵与诚实边界
 
 | 平台 | 接入自由度 | 推荐接入方式 | 说明 |
@@ -63,7 +67,7 @@ WayGo 原生遵循「**一套核心逻辑，三种通用接入面**」设计：
    | 用途 | MCP 工具 |
    |---|---|
    | 档案与行程 | `waygo_status`、`waygo_profile_get`、`waygo_profile_update`、`waygo_trip_create`、`waygo_trip_list`、`waygo_trip_update` |
-   | 查价与错峰 | `waygo_generate_links`、`waygo_train_quotes`、`waygo_flight_quotes`、`waygo_hotel_quotes`、`waygo_compare_quotes`、`waygo_compare_offpeak` |
+   | 查价与错峰 | `waygo_domestic_search`、`waygo_travel_guides`、`waygo_generate_links`、`waygo_train_quotes`、`waygo_flight_quotes`、`waygo_hotel_quotes`、`waygo_compare_quotes`、`waygo_compare_offpeak` |
    | 天气、提醒与复查 | `waygo_check_weather`、`waygo_generate_reminders`、`waygo_generate_checklist`、`waygo_monitor_trip` |
    | 地图 | `waygo_geocode_place`、`waygo_transfer_route`、`waygo_render_route_map` |
    | 投票与分账 | `waygo_tally_votes`、`waygo_settle_expenses` |

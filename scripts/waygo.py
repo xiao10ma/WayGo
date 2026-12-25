@@ -16,6 +16,7 @@ if str(SCRIPT_DIR) not in sys.path:
     sys.path.insert(0, str(SCRIPT_DIR))
 
 from lib.deeplinks import generate_links
+from lib.domestic import domestic_search, domestic_status
 from lib.feishu import (
     FeishuError,
     build_trip_card,
@@ -25,6 +26,7 @@ from lib.feishu import (
     sync_trip_to_feishu,
 )
 from lib.feishu_auth import begin_qr_registration, poll_qr_registration
+from lib.guides import travel_guides
 from lib.ledger import settle_expenses, tally_votes
 from lib.pricing import (
     compare_offpeak_windows,
@@ -87,6 +89,7 @@ def _split_csv(val: str | None) -> list[str] | None:
 def cmd_status(_args: argparse.Namespace) -> None:
     status = capability_status()
     status["rail_mcp_configured"] = rail_configured()
+    status["domestic"] = domestic_status()
     profile = load_profile()
     status["profile_initialized"] = bool(profile.get("home_city") or profile.get("updated_at"))
     status["home_city"] = profile.get("home_city", "")
@@ -224,6 +227,22 @@ def cmd_links(args: argparse.Namespace) -> None:
             adults=args.adults,
         )
     _emit(res)
+
+
+def cmd_domestic(args: argparse.Namespace) -> None:
+    providers = _split_csv(args.providers) if args.providers is not None else None
+    result = domestic_search(
+        args.kind, trip_id=args.trip, origin=args.origin, destination=args.destination, start_date=args.start,
+        end_date=args.end, adults=args.adults, providers=providers, limit=args.limit, save=args.save,
+    )
+    _emit(result)
+    if not result["ok"]:
+        raise SystemExit(1)
+
+
+def cmd_guides(args: argparse.Namespace) -> None:
+    notes = _read_json_arg(args.file, args.json) if args.file or args.json else None
+    _emit(travel_guides(trip_id=args.trip, destination=args.destination, topic=args.topic, notes=notes, save=args.save))
 
 
 def cmd_trains(args: argparse.Namespace) -> None:
@@ -398,7 +417,7 @@ def cmd_monitor(args: argparse.Namespace) -> None:
         current_items = _read_json_arg(args.snapshot_file, args.snapshot_json)
         if isinstance(current_items, dict):
             # Accept full provider results without mixing dates or routes.
-            hotel = current_items.get("source") == "wego/hotel"
+            hotel = current_items.get("source") in ("wego/hotel", "domestic/hotel")
             matches = (
                 current_items.get("destination") == trip["destination"].strip()
                 and current_items.get("depart_date") == trip["start_date"]
@@ -688,6 +707,28 @@ def build_parser() -> argparse.ArgumentParser:
     s_links.add_argument("--scope", choices=["domestic", "international"], default="domestic")
     s_links.add_argument("--adults", type=int, default=1)
     s_links.set_defaults(func=cmd_links)
+
+    domestic = sub.add_parser("domestic", help="查询国内平台，分开返回可比票价和待核候选")
+    domestic.add_argument("kind", choices=["flight", "train", "hotel"])
+    domestic.add_argument("--trip", default="")
+    domestic.add_argument("--origin", default="")
+    domestic.add_argument("--destination", default="")
+    domestic.add_argument("--start", default="")
+    domestic.add_argument("--end", default="")
+    domestic.add_argument("--adults", type=int, default=1)
+    domestic.add_argument("--providers", help="逗号分隔 fliggy,ctrip,meituan，空字符串只生成链接")
+    domestic.add_argument("--limit", type=int, default=5)
+    domestic.add_argument("--save", action="store_true", help="只更新有明确票价的来源")
+    domestic.set_defaults(func=cmd_domestic)
+
+    guides = sub.add_parser("guides", help="生成小红书攻略搜索，整理主动分享的笔记")
+    guides.add_argument("--trip", default="")
+    guides.add_argument("--destination", default="")
+    guides.add_argument("--topic", default="")
+    guides.add_argument("--file", help="笔记数组，每条含 url，可选 summary 和 published")
+    guides.add_argument("--json")
+    guides.add_argument("--save", action="store_true")
+    guides.set_defaults(func=cmd_guides)
 
     s_trains = sub.add_parser("trains", help="通过本机 12306 MCP 查询有余票的直达车次和单人票面价")
     s_trains.add_argument("--trip")

@@ -119,11 +119,11 @@ def _load_12306_stations() -> dict[str, str]:
     return stations
 
 
-def _lookup_city(city: str) -> tuple[str, str, str]:
+def _lookup_city(city: str, lookup_stations: bool = True) -> tuple[str, str, str]:
     clean = city.strip().rstrip("市站")
     if clean in CITY_META:
         return CITY_META[clean]
-    stations = _load_12306_stations()
+    stations = _load_12306_stations() if lookup_stations else {}
     code = stations.get(clean) or stations.get(city.strip()) or ""
     return ("", clean.lower(), code)
 
@@ -139,10 +139,12 @@ def generate_links(
     return_date: str = "",
     scope: str = "domestic",
     adults: int = 1,
+    *,
+    lookup_stations: bool = True,
 ) -> dict[str, Any]:
     """Build categorized verification & price-check URLs for a trip."""
-    orig_iata, orig_slug, orig_12306 = _lookup_city(origin)
-    dest_iata, dest_slug, dest_12306 = _lookup_city(destination)
+    orig_iata, orig_slug, orig_12306 = _lookup_city(origin, lookup_stations)
+    dest_iata, dest_slug, dest_12306 = _lookup_city(destination, lookup_stations)
 
     transport: dict[str, str] = {}
     hotels: dict[str, str] = {}
