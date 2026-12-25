@@ -56,7 +56,6 @@ TOOLS: list[dict[str, Any]] = [
             "type": "object",
             "properties": {
                 "home_city": {"type": "string"},
-                "default_budget_cny": {"type": "number"},
                 "default_pace": {"type": "string", "enum": ["relaxed", "balanced", "commando"]},
                 "default_companion": {
                     "type": "string",

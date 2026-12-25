@@ -86,7 +86,6 @@ def cmd_profile(args: argparse.Namespace) -> None:
     elif args.action == "set":
         patch = {
             "home_city": args.home_city,
-            "default_budget_cny": args.budget,
             "default_pace": args.pace,
             "default_companion": args.companion,
             "dietary_restrictions": _split_csv(args.dietary),
@@ -424,7 +423,6 @@ def build_parser() -> argparse.ArgumentParser:
 
     p_set = prof_sub.add_parser("set")
     p_set.add_argument("--home-city")
-    p_set.add_argument("--budget", type=float)
     p_set.add_argument("--pace", choices=["relaxed", "balanced", "commando"])
     p_set.add_argument("--companion", choices=["solo", "couple", "parents", "kids", "friends", "commando"])
     p_set.add_argument("--dietary", help="逗号分隔饮食禁忌")

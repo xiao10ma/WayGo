@@ -15,7 +15,6 @@ from typing import Any
 
 DEFAULT_PROFILE: dict[str, Any] = {
     "home_city": "",
-    "default_budget_cny": None,
     "default_pace": "balanced",  # relaxed | balanced | commando
     "default_companion": "solo",  # solo | couple | parents | kids | friends | commando
     "dietary_restrictions": [],

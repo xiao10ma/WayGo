@@ -66,10 +66,6 @@ def run_profile_setup() -> None:
     prof = load_profile()
     print(f"\n{_c('━━ Step 1/2：个人出行偏好初始化（直接回车跳过或保留默认） ━━', CYAN)}")
     home_city = _ask("常住出发城市（如 上海 / 北京 / 深圳）", default=prof.get("home_city", ""))
-    budget_raw = _ask(
-        "常规单次人均预算（人民币，直接回车跳过）",
-        default=str(int(prof["default_budget_cny"])) if prof.get("default_budget_cny") else "",
-    )
     pace_choice = _ask_choice(
         "平时偏好的旅行节奏？",
         [
@@ -85,11 +81,6 @@ def run_profile_setup() -> None:
     patch: dict[str, Any] = {"default_pace": pace}
     if home_city:
         patch["home_city"] = home_city
-    if budget_raw:
-        try:
-            patch["default_budget_cny"] = float(budget_raw)
-        except ValueError:
-            pass
     if dietary:
         patch["dietary_restrictions"] = [x.strip() for x in dietary.split(",") if x.strip()]
     update_profile(patch)
