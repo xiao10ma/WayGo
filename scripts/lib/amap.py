@@ -8,7 +8,7 @@ Graceful degradation when AMAP_API_KEY is not configured:
 - Basic POI geocoding falls back to zero-key Photon / Nominatim.
 - Walking & driving distance/duration fall back to zero-key OSRM.
 - Transit schedules, taxi fare estimates, and POI business hours/ratings clearly report
-  `degraded: true` along with a concise free Amap Web Service key setup guide.
+  `degraded: true` along with an optional Amap Web Service key setup guide.
 """
 
 from __future__ import annotations
@@ -27,23 +27,39 @@ from .routemap import (
     _save_geo_cache,
     geocode_place,
     haversine_km,
+    photon_url,
 )
 from .storage import load_config
 
 USER_AGENT = "WayGo-Skill/1.0"
 
+MAP_PROVIDER = {"type": "string", "enum": ["auto", "open"], "default": "auto",
+                "description": "Use open to skip Amap entirely. Only send public landmarks to Photon/OSRM."}
+ATTRIBUTION = "© OpenStreetMap contributors (https://www.openstreetmap.org/copyright), Photon / OSRM"
 AMAP_UPGRADE_HINT = (
-    "当前未配置高德 Web 服务 Key（AMAP_API_KEY），已自动降级为零 Key 开源地理/路网服务。"
-    "若宿主已安装高德 MCP 可优先复用；或在 https://lbs.amap.com/ 免费申请「Web服务」Key 后执行 "
-    "`python3 scripts/waygo.py config set --amap-key \"<你的Key>\"`（或设置环境变量 AMAP_API_KEY），"
-    "即可解锁 POI 评分/人均/营业时间、公交地铁方案与打车估价。"
+    "开源地图可查地点及步行、驾车路线。公交、打车估价和营业时间需另行核实。"
+    "可选高德 Web 服务 AMAP_API_KEY，使用前请核对授权与额度 https://lbs.amap.com/pages/base_service_price"
 )
+
+
+class _NoRedirect(urllib.request.HTTPRedirectHandler):
+    def redirect_request(self, *args):
+        return None
+
+
+def _use_open(provider):
+    if provider not in MAP_PROVIDER["enum"]:
+        raise ValueError("地图来源请选择 auto 或 open。")
+    return provider == "open"
 
 
 def _http_json(url: str, timeout: int = 8) -> dict[str, Any]:
     req = urllib.request.Request(url, headers={"User-Agent": USER_AGENT})
-    with urllib.request.urlopen(req, timeout=timeout) as resp:
-        return json.loads(resp.read().decode("utf-8", errors="ignore"))
+    with urllib.request.build_opener(_NoRedirect).open(req, timeout=timeout) as resp:
+        raw = resp.read(2_000_001)
+    if len(raw) > 2_000_000:
+        raise ValueError("地图响应过大")
+    return json.loads(raw)
 
 
 def _get_amap_key(explicit_key: str = "") -> str:
@@ -113,9 +129,9 @@ def _amap_poi_v5(keywords: str, city: str, types: str, limit: int, api_key: str,
     for p in data.get("pois") or []:
         loc = _safe_str(p.get("location"))
         lng, lat = (None, None)
-        if "," in loc:
-            lng_s, lat_s = loc.split(",", 1)
-            lng, lat = _safe_float(lng_s), _safe_float(lat_s)
+        point = _parse_coord_pair(loc)
+        if point and abs(point[0]) <= 180 and abs(point[1]) <= 90:
+            lng, lat = point
         biz = p.get("business") or {}
         results.append(
             {
@@ -163,9 +179,9 @@ def _amap_poi_v3(keywords: str, city: str, types: str, limit: int, api_key: str)
     for p in data.get("pois") or []:
         loc = _safe_str(p.get("location"))
         lng, lat = (None, None)
-        if "," in loc:
-            lng_s, lat_s = loc.split(",", 1)
-            lng, lat = _safe_float(lng_s), _safe_float(lat_s)
+        point = _parse_coord_pair(loc)
+        if point and abs(point[0]) <= 180 and abs(point[1]) <= 90:
+            lng, lat = point
         biz = p.get("biz_ext") or {}
         results.append(
             {
@@ -195,20 +211,21 @@ def _fallback_poi_osm(keywords: str, city: str, limit: int, *, photon_only: bool
     params = urllib.parse.urlencode({"q": q, "limit": max(1, min(int(limit), 10))})
     results: list[dict[str, Any]] = []
     try:
-        data = _http_json(f"https://photon.komoot.io/api/?{params}", timeout=6)
+        data = _http_json(photon_url(params), timeout=6)
         for feat in data.get("features") or []:
             props = feat.get("properties") or {}
             coords = (feat.get("geometry") or {}).get("coordinates") or []
-            if len(coords) < 2:
+            if (len(coords) < 2 or not _safe_str(props.get("name"))
+                    or not -180 <= float(coords[0]) <= 180 or not -90 <= float(coords[1]) <= 90):
                 continue
             addr_parts = [props.get("state"), props.get("city"), props.get("district"), props.get("street"), props.get("housenumber")]
             results.append(
                 {
                     "id": str(props.get("osm_id") or ""),
-                    "name": _safe_str(props.get("name") or keywords),
+                    "name": _safe_str(props["name"]),
                     "type": _safe_str(props.get("osm_value") or props.get("osm_key") or "place"),
                     "address": " ".join(str(x) for x in addr_parts if x),
-                    "city": _safe_str(props.get("city") or city),
+                    "city": _safe_str(props.get("city")),
                     "district": _safe_str(props.get("district")),
                     "business_area": "",
                     "lat": round(float(coords[1]), 6),
@@ -222,7 +239,7 @@ def _fallback_poi_osm(keywords: str, city: str, limit: int, *, photon_only: bool
                     "source": "fallback_photon",
                 }
             )
-    except (urllib.error.URLError, TimeoutError, ValueError, KeyError, OSError):
+    except (OSError, ValueError, KeyError, TypeError, AttributeError, OverflowError):
         pass
 
     if not results and not photon_only:
@@ -259,13 +276,15 @@ def search_poi(
     types: str = "",
     limit: int = 5,
     amap_key: str = "",
+    map_provider: str = "auto",
 ) -> dict[str, Any]:
     """Search and verify POIs (spots/restaurants/hotels/stations) via Amap or zero-key fallback."""
     kw = (keywords or "").strip()
     if not kw:
         raise ValueError("POI 搜索关键词 keywords 不能为空。")
 
-    key = _get_amap_key(amap_key)
+    use_open = _use_open(map_provider)
+    key = "" if use_open else _get_amap_key(amap_key)
     if key:
         err_msg = ""
         try:
@@ -281,7 +300,7 @@ def search_poi(
                 "pois": pois,
             }
         except Exception as exc_v5:
-            err_msg = str(exc_v5)
+            err_msg = type(exc_v5).__name__
             try:
                 pois = _amap_poi_v3(kw, city, types, limit, key)
                 return {
@@ -295,13 +314,13 @@ def search_poi(
                     "pois": pois,
                 }
             except Exception as exc_v3:
-                err_msg = f"v5={exc_v5}; v3={exc_v3}"
+                err_msg = f"v5={err_msg}, v3={type(exc_v3).__name__}"
 
         # Fall back cleanly if key failed (e.g. quota exceeded / invalid key)
         pois = _fallback_poi_osm(kw, city, limit)
         return {
             "ok": bool(pois),
-            "source": "fallback_osm",
+            "source": "fallback_osm", "attribution": ATTRIBUTION,
             "has_amap_key": True,
             "degraded": True,
             "amap_error": err_msg,
@@ -312,10 +331,10 @@ def search_poi(
             "upgrade_hint": f"高德接口调用失败（{err_msg}），已降级为零 Key 开源地理查询（不含评分与营业时间）。",
         }
 
-    pois = _fallback_poi_osm(kw, city, limit)
+    pois = _fallback_poi_osm(kw, city, limit, photon_only=use_open)
     return {
         "ok": bool(pois),
-        "source": "fallback_osm",
+        "source": "fallback_osm", "attribution": ATTRIBUTION,
         "has_amap_key": False,
         "degraded": True,
         "query": kw,
@@ -329,6 +348,25 @@ def search_poi(
 # ---------------------------------------------------------------------------
 # 2. Multi-modal Commute Route Estimation
 # ---------------------------------------------------------------------------
+
+def open_point(city: str, name: str):
+    """Skip ambiguous names and cross-city matches. Never reuse Amap coordinates."""
+    pair = _parse_coord_pair(name)
+    if pair:
+        if abs(pair[0]) <= 180 and abs(pair[1]) <= 90:
+            return {"name": name, "lng": pair[0], "lat": pair[1], "source": "explicit_coord", "coord_sys": "wgs84"}
+        return None
+    candidates = _fallback_poi_osm(name, city, 5, photon_only=True)
+    matches = [p for p in candidates if city.removesuffix("市") in p["city"]
+               and p["name"].removesuffix("站") == name.removesuffix("站")
+               and abs(p["lng"]) <= 180 and abs(p["lat"]) <= 90]
+    if not matches:
+        return None
+    first = matches[0]
+    if any(haversine_km(first["lat"], first["lng"], p["lat"], p["lng"]) > 1 for p in matches[1:]):
+        return None
+    return first
+
 
 def _resolve_endpoint(label: str, city: str, amap_key: str, cache: dict[str, dict[str, Any]]) -> dict[str, Any] | None:
     parsed = _parse_coord_pair(label)
@@ -453,17 +491,23 @@ def estimate_route(
     dest_city: str = "",
     mode: str = "all",
     amap_key: str = "",
+    map_provider: str = "auto",
 ) -> dict[str, Any]:
     """Estimate multi-modal commute time & cost (walking / transit / driving+taxi)."""
     mode_norm = (mode or "all").strip().lower()
     if mode_norm not in ("all", "walking", "transit", "driving"):
         raise ValueError(f"不支持的通勤模式：{mode}（可选 all / walking / transit / driving）")
 
-    key = _get_amap_key(amap_key)
-    cache = _load_geo_cache()
-    orig_pt = _resolve_endpoint(origin, city, key, cache)
-    dest_pt = _resolve_endpoint(destination, dest_city or city, key, cache)
-    _save_geo_cache(cache)
+    use_open = _use_open(map_provider)
+    key = "" if use_open else _get_amap_key(amap_key)
+    if use_open:
+        orig_pt = open_point(city, origin)
+        dest_pt = open_point(dest_city or city, destination)
+    else:
+        cache = _load_geo_cache()
+        orig_pt = _resolve_endpoint(origin, city, key, cache)
+        dest_pt = _resolve_endpoint(destination, dest_city or city, key, cache)
+        _save_geo_cache(cache)
 
     if not orig_pt or not dest_pt:
         missing = []
@@ -478,6 +522,12 @@ def estimate_route(
             "upgrade_hint": "" if key else AMAP_UPGRADE_HINT,
         }
 
+    if orig_pt["coord_sys"] != dest_pt["coord_sys"]:
+        return {"ok": False, "message": "两端地图坐标系不一致，请使用同一来源重新查找。"}
+    if orig_pt["coord_sys"] != "gcj02":
+        key = ""
+    elif not key:
+        return {"ok": False, "message": "请使用开源模式重新查询 WGS84 坐标。"}
     straight_km = round(haversine_km(orig_pt["lat"], orig_pt["lng"], dest_pt["lat"], dest_pt["lng"]), 2)
     want_modes = ["walking", "transit", "driving"] if mode_norm == "all" else [mode_norm]
     modes_out: dict[str, Any] = {}
@@ -497,9 +547,9 @@ def estimate_route(
                 try:
                     res = _amap_walking(orig_pt, dest_pt, key)
                 except Exception as exc:
-                    errors.append(f"amap_walking: {exc}")
+                    errors.append(f"amap_walking: {type(exc).__name__}")
                     degraded = True
-            if not res:
+            if not res and not key:
                 try:
                     osrm = _fetch_osrm_leg(orig_pt["lat"], orig_pt["lng"], dest_pt["lat"], dest_pt["lng"], "walking", False)
                     if osrm:
@@ -511,7 +561,7 @@ def estimate_route(
                             "cost_cny": 0.0,
                         }
                 except Exception as exc:
-                    errors.append(f"osrm_walking: {exc}")
+                    errors.append(f"osrm_walking: {type(exc).__name__}")
             modes_out["walking"] = res or {"available": False, "reason": "步行路径查询暂不可用"}
 
         elif m == "driving":
@@ -520,9 +570,9 @@ def estimate_route(
                 try:
                     res = _amap_driving(orig_pt, dest_pt, key)
                 except Exception as exc:
-                    errors.append(f"amap_driving: {exc}")
+                    errors.append(f"amap_driving: {type(exc).__name__}")
                     degraded = True
-            if not res:
+            if not res and not key:
                 try:
                     osrm = _fetch_osrm_leg(orig_pt["lat"], orig_pt["lng"], dest_pt["lat"], dest_pt["lng"], "driving", False)
                     if osrm:
@@ -535,7 +585,7 @@ def estimate_route(
                             "requires_amap_key_for_taxi_cost": True,
                         }
                 except Exception as exc:
-                    errors.append(f"osrm_driving: {exc}")
+                    errors.append(f"osrm_driving: {type(exc).__name__}")
             modes_out["driving"] = res or {"available": False, "reason": "驾车路径查询暂不可用"}
 
         elif m == "transit":
@@ -548,14 +598,14 @@ def estimate_route(
                         if modes_out["driving"].get("taxi_cost_cny") is None:
                             modes_out["driving"]["taxi_cost_cny"] = res["taxi_cost_cny"]
                 except Exception as exc:
-                    errors.append(f"amap_transit: {exc}")
+                    errors.append(f"amap_transit: {type(exc).__name__}")
                     degraded = True
-                    modes_out["transit"] = {"available": False, "reason": f"高德公交查询失败：{exc}"}
+                    modes_out["transit"] = {"available": False, "reason": f"高德公交查询失败：{type(exc).__name__}"}
             else:
                 modes_out["transit"] = {
                     "available": False,
                     "requires_amap_key": True,
-                    "reason": "公交地铁方案与打车估价需配置免费 AMAP_API_KEY 解锁",
+                    "reason": "开源路网未提供公交换乘或打车报价",
                 }
 
     # Build concise recommendation & pricing transfer hint
@@ -582,7 +632,7 @@ def estimate_route(
         "ok": True,
         "has_amap_key": bool(key),
         "degraded": degraded,
-        "source": "amap" if (key and not degraded) else "fallback_osm",
+        "source": "amap" if key else "fallback_osm",
         "origin": orig_pt,
         "destination": dest_pt,
         "straight_distance_km": straight_km,
@@ -593,4 +643,6 @@ def estimate_route(
         out["warnings"] = errors
     if degraded:
         out["upgrade_hint"] = AMAP_UPGRADE_HINT
+        if not key:
+            out["attribution"] = ATTRIBUTION
     return out

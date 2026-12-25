@@ -1,4 +1,4 @@
-"""Read-only, request-scoped station/airport access from Amap. Never forward places to fare providers."""
+"""Read-only station access. Never forward places to fare providers."""
 
 from __future__ import annotations
 
@@ -14,8 +14,8 @@ from . import amap
 from .fare_rules import METRO, _AIRPORTS, stop_key
 
 ACCESS_FIELDS = {
-    "origin_place": {"type": "string", "maxLength": 80, "description": "Departure landmark for Amap only"},
-    "destination_place": {"type": "string", "maxLength": 80, "description": "Arrival landmark for Amap only"},
+    "origin_place": {"type": "string", "maxLength": 80, "description": "Public departure landmark"},
+    "destination_place": {"type": "string", "maxLength": 80, "description": "Public arrival landmark"},
     "transfer_mode": {"type": "string", "enum": ["auto", "transit", "taxi"], "default": "auto"},
 }
 _ERRORS = (OSError, http.client.HTTPException, KeyError, IndexError, ValueError, TypeError, RuntimeError,
@@ -73,7 +73,7 @@ def _station(q, city, side):
     return name + "机场" + (term + "航站楼" if term else "") if name else ""
 
 
-def _route(task, points, key):
+def _route(task, points, key, adults=1):
     city, a, b, mode, day, hour, buffer = task
     start, end = points[city, a], points[city, b]
     if not start or not end or start["id"] == end["id"]:
@@ -88,7 +88,9 @@ def _route(task, points, key):
                 cash = (info or {}).get("taxi_cost_cny")
             if not cash or not math.isfinite(cash) or cash < 0 or info["duration_min"] <= 0:
                 continue
-            return {"mode": choice, "source": info["source"], "cash": cash, "estimated": True,
+            units = adults if choice == "transit" else math.ceil(adults / 4)
+            return {"mode": choice, "source": info["source"], "cash": round(cash * units, 2), "estimated": True,
+                    "unit_cash": cash, "units": units, "unit": "person" if choice == "transit" else "vehicle",
                     "minutes": info["duration_min"], "buffer_min": buffer, "from": start["name"], "to": end["name"],
                     "lines": info.get("lines", []), "route_time": day + " " + hour if choice == "transit" else None}
         except _ERRORS:
@@ -96,12 +98,40 @@ def _route(task, points, key):
     return None
 
 
+def open_routes(tasks):
+    """Reuse public points and routes in the request. Never infer a driving price."""
+    cache, routes = {}, {}
+    for city, a, b, mode in dict.fromkeys(tasks):
+        task = city, a, b, mode
+        routes[task] = None
+        try:
+            for label in (a, b):
+                if (city, label) not in cache:
+                    cache[city, label] = amap.open_point(city, label)
+            start, end = cache[city, a], cache[city, b]
+            if not start or not end or start == end:
+                continue
+            leg = amap._fetch_osrm_leg(start["lat"], start["lng"], end["lat"], end["lng"], mode, False)
+            if not leg or leg["duration_min"] <= 0 or leg["distance_km"] <= 0:
+                continue
+            routes[task] = {"from": start["name"], "to": end["name"], "mode": mode,
+                            "minutes": leg["duration_min"], "distance_km": leg["distance_km"],
+                            "cash": 0 if mode == "walking" else None, "estimated": True, "source": "osrm",
+                            "attribution": amap.ATTRIBUTION}
+        except _ERRORS:
+            continue
+    return routes
+
+
 def access_routes(rows, request, key):
     """Bound network cost by grouping identical endpoints and travel windows across tickets."""
     mode = request.get("transfer_mode", "auto")
     if request.get("transfers") or not rows:
         return rows, "provided" if request.get("transfers") else "no_routes"
-    if not key:
+    use_open = request.get("map_provider") == "open"
+    if use_open and mode == "transit":
+        return rows, "transit_unavailable"
+    if not key and not use_open:
         return rows, "not_configured"
     tasks, locations, lookup = {}, {}, {}
     start = dt.date.fromisoformat(request["start_date"])
@@ -112,6 +142,8 @@ def access_routes(rows, request, key):
         air = q["mode"] == "flight"
         for side, field, clock in (("from", "origin", "departure"), ("to", "destination", "arrival")):
             city = request[field].removesuffix("市")
+            if use_open and not request.get(field + "_place"):
+                continue
             place = request.get(field + "_place") or METRO.get(city, (city + "市人民政府",))[0]
             station = _station(q, city, side)
             if not station or not re.fullmatch(r"(?:[01]\d|2[0-3]):[0-5]\d", q.get(clock, "")):
@@ -125,18 +157,27 @@ def access_routes(rows, request, key):
                 when += dt.timedelta(days=q.get("arrival_day_offset", 0), minutes=30 if air else 10)
             # Reuse daytime routes. Keep early and late departures in separate hour windows.
             hour = "12:00" if 8 <= when.hour < 20 else when.strftime("%H:00")
-            task = (city, a, b, mode, when.date().isoformat(), hour, buffer)
-            if task not in tasks and len(tasks) >= 16:
+            task = (city, a, b, "driving") if use_open else (city, a, b, mode, when.date().isoformat(), hour, buffer)
+            if task not in tasks and len(tasks) >= (4 if use_open else 16):
                 continue
             tasks[task] = None
             locations[city, a] = locations[city, b] = None
             lookup[q["id"], side] = task
-    with ThreadPoolExecutor(max_workers=4) as pool:
-        points = dict(zip(locations, pool.map(lambda p: _resolve(p, key), locations)))
-        results = dict(zip(tasks, pool.map(lambda t: _route(t, points, key), tasks)))
+    if use_open:
+        if not tasks:
+            return rows, "no_public_landmark"
+        results = open_routes(tasks)
+    else:
+        with ThreadPoolExecutor(max_workers=4) as pool:
+            points = dict(zip(locations, pool.map(lambda p: _resolve(p, key), locations)))
+            results = dict(zip(tasks, pool.map(lambda t: _route(t, points, key, request.get("adults", 1)), tasks)))
     enriched = []
     for q in rows:
         legs = {side: results.get(lookup.get((q["id"], side))) for side in ("from", "to")}
+        if use_open and legs["from"]:
+            legs["from"] = dict(legs["from"], buffer_min=100 if q["mode"] == "flight" else 35)
         enriched.append({**q, "access": {k: v for k, v in legs.items() if v}})
     found = sum(len(q["access"]) for q in enriched)
+    if use_open:
+        return enriched, "time_only" if found else "unavailable"
     return enriched, ("quoted" if found == len(rows) * 2 else "partial" if found else "unavailable")

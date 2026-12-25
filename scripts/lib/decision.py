@@ -16,18 +16,23 @@ REQUIRED = ["origin", "destination", "start_date", "end_date"]
 _MONEY = {"type": "number", "minimum": 0, "maximum": 1000000}
 _CLOCK = {"type": "string", "pattern": r"^(?:[01][0-9]|2[0-3]):[0-5][0-9]$"}
 _DAY = {"date": {"type": "string", "format": "date"},
+        "mode": {"type": "string", "enum": ["walking", "driving"],
+                 "description": "Only with map_provider=open and public stops. Defaults to driving, price unknown."},
         "stops": {"type": "array", "minItems": 2, "maxItems": 7,
                   "items": {"type": "string", "maxLength": 80}},
         "commute_min": {"type": "integer", "minimum": 0, "maximum": 1440}, "cash": _MONEY}
 FIELDS = {
-    **{k: quick.QUICK_FIELDS[k] for k in REQUIRED + ["depth", "keep_dates", *access.ACCESS_FIELDS]},
+    **{k: quick.QUICK_FIELDS[k] for k in REQUIRED + ["depth", "keep_dates", "adults", "rooms",
+                                                     "map_provider", *access.ACCESS_FIELDS]},
     "strategy": {"type": "string", "enum": ["balanced", "price", "comfort"], "default": "balanced"},
     "stay": {"type": "string", "enum": ["pending", "private", "shared_ok", "arranged"], "default": "pending",
              "description": "Pending skips hotels. Search only after confirming preferences. Arranged requires stay_cost."},
     "stay_cost": {**_MONEY, "description": "Confirmed cost for the entire arranged stay. Use 0 only if explicitly free."},
     "hotel_keyword": {"type": "string", "maxLength": 60, "description": "Required text in the hotel name."},
-    "max_nightly": {**_MONEY, "description": "Cap on average CNY per night."},
-    "budget": {**_MONEY, "description": "One adult's full trip budget in CNY."},
+    "max_nightly": {**_MONEY, "description": "Cap on average CNY per room per night."},
+    "budget": {**_MONEY, "description": "Full trip budget in CNY for all adults unless budget_scope=per_person."},
+    "budget_scope": {"type": "string", "enum": ["party", "per_person"], "default": "party",
+                     "description": "Applies only to budget. stay_cost, other_budget and days[].cash are party totals."},
     "other_budget": {**_MONEY, "description": "Explicit total allowance for meals, tickets and other extras. Excludes transit."},
     "depart_after": {**_CLOCK, "description": "Earliest outbound departure, inclusive."},
     "arrive_by": {**_CLOCK, "description": "Latest outbound arrival on the first day."},
@@ -36,7 +41,7 @@ FIELDS = {
     "outbound_transfers": quick.QUICK_FIELDS["transfers"],
     "return_transfers": quick.QUICK_FIELDS["transfers"],
     "days": {"type": "array", "maxItems": 15,
-             "description": "Daily local routes excluding station access. Give ordered public stops for Amap, or actual local minutes and cash. Never invent missing values.",
+             "description": "Daily routes excluding station access. Give ordered public stops, or actual minutes and party cash. Never invent missing values.",
              "items": {"type": "object", "properties": _DAY, "required": ["date"], "additionalProperties": False}},
 }
 
@@ -52,10 +57,12 @@ def _text(value, limit):
 
 def _queries(req):
     if not isinstance(req, dict) or req.keys() - FIELDS.keys() or not set(REQUIRED) <= req.keys():
-        raise ValueError("请提供出发地、目的地、出行日期和返程日期，仅支持单人境内往返。")
-    for k in ("stay", "strategy"):
+        raise ValueError("请提供出发地、目的地、出行日期和返程日期，目前支持境内成人往返。")
+    for k in ("stay", "strategy", "budget_scope"):
         if k in req and req[k] not in FIELDS[k]["enum"]:
-            raise ValueError("请检查住宿或出行偏好。")
+            raise ValueError("请检查住宿、预算单位或出行偏好。")
+    if req.get("budget_scope") == "per_person" and "budget" not in req:
+        raise ValueError("请提供每人的全程预算。")
     for k in ("stay_cost", "max_nightly", "budget", "other_budget"):
         if k in req:
             _amount(req[k])
@@ -68,12 +75,12 @@ def _queries(req):
     stay = req.get("stay", "pending")
     if (stay == "arranged") != ("stay_cost" in req):
         raise ValueError("住宿已定时请提供全程房费，确认免费可填 0。")
-    if ({"hotel_keyword", "max_nightly"} & req.keys() and stay not in ("private", "shared_ok")
+    if ({"hotel_keyword", "max_nightly", "rooms"} & req.keys() and stay not in ("private", "shared_ok")
             or "hotel_keyword" in req and not _text(req["hotel_keyword"], 60)):
         raise ValueError("请确认住宿偏好后，再筛选酒店名或每晚预算。")
 
     a, b, start, end = (req[k] for k in REQUIRED)
-    common = {k: req[k] for k in ("depth", "keep_dates") if k in req}
+    common = {k: req[k] for k in ("depth", "keep_dates", "adults", "map_provider") if k in req}
     out = dict(common, origin=a, destination=b, start_date=start, end_date=end)
     back = dict(common, origin=b, destination=a, start_date=end)
     for key, reverse in (("origin_place", "destination_place"), ("destination_place", "origin_place"),
@@ -86,6 +93,8 @@ def _queries(req):
     queries = {"outbound": out, "return": back}
     if stay in ("private", "shared_ok"):
         queries["hotel"] = dict(common, kind="hotel", destination=b, start_date=start, end_date=end)
+        if "rooms" in req:
+            queries["hotel"]["rooms"] = req["rooms"]
     for query in queries.values():
         quick.validate_query(query)
     for city in (a.removesuffix("市"), b.removesuffix("市")):
@@ -105,6 +114,9 @@ def _queries(req):
                 or dt.date.fromisoformat(day["date"]).isoformat() != day["date"]):
             raise ValueError("市内动线须在行程范围内，日期不可重复。")
         seen.add(day["date"])
+        if "mode" in day and (req.get("map_provider") != "open" or "stops" not in day
+                              or day["mode"] not in _DAY["mode"]["enum"]):
+            raise ValueError("仅在开源地图模式下可为每日地标指定步行或驾车。")
         if "stops" in day:
             stops = day["stops"]
             if ({"cash", "commute_min"} & day.keys() or not isinstance(stops, list) or not 2 <= len(stops) <= 7
@@ -128,18 +140,28 @@ def _local_days(req, sources):
              for date, d in days.items() for a, b in zip(d.get("stops", []), d.get("stops", [])[1:])]
     if not tasks:
         return days
-    key = access.map_key(sources, sources is quick.SOURCES)
-    if not key:
-        return days
-    places = list(dict.fromkeys((city, name) for task in tasks for name in task[1:3]))
-    with ThreadPoolExecutor(max_workers=4) as pool:
-        points = dict(zip(places, pool.map(lambda p: access._resolve(p, key), places)))
-        for task, route in zip(tasks, pool.map(lambda t: access._route(t, points, key), tasks)):
-            days[task[4]].setdefault("legs", []).append(route)
+    if req.get("map_provider") == "open":
+        if not {"photon", "osrm"} <= sources:
+            return days
+        indexed = [(t[4], (*t[:3], days[t[4]].get("mode", "driving"))) for t in tasks
+                   if "mode" in days[t[4]] or req.get("transfer_mode") != "transit"]
+        routes = access.open_routes(task for _, task in indexed)
+        for date, task in indexed:
+            days[date].setdefault("legs", []).append(routes[task])
+    else:
+        key = access.map_key(sources, sources is quick.SOURCES)
+        if not key:
+            return days
+        places = list(dict.fromkeys((city, name) for task in tasks for name in task[1:3]))
+        with ThreadPoolExecutor(max_workers=4) as pool:
+            points = dict(zip(places, pool.map(lambda p: access._resolve(p, key), places)))
+            for task, route in zip(tasks, pool.map(lambda t: access._route(t, points, key, req.get("adults", 1)), tasks)):
+                days[task[4]].setdefault("legs", []).append(route)
     for day in days.values():
         if day.get("legs") and all(day["legs"]):
-            day.update(commute_min=math.ceil(sum(leg["minutes"] for leg in day["legs"])),
-                       cash=round(sum(leg["cash"] for leg in day["legs"]), 2), estimated=True)
+            day.update(commute_min=math.ceil(sum(leg["minutes"] for leg in day["legs"])), estimated=True)
+            if all(leg["cash"] is not None for leg in day["legs"]):
+                day["cash"] = round(sum(leg["cash"] for leg in day["legs"]), 2)
     return days
 
 
@@ -148,7 +170,8 @@ def decide_trip(request, *, sources=quick.SOURCES):
     args = {k: request[k] for k in REQUIRED}
     weather = (quick._forecast(args["destination"], args["start_date"], args["end_date"])
                if "weather" in sources else {"status": "not_enabled"})
-    result = {**args, "ok": True, "saved": False, "weather": weather, "currency": "CNY", "adults": 1}
+    result = {**args, "ok": True, "saved": False, "weather": weather, "currency": "CNY",
+              "adults": request.get("adults", 1), "rooms": request.get("rooms", 1) if "hotel" in queries else None}
     if weather.get("advisory", {}).get("should_confirm_date") and not request.get("keep_dates"):
         return {**result, "status": "confirm_dates", "message": "有降水风险，先确认是否保留日期。"}
     with ThreadPoolExecutor(max_workers=3) as pool:
@@ -161,6 +184,17 @@ def decide_trip(request, *, sources=quick.SOURCES):
                   checked_at=now_iso())
     result["coverage"] = {k: sorted({q["mode"] for q in feeds[k]["quotes"]}) for k in ("outbound", "return")}
     result["warnings"] = ["报价是本次查询快照，未进行订单验价。"]
+    stops = [d for d in days.values() if d.get("stops")]
+    if stops:
+        complete = sum(d.get("commute_min") is not None for d in stops)
+        result["sources"]["daily"] = {"provider": "osrm" if request.get("map_provider") == "open" else "amap",
+                                      "days_requested": len(stops), "days_routed": complete}
+        if complete < len(stops):
+            result["warnings"].append("部分市内路线未查通，相关耗时和费用保留未知。")
+    if request.get("map_provider") == "open":
+        result["warnings"].append("开源路网耗时不含实时拥堵和候车。无公交或打车实价，地铁参考费另标。")
+    if result["adults"] > 1:
+        result["warnings"].append("仅查询支持当前人数的渠道。车票按成人单价合计，余票不保证连座。")
     for name, label in (("outbound", "去程"), ("return", "返程")):
         seen = result["coverage"][name]
         if "train" not in seen:

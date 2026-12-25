@@ -10,6 +10,7 @@ from concurrent.futures import ThreadPoolExecutor
 from typing import Any
 
 from .access import ACCESS_FIELDS, access_routes, map_key, validate_access
+from .amap import MAP_PROVIDER
 from .deeplinks import generate_links
 from .discovery import discover
 from .domestic import PROVIDERS, domestic_search
@@ -23,10 +24,11 @@ from .transport_cost import COST_FIELDS, cost_quotes, validate_costs
 from .weather import fetch_weather
 from .wego import wego_quotes
 
-SOURCES = frozenset({"weather", "12306", "wego", "tourmind", "amap", "photon", "tavily",
+SOURCES = frozenset({"weather", "12306", "wego", "tourmind", "amap", "photon", "osrm", "tavily",
                      *PROVIDERS, *SUPPLIERS})
 QUICK_FIELDS = {
     **COST_FIELDS, **ACCESS_FIELDS,
+    "map_provider": MAP_PROVIDER,
     "guide_topic": {"type": "string", "maxLength": 60,
                     "description": "Optional public destination POI or attraction, for Amap and indexed Xiaohongshu notes"},
     "depth": {"type": "string", "enum": ["full", "fast"], "default": "full",
@@ -37,7 +39,10 @@ QUICK_FIELDS = {
     "end_date": {"type": "string", "format": "date", "description": "Last travel day or hotel checkout"},
     "kind": {"type": "string", "enum": ["transport", "train", "flight", "hotel", "explore"], "default": "transport"},
     "preference": {"type": "string", "enum": ["balanced", "price", "time"], "default": "balanced"},
-    "adults": {"type": "integer", "enum": [1, 2], "default": 1},
+    "adults": {"type": "integer", "minimum": 1, "maximum": 9, "default": 1,
+               "description": "Total adults traveling together. Do not count children as adults."},
+    "rooms": {"type": "integer", "minimum": 1, "maximum": 9,
+              "description": "Hotel searches only. Confirm rooms with equal occupancy. Defaults to one for 1–2 adults."},
     "keep_dates": {"type": "boolean", "default": False,
                    "description": "Use true only after the traveler confirms keeping rainy dates"},
 }
@@ -47,10 +52,21 @@ _PROVIDER_ERRORS = (OSError, ValueError, RuntimeError, TypeError, AttributeError
 _RAIL_SLOT = Lock()
 
 
-def _rail_search(origin, destination, start):
+def _rail_search(origin, destination, start, adults):
     # Round trips can fan out to two dates. Keep 12306 reads serial.
     with _RAIL_SLOT:
-        return direct_rail_quotes(origin, destination, start)
+        result = direct_rail_quotes(origin, destination, start)
+    if adults == 1 or not result["quotes"]:
+        return result
+    rows = []
+    for q in result["quotes"]:
+        left = str(q.get("availability", ""))
+        if left not in ("有", "充足") and not (re.fullmatch("[0-9]{1,5}", left) and int(left) >= adults):
+            continue
+        unit = q["base_fare"]
+        rows.append({**q, "adults": adults, "price_scope": "party", "unit_fare": unit,
+                     "base_fare": round(unit * adults, 2), "label": q["label"].replace("单人", f"{adults}人")})
+    return {**result, "quotes": rows, "status": "quoted" if rows else "insufficient_seats"}
 
 
 def _forecast(city: str, start: str, end: str) -> dict:
@@ -187,8 +203,13 @@ def _recommend(rows: list[dict], preference: str) -> dict:
 def _warnings(rows: list[dict]) -> list[str]:
     costs = [q["cost"] for q in rows if "cost" in q]
     warnings = []
-    if any(q.get("access") for q in rows):
-        warnings.append("高德接驳按时段估算。门到门含飞机出发前 100 分钟、抵达后 30 分钟，火车分别为 35 和 10 分钟。")
+    legs = [leg for q in rows for leg in q.get("access", {}).values()]
+    if legs:
+        note = ("开源路网仅估算驾车时间，不含等车、实时路况和车费。" if any(l.get("source") == "osrm" for l in legs)
+                else "高德接驳按时段估算。")
+        warnings.append(note + "门到门含飞机出发前 100 分钟、抵达后 30 分钟，火车分别为 35 和 10 分钟。")
+        if any(l.get("mode") == "taxi" and q.get("adults", 1) > 1 for q in rows for l in q.get("access", {}).values()):
+            warnings.append("打车按每车最多 4 人估价，实际车型与行李另核。")
     if any(c["metro_anchors"] for c in costs):
         warnings.append("接驳按标明的市区地铁站及普通单程票估算，需核对首末班、换乘和实际住址。")
     if any(c.get("fee_basis") == "unknown" for c in costs):
@@ -199,7 +220,7 @@ def _warnings(rows: list[dict]) -> list[str]:
 
 
 def _same_flights(rows, request, recommendation):
-    """All rows belong to one departure day and one adult in economy. Never join prices by route alone."""
+    """All rows belong to the same departure day and party. Never join prices by route alone."""
     groups = {}
     for q in rows:
         if q["mode"] != "flight" or not all(q.get(k) for k in ("number", "departure", "arrival", "from_stop", "to_stop")):
@@ -283,11 +304,18 @@ def validate_query(request: dict[str, Any]) -> None:
     adults = request.get("adults", 1)
     keep_dates = request.get("keep_dates", False)
     if (request.get("depth", "full") not in QUICK_FIELDS["depth"]["enum"]
+            or request.get("map_provider", "auto") not in MAP_PROVIDER["enum"]
             or kind not in QUICK_FIELDS["kind"]["enum"] or preference not in QUICK_FIELDS["preference"]["enum"]
             or type(keep_dates) is not bool):
         raise ValueError("请检查查询类别、价格或时间偏好以及日期确认选项。")
-    if type(adults) is not int or adults not in (1, 2) or (kind != "hotel" and adults != 1):
-        raise ValueError("交通按单人票价比较，酒店支持一间房 1 到 2 名成人。")
+    if type(adults) is not int or not 1 <= adults <= 9:
+        raise ValueError("目前可比 1 至 9 位同行成人，儿童和婴儿需另查。")
+    rooms = request.get("rooms", 1)
+    if ("rooms" in request and kind != "hotel" or type(rooms) is not int or not 1 <= rooms <= adults
+            or adults % rooms or kind == "hotel" and adults > 2 and "rooms" not in request):
+        raise ValueError("查酒店请确认房间数 rooms，当前仅支持每间入住人数相同。")
+    if adults > 1 and request.get("flight_fees"):
+        raise ValueError("多人机票仅使用供应商返回的全员含税价。")
     dest = request["destination"]
     transport = kind not in ("hotel", "explore")
     origin = request.get("origin", "") if transport else dest
@@ -325,14 +353,18 @@ def quick_search(request: dict[str, Any], *, sources: frozenset[str] = SOURCES, 
     if weather is None:
         weather = _forecast(dest, start, end) if "weather" in sources else {"status": "not_enabled"}
     result = {"ok": True, "kind": kind, "destination": dest, "start_date": start, "end_date": end,
-              "weather": weather, "quotes": [], "sources": {}, "saved": False}
+              "weather": weather, "quotes": [], "sources": {}, "saved": False, "adults": adults}
+    rooms = request.get("rooms", 1)
+    if kind == "hotel":
+        result["rooms"] = rooms
     if transport:
         result["origin"] = origin
     if weather.get("advisory", {}).get("should_confirm_date") and not request.get("keep_dates"):
         return {**result, "status": "confirm_dates", "message": "有降水风险，请先确认保留日期还是改期。"}
 
     need_map = topic or (transport and not request.get("transfers"))
-    key = map_key(sources, sources is SOURCES) if need_map and "amap" in sources else ""
+    use_open = request.get("map_provider") == "open"
+    key = map_key(sources, sources is SOURCES) if need_map and not use_open and "amap" in sources else ""
     if kind == "explore":
         guides = discover(dest, topic, key, sources)
         return {**result, "guides": guides, "checked_at": now_iso(),
@@ -340,30 +372,42 @@ def quick_search(request: dict[str, Any], *, sources: frozenset[str] = SOURCES, 
                 "status": "results" if guides["places"] or guides["indexed_notes"] else "no_verified_places"}
 
     # A trip's last day is not a request for a return ticket.
-    links = generate_links(origin, dest, start, end if kind == "hotel" else "", adults=adults, lookup_stations=False)
-    result["links"] = {k: url for k, url in links["hotels" if kind == "hotel" else "transport"].items()
-                       if kind == "transport" or k.endswith("_" + kind)}
+    # Other channels and their deep links currently describe a solo ticket or one room.
+    group = adults > (2 if kind == "hotel" else 1) or rooms > 1
+    result["links"] = {}
+    if not group:
+        links = generate_links(origin, dest, start, end if kind == "hotel" else "", adults=adults, lookup_stations=False)
+        result["links"] = {k: url for k, url in links["hotels" if kind == "hotel" else "transport"].items()
+                           if kind == "transport" or k.endswith("_" + kind)}
     rail = kind in ("train", "transport") and "12306" in sources
     product = "flight" if kind == "transport" else kind
     params = {"origin": "" if kind == "hotel" else origin, "destination": dest, "start_date": start,
               "end_date": end if kind == "hotel" else "", "adults": adults}
     providers = [p for p in PROVIDERS if p in sources]
     status = result["sources"]
+    if group:
+        skipped = set(providers)
+        if product in ("flight", "hotel"):
+            skipped.add("wego")
+            skipped.update(p for p, kinds in SUPPLIERS.items() if product in kinds)
+        status.update({p: "unsupported_party" for p in sorted(skipped & sources)})
     rows = result["quotes"]
     with ThreadPoolExecutor(max_workers=8) as pool:
         jobs = {}
         if topic:
             jobs["guides"] = pool.submit(discover, dest, topic, key, sources)
         if rail:
-            jobs["12306"] = pool.submit(_rail_search, origin, dest, start)
-        if providers and not (kind == "train" and rail):
+            jobs["12306"] = pool.submit(_rail_search, origin, dest, start, adults)
+        if not group and providers and not (kind == "train" and rail):
             jobs["domestic"] = pool.submit(domestic_search, product, providers=providers, limit=10, **params)
         if "tourmind" in sources and product in ("flight", "hotel"):
             extra = {"all_rooms": True} if product == "hotel" and trip_weather is not None else {}
+            if rooms > 1:
+                extra["rooms"] = rooms
             jobs["tourmind"] = pool.submit(tourmind_quotes, product, **params, **extra)
-        if "wego" in sources and (product == "hotel" or (product == "flight" and request.get("depth") != "fast")):
+        if not group and "wego" in sources and (product == "hotel" or (product == "flight" and request.get("depth") != "fast")):
             jobs["wego"] = pool.submit(_wego, product, params)
-        if request.get("depth") != "fast":
+        if not group and request.get("depth") != "fast":
             for provider, kinds in SUPPLIERS.items():
                 if provider in sources and product in kinds:
                     jobs[provider] = pool.submit(supplier_search, provider, product, **params)
@@ -395,18 +439,27 @@ def quick_search(request: dict[str, Any], *, sources: frozenset[str] = SOURCES, 
             except _PROVIDER_ERRORS:
                 status[name] = "unavailable"
     # Fast mode avoids waiting for long polling when domestic flights are already available.
-    if product == "flight" and "wego" in sources and "wego" not in status and not any(q["mode"] == "flight" for q in rows):
+    if not group and product == "flight" and "wego" in sources and "wego" not in status and not any(q["mode"] == "flight" for q in rows):
         fallback = _wego("flight", params)
         rows.extend(fallback["quotes"])
         status["wego"] = fallback["status"]
     if transport:
-        if rows and ("amap" in sources or request.keys() & ACCESS_FIELDS.keys()):
+        if adults > 1:
+            rows = [q for q in rows if q.get("adults") == adults and q.get("price_scope") == "party"]
+        if rows and use_open:
+            if {"photon", "osrm"} <= sources:
+                rows, status["osrm"] = access_routes(rows, request, "")
+            else:
+                status["osrm"] = "not_enabled"
+        elif rows and ("amap" in sources or request.keys() & ACCESS_FIELDS.keys()):
             rows, status["amap"] = access_routes(rows, request, key)
         rows = cost_quotes(rows, request)
     if trip_weather is not None:
         # Do not discard daytime departures or rooms before combining both legs.
         return {**result, "quotes": rows, "checked_at": now_iso()}
     recommendation = _recommend(rows, preference)
+    if transport and adults > 1 and rows:
+        recommendation["message"] = f"以下为 {adults} 人合计。" + recommendation["message"]
     comparisons = _same_flights(rows, request, recommendation) if product == "flight" else []
     if comparisons:
         result["flight_comparisons"] = comparisons

@@ -109,6 +109,89 @@ class TripTests(unittest.TestCase):
         del days[0]["cash"]
         self.assertIsNone(self.decide(**req)["plans"][0]["cash"]["remaining"])
 
+    def test_party_budget_seats_shared_expenses_and_time(self):
+        self.out[1]["availability"] = "3"
+        self.out[0]["availability"] = "4"
+        self.back[1]["availability"] = "候补"
+        args = dict(adults=4, budget=1600, budget_scope="per_person", stay="arranged",
+                    stay_cost=700, other_budget=100,
+                    outbound_transfers={"北京南": {"cash": 3}, "杭州西": {"cash": 40, "scope": "party", "minutes": 42}},
+                    return_transfers={"杭州东": {"cash": 5, "minutes": 23}, "北京南": {"cash": 3}},
+                    days=[dict(date=d, cash=10, commute_min=30) for d in self.dates])
+        r = self.decide(**args)
+        self.assertEqual(r["party_budget"], 6400)
+        p, = r["plans"]
+        self.assertEqual((p["outbound"]["unit_fare"], p["outbound"]["ticket_total"]), (661, 2644))
+        self.assertEqual(p["cash"]["tickets"], 5336)
+        self.assertEqual(p["cash"]["known_access"], 84)
+        self.assertEqual(p["cash"]["planned_total"], 6250)
+        self.assertEqual(p["cash"]["per_person_total"], 1562.5)
+        self.assertEqual(p["cash"]["remaining"], 150)
+        self.assertEqual(p["play_min"], 1374)
+        self.assertEqual(self.decide(**dict(args, budget_scope="party"))["status"], "over_budget")
+        self.out[0]["availability"] = "2"
+        self.assertEqual(self.decide(**args)["missing_legs"], ["outbound"])
+
+    def test_party_room_count_and_per_room_cap(self):
+        self.rooms = [dict(self.room("双床房", 800), adults=4, room_count=2, adults_per_room=2, price_scope="party"),
+                      dict(self.room("大床房", 50), adults=4), self.room("单人房", 10)]
+        r = self.decide(adults=4, rooms=2, stay="private", max_nightly=200)
+        self.assertEqual(r["plans"][0]["cash"]["lodging"], 800)
+        self.assertIsNone(r["plans"][0]["cash"]["per_person_total"])
+        self.assertEqual(self.decide(adults=4, rooms=2, stay="private", max_nightly=199)["status"], "transport_only")
+        self.assertTrue(all(c.kwargs["adults"] == 4 for c in self.tm.call_args_list))
+        self.assertTrue(any(c.kwargs.get("rooms") == 2 for c in self.tm.call_args_list))
+
+    def test_invalid_party_or_map_input_causes_no_provider_calls(self):
+        for opts in (dict(adults=0), dict(adults=1.0), dict(adults=2, rooms=1),
+                     dict(adults=3, rooms=2, stay="private"), dict(adults=4, stay="private"),
+                     dict(rooms=True, stay="private"), dict(budget_scope="per_person"),
+                     dict(map_provider="https://example.com"), dict(budget_scope="solo"),
+                     dict(outbound_transfers={"北京南": {"scope": "car", "cash": 10}})):
+            with self.subTest(opts=opts), self.assertRaises(ValueError):
+                self.decide(**opts)
+        self.rail.assert_not_called()
+        self.tm.assert_not_called()
+
+    def test_amap_group_transit_and_vehicle_estimates(self):
+        points = {("杭州", "甲"): {"id": "1", "name": "甲"}, ("杭州", "乙"): {"id": "2", "name": "乙"}}
+        args = ("杭州", "甲", "乙", "auto", self.dates[0], "12:00", 0)
+        with patch.object(access.amap, "_amap_transit", return_value=dict(cost_cny=3, duration_min=20, source="test")):
+            leg = access._route(args, points, "test", 5)
+            self.assertEqual((leg["cash"], leg["minutes"], leg["units"]), (15, 20, 5))
+        with patch.object(access.amap, "_amap_transit", return_value=None), \
+             patch.object(access.amap, "_amap_driving", return_value=dict(taxi_cost_cny=30, duration_min=10, source="test")):
+            for adults, amount in [(2, 30), (4, 30), (5, 60)]:
+                leg = access._route(args, points, "test", adults)
+                self.assertEqual((leg["cash"], leg["minutes"], leg["unit"]), (amount, 10, "vehicle"))
+                self.assertTrue(leg["estimated"])
+
+    def test_open_maps_never_use_key_or_guess_driving_cost(self):
+        self.sources.update({"amap", "photon", "osrm"})
+        days = [dict(date=self.dates[0], mode="walking", stops=["甲", "乙"]),
+                dict(date=self.dates[1], mode="driving", stops=["甲", "乙"])]
+        points = self.mock(access.amap, "open_point")
+        points.side_effect = lambda city, name: {"name": name, "lat": 30, "lng": 120 + len(name) / 100}
+        route = self.mock(access.amap, "_fetch_osrm_leg")
+        route.return_value = dict(duration_min=17, distance_km=1.5)
+        with patch.dict(os.environ, {"AMAP_API_KEY": "private"}), patch.object(access, "_resolve") as paid:
+            r = self.decide(map_provider="open", days=days, destination_place="公共广场", adults=2)
+            paid.assert_not_called()
+        p = r["plans"][0]
+        self.assertEqual(p["days"][0]["cash"], 0)
+        self.assertEqual(p["days"][1]["commute_min"], 17)
+        self.assertIsNone(p["days"][1]["cash"])
+        self.assertEqual(p["outbound"]["cost"]["dest_transfer_min"], 17)
+        self.assertIsNone(p["outbound"]["cost"]["dest_transfer"])
+        self.assertEqual(p["outbound"]["cost"]["origin_transfer"], 6)
+        self.assertNotIn("private", str(r))
+        self.assertNotIn("公共广场", str(self.tm.call_args_list))
+        self.sources.remove("osrm")
+        points.reset_mock()
+        r = self.decide(map_provider="open", days=days, destination_place="公共广场")
+        points.assert_not_called()
+        self.assertIsNone(r["plans"][0]["days"][0]["cash"])
+
     def test_verified_air_only_and_no_overnight(self):
         self.out.clear()
         def flight(code, dep, arr, price, **kw):
@@ -141,7 +224,7 @@ class TripTests(unittest.TestCase):
         self.sources.add("weather")
         for opts in ({"stay_cost": 10}, {"budget": True}, {"budget": float("nan")}, {"days": [{"date": "xx"}]},
                      {"days": [{"date": self.dates[0], "stops": ["a"]}]}, {"arrive_by": "27:45"},
-                     {"providers": ["wego"]}, {"trip_weather": {}}, {"save": True}, {"adults": 2},
+                     {"providers": ["wego"]}, {"trip_weather": {}}, {"save": True}, {"adults": True}, {"adults": 10}, {"children": 1},
                      {"end_date": self.dates[0]}, {"flight_fees": {"test": {"included": True}}}):
             with self.assertRaises(ValueError):
                 self.decide(**opts)
@@ -167,6 +250,25 @@ class TripTests(unittest.TestCase):
                                 "--end", self.dates[-1], "--budget", "2500", "--stay", "private"])
                 self.assertEqual(json.loads(buf.getvalue())["status"], "confirm_dates")
         self.assertEqual(self.rail.call_count, 2)
+
+    def test_group_inputs_through_all_three_entry_points(self):
+        args = dict(self.req, adults=4, rooms=2, stay="private", map_provider="open",
+                    budget=2000, budget_scope="per_person")
+        with patch.dict(os.environ, {"WAYGO_BRIDGE_PROVIDERS": "12306"}):
+            web = http_bridge.handle_api_post("/api/decide", args, search_only=True)
+        self.assertEqual((web["adults"], web["party_budget"]), (4, 8000))
+        self.assertEqual(web["sources"]["outbound"]["osrm"], "not_enabled")
+        with patch.object(decision, "decide_trip", return_value={}) as decide:
+            mcp_server.dispatch_tool("waygo_decide_trip", args)
+            decide.assert_called_once_with(args)
+            with patch("sys.stdout", io.StringIO()):
+                waygo.main(["decide", "--origin", "北京", "--destination", "杭州", "--start", self.dates[0],
+                            "--end", self.dates[-1], "--adults", "4", "--rooms", "2", "--stay", "private",
+                            "--budget", "2000", "--budget-scope", "per_person", "--map-provider", "open"])
+            cli = decide.call_args.args[0]
+            self.assertIs(type(cli["adults"]), int)
+            self.assertIs(type(cli["rooms"]), int)
+            self.assertEqual({k: cli[k] for k in args}, args)
 
     def test_daily_route_privacy_reverse_anchors_and_partial(self):
         self.sources.add("amap")

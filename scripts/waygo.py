@@ -15,7 +15,7 @@ SCRIPT_DIR = Path(__file__).resolve().parent
 if str(SCRIPT_DIR) not in sys.path:
     sys.path.insert(0, str(SCRIPT_DIR))
 
-from lib.amap import estimate_route, search_poi
+from lib.amap import MAP_PROVIDER, estimate_route, search_poi
 from lib.deeplinks import generate_links
 from lib.domestic import domestic_search, domestic_status
 from lib.feishu import (
@@ -445,6 +445,7 @@ def cmd_amap(args: argparse.Namespace) -> None:
     if args.action == "poi":
         res = search_poi(
             keywords=args.keywords,
+            map_provider=args.map_provider or "auto",
             city=args.city or "",
             types=args.types or "",
             limit=args.limit,
@@ -457,6 +458,7 @@ def cmd_amap(args: argparse.Namespace) -> None:
             city=args.city or "",
             dest_city=args.dest_city or "",
             mode=args.mode,
+            map_provider=args.map_provider or "auto",
         )
         _emit(res)
 
@@ -916,14 +918,14 @@ def build_parser() -> argparse.ArgumentParser:
     s_links.add_argument("--adults", type=int, default=1)
     s_links.set_defaults(func=cmd_links)
 
-    decide = sub.add_parser("decide", help="单人往返方案，比较票价、住宿、预算和游玩时间")
+    decide = sub.add_parser("decide", help="1 至 9 位成人往返方案，比较票价、住宿、预算和游玩时间")
     for field, spec in decision.FIELDS.items():
         flag = {"start_date": "start", "end_date": "end"}.get(field, field.replace("_", "-"))
         options = {"dest": field, "required": field in decision.REQUIRED, "help": spec.get("description")}
         if spec["type"] == "boolean":
             options["action"] = "store_true"
         else:
-            options["type"] = {"object": json.loads, "array": json.loads, "number": float}.get(spec["type"], str)
+            options["type"] = {"object": json.loads, "array": json.loads, "number": float, "integer": int}.get(spec["type"], str)
             options["choices"] = spec.get("enum")
         decide.add_argument("--" + flag, **options)
     decide.set_defaults(func=cmd_decide)
@@ -940,10 +942,12 @@ def build_parser() -> argparse.ArgumentParser:
     quick.add_argument("--end", dest="end_date")
     quick.add_argument("--kind", choices=QUICK_FIELDS["kind"]["enum"])
     quick.add_argument("--preference", choices=QUICK_FIELDS["preference"]["enum"])
-    quick.add_argument("--adults", type=int, choices=[1, 2])
+    quick.add_argument("--adults", type=int, choices=range(1, 10))
+    quick.add_argument("--rooms", type=int, choices=range(1, 10))
     quick.add_argument("--keep-dates", action="store_true", help="用户已确认保留有降雨风险的日期")
-    quick.add_argument("--transfers", type=json.loads, help="按车站或机场代码提供单人接驳费用 JSON")
+    quick.add_argument("--transfers", type=json.loads, help="按站点提供接驳费 JSON，默认每人，整车用 scope=party")
     quick.add_argument("--flight-fees", type=json.loads, help="按报价 ID 或航班号提供已核实的机建燃油 JSON")
+    quick.add_argument("--map-provider", choices=MAP_PROVIDER["enum"], help="open 仅使用开源地图，跳过高德")
     quick.set_defaults(func=cmd_quick)
 
     domestic = sub.add_parser("domestic", help="查询国内平台，分开返回可比票价和待核候选")
@@ -1073,6 +1077,7 @@ def build_parser() -> argparse.ArgumentParser:
     a_poi.add_argument("--city", help="限定城市（如 成都 / 临海）")
     a_poi.add_argument("--types", help="高德 POI 类型码（可选）")
     a_poi.add_argument("--limit", type=int, default=5)
+    a_poi.add_argument("--map-provider", choices=MAP_PROVIDER["enum"], help="open 仅使用开源地图，跳过高德")
     a_poi.set_defaults(func=cmd_amap)
 
     a_route = amap_sub.add_parser("route", help="测算两点间步行/公交地铁/驾车（含打车估价）耗时与距离")
@@ -1081,6 +1086,7 @@ def build_parser() -> argparse.ArgumentParser:
     a_route.add_argument("--city", help="起点所在城市")
     a_route.add_argument("--dest-city", help="终点所在城市（跨城公交时使用）")
     a_route.add_argument("--mode", choices=["all", "walking", "transit", "driving"], default="all")
+    a_route.add_argument("--map-provider", choices=MAP_PROVIDER["enum"], help="open 仅使用开源地图，跳过高德")
     a_route.set_defaults(func=cmd_amap)
 
     # monitor

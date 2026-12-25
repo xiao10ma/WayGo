@@ -22,6 +22,7 @@ import os
 import shutil
 import struct
 import subprocess
+import threading
 import time
 import urllib.parse
 import urllib.request
@@ -152,11 +153,16 @@ def _geocode_amap(query: str, city: str, api_key: str) -> dict[str, Any] | None:
     return None
 
 
+def photon_url(params: str) -> str:
+    endpoint = os.getenv("WAYGO_PHOTON_URL") or "https://photon.komoot.io/api/"
+    return f"{endpoint}?{params}"
+
+
 def _geocode_photon(query: str, city: str = "") -> dict[str, Any] | None:
     """Zero-key geocoding via Komoot Photon (accessible from mainland China)."""
     q = f"{city} {query}".strip() if (city and city not in query) else query
     params = urllib.parse.urlencode({"q": q, "limit": 1})
-    url = f"https://photon.komoot.io/api/?{params}"
+    url = photon_url(params)
     data = _http_json(url, timeout=6)
     feats = data.get("features") or []
     if feats:
@@ -245,6 +251,18 @@ def _save_route_cache(cache: dict[str, dict[str, Any]]) -> None:
     tmp.replace(path)
 
 
+_OSRM_LOCK = threading.Lock()
+_NEXT_OSRM = 0.0
+
+
+def _pace_demo_server():
+    """Both public OSRM profiles share a one-request-per-second limit."""
+    global _NEXT_OSRM
+    with _OSRM_LOCK:
+        time.sleep(max(0, _NEXT_OSRM - time.monotonic()))
+        _NEXT_OSRM = time.monotonic() + 1.01
+
+
 def _fetch_osrm_leg(
     lat1: float,
     lng1: float,
@@ -253,23 +271,21 @@ def _fetch_osrm_leg(
     mode: str,
     use_amap_tiles: bool,
 ) -> dict[str, Any] | None:
-    """Fetch real street-following polyline from public OSRM servers (zero key)."""
-    if mode == "walking":
-        url = (
-            f"https://routing.openstreetmap.de/routed-foot/route/v1/foot/"
-            f"{lng1:.6f},{lat1:.6f};{lng2:.6f},{lat2:.6f}?overview=simplified&geometries=geojson"
-        )
-    else:
-        url = (
-            f"https://router.project-osrm.org/route/v1/driving/"
-            f"{lng1:.6f},{lat1:.6f};{lng2:.6f},{lat2:.6f}?overview=simplified&geometries=geojson"
-        )
+    """Only the host can configure an alternative routing service."""
+    walking = mode == "walking"
+    endpoint = os.getenv("WAYGO_OSRM_WALKING_URL" if walking else "WAYGO_OSRM_DRIVING_URL")
+    if not endpoint:
+        _pace_demo_server()
+        endpoint = ("https://routing.openstreetmap.de/routed-foot/route/v1/foot" if walking else
+                    "https://router.project-osrm.org/route/v1/driving")
+    url = (f"{endpoint.rstrip('/')}/{lng1:.6f},{lat1:.6f};{lng2:.6f},{lat2:.6f}"
+           "?overview=simplified&geometries=geojson")
     data = _http_json(url, timeout=5)
     routes = data.get("routes") or []
     if not routes:
         return None
     r0 = routes[0]
-    if float(r0.get("duration", 0)) <= 0 or float(r0.get("distance", 0)) <= 0:
+    if not all(math.isfinite(float(r0.get(k, 0))) and float(r0.get(k, 0)) > 0 for k in ("duration", "distance")):
         return None
     coords = (r0.get("geometry") or {}).get("coordinates") or []
     pts: list[list[float]] = []

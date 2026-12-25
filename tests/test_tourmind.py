@@ -55,6 +55,39 @@ class TourMindTests(unittest.TestCase):
         self.assertNotIn("url", row)
         self.assertIsNone(quick.compare_quotes([row])["lowest_true_cash"])
 
+    def test_party_flight_requires_echoed_count_capacity_and_exact_taxed_total(self):
+        valid = dict(self.offer, adults=4, total_price="2204.20")
+        for bad in (self.offer, dict(valid, total_price="551.05"),
+                    dict(valid, segments=[dict(self.segment, available_seats=3)]), dict(valid, children=1)):
+            self.assertIsNone(tourmind._flight(bad, ["PVG"], ["PKX"], self.start, 4))
+        with mock.patch.object(tourmind, "_post", side_effect=[{}, {"offers": [valid]}]) as call, \
+             mock.patch.object(quick, "domestic_search") as domestic, mock.patch.object(quick, "wego_quotes") as wego:
+            result = quick.quick_search(dict(self.flight, adults=4), sources={"tourmind", "fliggy", "wego"})
+        self.assertEqual(call.call_args.kwargs["adults"], 4)
+        domestic.assert_not_called()
+        wego.assert_not_called()
+        self.assertEqual(result["sources"]["wego"], "unsupported_party")
+        q, = result["quotes"]
+        self.assertEqual((q["base_fare"], q["cost"]["ticket_fees"], q["ticket_total"]), (1404.2, 800, 2204.2))
+        self.assertEqual(q["fee_evidence"]["adult_tax"], "200")
+        self.assertEqual(result["recommendation"]["verified_flight_price"], 2204.2)
+
+    def test_multiroom_total_is_already_for_every_room_and_night(self):
+        rate = dict(currency="CNY", total_price="989.64", per_night_price="247.41", is_on_request=False)
+        product = dict(max_occupancy=2, rate=rate)
+        products = [dict(product, rate=dict(rate, total_price=494.82)), dict(product, max_occupancy=1), product]
+        rooms = dict(room_types=[dict(name_cn="双床房", products=products)])
+        replies = [{}, {"regions": [dict(name_cn="北京", country="China", region_type="City", region_id=569)]},
+                   {"hotels": [dict(hotel_name_cn="甲酒店", hotel_id="1")]},
+                   {"results": [dict(hotel_id="1", ok=True, data=rooms)]}]
+        with mock.patch.object(tourmind, "_post", side_effect=replies) as call:
+            result = quick.quick_search(dict(self.hotel, adults=4, rooms=2), sources={"tourmind"})
+        for req in call.call_args_list[-2:]:
+            self.assertEqual((req.kwargs["adults"], req.kwargs["room_count"]), (2, 2))
+        room, = result["room_offers"]
+        self.assertEqual((room["room_total"], room["adults"], room["adults_per_room"]), (989.64, 4, 2))
+        self.assertEqual(result["links"], {})
+
     def test_match_only_same_flight_preserving_price_and_platform_link(self):
         card = {"from_stop": "上海 浦东T2", "to_stop": "北京 大兴", "mode": "flight", "main_leg_min": 145,
                 "id": "ct", "number": "HO1253", "label": "HO1253", "departure": "17:50", "arrival": "20:15",

@@ -42,10 +42,13 @@ class _Leg:
     journey: int
 
 
-def _legs(rows, limits, outbound, excluded):
+def _legs(rows, limits, outbound, excluded, adults):
     legs = []
     for q in rows:
         try:
+            if q.get("adults", 1) != adults or adults > 1 and q.get("price_scope") != "party":
+                excluded["party_mismatch"] += 1
+                continue
             dep, arr = _minute(q["departure"]), _minute(q["arrival"])
             if q.get("arrival_day_offset", 0) != 0 or arr <= dep:
                 excluded["overnight"] += 1
@@ -100,14 +103,16 @@ def _room_options(request, feed, nights, excluded):
     for q in candidates:
         try:
             name, room = q.get("hotel", ""), q.get("room", "")
-            if (not name or not room or q.get("currency") != "CNY" or q.get("adults") != 1
-                    or q.get("rooms", q.get("room_count")) != 1 or q.get("children", 0) != 0
+            count = request.get("rooms", 1)
+            if (not name or not room or q.get("currency") != "CNY" or q.get("adults") != request.get("adults", 1)
+                    or q.get("rooms", q.get("room_count")) != count or q.get("children", 0) != 0
+                    or count > 1 and (q.get("price_scope") != "party" or q.get("adults_per_room") != q["adults"] // count)
                     or q.get("check_in", q.get("check_in_date")) != request["start_date"]
                     or q.get("check_out", q.get("check_out_date")) != request["end_date"]):
                 excluded["unverified_room"] += 1
                 continue
             shared = bool(_SHARED.search(room))
-            if (shared and stay != "shared_ok") or (not shared and not _PRIVATE.search(room)):
+            if (shared and (stay != "shared_ok" or q["adults"] > 1)) or (not shared and not _PRIVATE.search(room)):
                 excluded["room_type"] += 1
                 continue
             if request.get("hotel_keyword", "").strip().casefold() not in name.casefold():
@@ -120,7 +125,7 @@ def _room_options(request, feed, nights, excluded):
             else:
                 raise ValueError
             cost = _fen(amount)
-            if not cost or "max_nightly" in request and cost > _fen(request["max_nightly"]) * nights:
+            if not cost or "max_nightly" in request and cost > _fen(request["max_nightly"]) * nights * count:
                 excluded["room_price"] += 1
                 continue
             included = q.get("tax_inclusive") is True
@@ -147,8 +152,14 @@ def _ticket(leg):
     q = leg.quote
     return {**{k: q[k] for k in ("id", "platform", "source", "number", "mode", "label", "departure", "arrival",
                                  "from_stop", "to_stop", "availability", "seller", "baggage", "checked_at", "url",
-                                 "base_fare", "access", "cost", "fee_evidence") if k in q},
+                                 "base_fare", "access", "cost", "fee_evidence", "adults", "unit_fare", "price_scope") if k in q},
             "ticket_total": leg.ticket / 100}
+
+
+def _budget(req):
+    if "budget" not in req:
+        return None
+    return _fen(req["budget"]) * (req.get("adults", 1) if req.get("budget_scope") == "per_person" else 1)
 
 
 def _describe(pair, room, calendar, req):
@@ -176,7 +187,7 @@ def _describe(pair, room, calendar, req):
     local = [(d["cash"], d.get("estimated", False)) for d in days if d["cash"] is not None]
     subtotal = (a.cash + b.cash + sum(_fen(x) for x, _ in local)
                 + (_fen(room["amount"]) if room else 0) + _fen(req.get("other_budget", 0)))
-    margin = _fen(req["budget"]) - subtotal if "budget" in req else None
+    margin = _budget(req) - subtotal if "budget" in req else None
     complete = not missing
     def component(rows, estimated):
         values = [_fen(x) for x, flag in rows if flag == estimated]
@@ -192,6 +203,9 @@ def _describe(pair, room, calendar, req):
             "remaining": margin / 100 if complete and margin is not None else None,
             "budget_status": "unset" if margin is None else "over" if margin < 0 else "unknown" if missing else "within",
             "over_by": -margin / 100 if margin is not None and margin < 0 else None}
+    adults = req.get("adults", 1)
+    average = (subtotal + adults // 2) // adults / 100
+    cash.update(scope="party", per_person_subtotal=average, per_person_total=average if complete else None)
     full_time = all(day["play_min"] is not None for day in days)
     return {"outbound": _ticket(a), "return": _ticket(b), "hotel": room, "cash": cash, "days": days,
             "play_min": sum(d["play_min"] for d in days) if full_time else None,
@@ -207,18 +221,22 @@ def build_plans(request, feeds, days):
     for direction, first, last in (("outbound", "depart_after", "arrive_by"),
                                    ("return", "return_after", "return_by")):
         limits = _minute(request.get(first, "00:00")), _minute(request.get(last, "23:59"))
-        groups.append(_legs(feeds[direction]["quotes"], limits, direction == "outbound", excluded))
+        groups.append(_legs(feeds[direction]["quotes"], limits, direction == "outbound", excluded, request.get("adults", 1)))
     rooms = _room_options(request, feeds.get("hotel", {}), len(calendar) - 1, excluded)
     result = {"plans": [], "recommended": None, "excluded": dict(excluded),
               "budget": request.get("budget"), "stay": request.get("stay", "pending"),
-              "assumptions": ["仅同日抵达的单人直达往返。按每日 09:00–20:00 规划。",
+              "budget_scope": request.get("budget_scope", "party"),
+              "party_budget": _budget(request) / 100 if "budget" in request else None,
+              "assumptions": ["仅同日抵达的直达往返。按每日 09:00–20:00 规划。",
                               "默认进站预留 35 分钟、出站 10 分钟，机场分别为 100、30 分钟。",
                               "缺接驳或市内耗时时只报可游玩时间上限。住宿位置与动线需另核对。"]}
+    if request.get("adults", 1) > 1:
+        result["assumptions"].append("金额按全员合计，人均为均摊参考。公交按人数，打车估价按每车最多 4 人分车，行李另核。")
     if not all(groups):
         return {**result, "status": "no_round_trip", "message": "未找到符合时限且税费明确的往返组合。",
                 "missing_legs": [k for k, g in zip(("outbound", "return"), groups) if not g]}
     fixed = _fen(request.get("other_budget", 0)) + sum(_fen(d["cash"]) for d in calendar if "cash" in d)
-    cap = _fen(request["budget"]) if "budget" in request else math.inf
+    cap = _budget(request) if "budget" in request else math.inf
     pairs = []
     for a, b in product(*groups):
         play = max(0, a.play - calendar[0].get("commute_min", 0)) + max(0, b.play - calendar[-1].get("commute_min", 0))

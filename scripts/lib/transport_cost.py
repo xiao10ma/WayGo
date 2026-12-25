@@ -9,11 +9,12 @@ from .fare_rules import metro_reference, stop_key
 from .pricing import evaluate_quote
 
 _NUMBER = {"type": "number", "minimum": 0, "maximum": 1000000}
-_TRANSFER = {"cash": _NUMBER, "minutes": _NUMBER, "buffer_min": _NUMBER, "estimated": {"type": "boolean"}}
+_TRANSFER = {"cash": _NUMBER, "minutes": _NUMBER, "buffer_min": _NUMBER, "estimated": {"type": "boolean"},
+             "scope": {"type": "string", "enum": ["per_person", "party"], "default": "per_person"}}
 _FEES = {"airport_fee": _NUMBER, "fuel_surcharge": _NUMBER, "included": {"type": "boolean", "enum": [True]}}
 COST_FIELDS = {
     "transfers": {
-        "type": "object", "description": "Per station or IATA code, CNY/person. Replaces metro defaults.",
+        "type": "object", "description": "Per station or IATA code, CNY/person unless scope=party. Replaces metro defaults.",
         "additionalProperties": {"type": "object", "properties": _TRANSFER, "required": ["cash"],
                                  "additionalProperties": False},
     },
@@ -35,14 +36,16 @@ def validate_costs(request: dict, kind: str) -> None:
             if not isinstance(key, str) or not key.strip() or not isinstance(values, dict):
                 raise ValueError("费用须按站点、航班号或报价 ID 分组。")
             if field == "transfers":
-                if "cash" not in values or values.keys() - _TRANSFER.keys() or type(values.get("estimated", False)) is not bool:
-                    raise ValueError("请提供单人接驳费 cash，可选 minutes、buffer_min 和 estimated。")
+                if ("cash" not in values or values.keys() - _TRANSFER.keys()
+                        or type(values.get("estimated", False)) is not bool
+                        or values.get("scope", "per_person") not in ("per_person", "party")):
+                    raise ValueError("请提供接驳费 cash，默认每人，整车总价用 scope=party。")
             elif values.keys() == {"included"} and values["included"] is True:
                 continue
             elif values.keys() != {"airport_fee", "fuel_surcharge"}:
                 raise ValueError("请确认已含税费 included=true，或同时提供机建费和燃油费。")
             for name, amount in values.items():
-                if name == "estimated":
+                if name in ("estimated", "scope"):
                     continue
                 if (type(amount) not in (int, float) or not 0 <= amount <= _NUMBER["maximum"]
                         or not math.isfinite(amount) or round(amount, 2) != amount):
@@ -67,6 +70,7 @@ def _flight_cost(q, cash, entry):
 
 def _cost(q: dict, cities: tuple, request: dict, entry: dict | None) -> dict:
     transfers = request.get("transfers", {})
+    adults = request.get("adults", 1)
     cash = dict(q.get("hidden_cash_costs") or {})
     is_flight = q["mode"] == "flight"
     missing, refs, legs = [], {}, {}
@@ -75,19 +79,24 @@ def _cost(q: dict, cities: tuple, request: dict, entry: dict | None) -> dict:
         raw = q.get(stop, "")
         key = stop_key(raw, city, is_flight)
         field = side + "_transfer"
-        leg = transfers.get(raw, transfers.get(key)) or q.get("access", {}).get(stop.split("_")[0])
+        leg = transfers.get(raw, transfers.get(key))
+        if leg and leg.get("scope", "per_person") == "per_person":
+            leg = {**leg, "cash": round(leg["cash"] * adults, 2)}
+        if not leg:
+            leg = q.get("access", {}).get(stop.split("_")[0])
         personal = "origin_place" if side == "origin" else "destination_place"
         if leg:
             legs[raw] = leg
             cash[field] = leg["cash"]
-            if leg.get("estimated"):
+            if leg.get("estimated") and leg["cash"] is not None:
                 estimated.append(field)
         elif (cash.get(field) is None and not transfers and personal not in request
-              and request.get("transfer_mode") != "taxi" and "access" not in q):
+              and request.get("transfer_mode") != "taxi" and ("access" not in q or request.get("map_provider") == "open")):
             terminal = q.get(stop.replace("_stop", "_terminal"), "")
             ref = metro_reference(city, raw + terminal, key, q.get(clock, ""), side == "origin", is_flight)
             if ref:
                 refs[side], cash[field] = ref
+                cash[field] *= adults
                 estimated.append(field)
         if cash.get(field) is None:
             missing.append(field)

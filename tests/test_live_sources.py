@@ -12,7 +12,7 @@ from unittest import mock
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "scripts"))
 import http_bridge
-from lib import access, amap, discovery, domestic, fliggy_top, quick, wego
+from lib import access, amap, discovery, domestic, fliggy_top, quick, routemap, wego
 from lib.pricing import evaluate_quote
 
 
@@ -28,6 +28,39 @@ class LiveSourceTests(unittest.TestCase):
                                                                "AMAP_API_KEY", "WAYGO_BRIDGE_PROVIDERS")})
         empty.start()
         self.addCleanup(empty.stop)
+
+    def test_open_maps_skip_config_and_use_operator_endpoints(self):
+        def lookup(url, **kwargs):
+            self.assertTrue(url.startswith("https://geo.example/api/?"))
+            name = urllib.parse.parse_qs(urllib.parse.urlsplit(url).query)["q"][0].split()[-1]
+            return {"features": [{"properties": {"name": name, "city": "杭州市"},
+                                  "geometry": {"coordinates": [120.123456 if name == "甲" else 120.131234, 30.1]}}]}
+
+        env = {"AMAP_API_KEY": "secret", "WAYGO_PHOTON_URL": "https://geo.example/api/",
+               "WAYGO_OSRM_DRIVING_URL": "https://route.example/route/v1/driving/"}
+        with mock.patch.dict(os.environ, env), mock.patch.object(amap, "_get_amap_key") as credential, \
+             mock.patch.object(amap, "_http_json", side_effect=lookup), \
+             mock.patch.object(routemap, "_http_json", return_value={"routes": [{"duration": 300, "distance": 1330}]}) as route:
+            result = http_bridge.handle_api_post("/api/amap/route", dict(
+                city="杭州", origin="甲", destination="乙", mode="driving", map_provider="open"))
+            credential.assert_not_called()
+            self.assertTrue(route.call_args.args[0].startswith("https://route.example/route/v1/driving/120.123456,"))
+        self.assertNotIn("secret", str(result))
+        self.assertEqual(result["modes"]["driving"]["duration_min"], 5)
+        self.assertIsNone(result["modes"]["driving"]["taxi_cost_cny"])
+        self.assertIn("OpenStreetMap", result["attribution"])
+
+    def test_point_precision_ambiguous_matches_and_safe_errors(self):
+        pois = {"status": "1", "pois": [{"name": "甲", "location": "120.123456,30.987654"}]}
+        with mock.patch.object(amap, "_http_json", return_value=pois):
+            result = amap.search_poi("甲", city="杭州", amap_key="secret")
+            self.assertEqual(result["pois"][0]["lng"], 120.123456)
+        point = {"name": "甲", "city": "杭州市", "lat": 30.1, "lng": 120.1}
+        with mock.patch.object(amap, "_fallback_poi_osm", return_value=[point, dict(point, lng=120.9)]), \
+             mock.patch.object(amap, "_http_json", side_effect=OSError("key=secret")):
+            self.assertIsNone(amap.open_point("杭州", "甲"))
+            self.assertIsNone(amap.open_point("北京", "甲"))
+            self.assertNotIn("secret", str(amap.search_poi("甲", city="杭州", amap_key="secret")))
 
     def test_wego_details_match_flight_date_price_scope_and_sellers(self):
         leg = {"from": "PVG", "to": "PKX", "transportType": "FLIGHT", "flightNumber": "HO1253",

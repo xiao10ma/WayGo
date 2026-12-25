@@ -28,7 +28,7 @@ if str(SCRIPT_DIR) not in sys.path:
     sys.path.insert(0, str(SCRIPT_DIR))
 
 from lib import __version__
-from lib.amap import estimate_route, search_poi
+from lib.amap import MAP_PROVIDER, estimate_route, search_poi
 from lib.deeplinks import generate_links
 from lib import decision
 from lib.domestic import PROVIDERS, SEARCH_FIELDS, domestic_search
@@ -74,7 +74,7 @@ def build_openapi_spec(server_url: str = "https://your-waygo-host.example.com", 
         "security": [{"BearerAuth": []}],
         "paths": {
             "/api/decide": _search_schema(
-                "decideTrip", "Plan one adult's domestic round trip. Respect confirm_dates. Confirm hotel preferences "
+                "decideTrip", "Plan a domestic round trip for 1–9 adults. Show group and per-person amounts. Respect confirm_dates. Confirm hotel preferences "
                 "before searching stays. Never invent fees or call a subtotal a total.",
                 decision.FIELDS, decision.REQUIRED,
             ),
@@ -250,6 +250,7 @@ def build_openapi_spec(server_url: str = "https://your-waygo-host.example.com", 
                                     "properties": {
                                         "keywords": {"type": "string"},
                                         "city": {"type": "string"},
+                                        "map_provider": MAP_PROVIDER,
                                         "types": {"type": "string"},
                                         "limit": {"type": "integer", "default": 5},
                                     },
@@ -276,6 +277,7 @@ def build_openapi_spec(server_url: str = "https://your-waygo-host.example.com", 
                                         "destination": {"type": "string"},
                                         "city": {"type": "string"},
                                         "dest_city": {"type": "string"},
+                                        "map_provider": MAP_PROVIDER,
                                         "mode": {"type": "string", "enum": ["all", "walking", "transit", "driving"], "default": "all"},
                                     },
                                 }
@@ -511,6 +513,7 @@ def handle_api_post(path: str, payload: dict[str, Any], *, search_only: bool = F
             keywords=payload["keywords"],
             city=payload.get("city", ""),
             types=payload.get("types", ""),
+            map_provider=payload.get("map_provider", "auto"),
             limit=int(payload.get("limit", 5)),
         )
     if path == "/api/amap/route":
@@ -520,6 +523,7 @@ def handle_api_post(path: str, payload: dict[str, Any], *, search_only: bool = F
             city=payload.get("city", ""),
             dest_city=payload.get("dest_city", ""),
             mode=payload.get("mode", "all"),
+            map_provider=payload.get("map_provider", "auto"),
         )
     if path == "/api/trip/get":
         return load_trip(payload["trip_id"])
