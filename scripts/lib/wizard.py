@@ -106,7 +106,7 @@ def run_feishu_setup() -> None:
         brand_ans = _ask_choice("选择飞书版本：", [("1", "中国大陆飞书 (feishu.cn)"), ("2", "国际版 Lark (larksuite.com)")], default="1")
         brand = "lark" if brand_ans == "2" else "feishu"
         print("正在向飞书官方申请扫码二维码...")
-        res = begin_qr_registration(brand=brand)
+        res = begin_qr_registration(brand=brand, include_terminal_qr=True)
         if not res.get("ok"):
             print(_c(f"申请失败：{res.get('message')}", YELLOW))
             return

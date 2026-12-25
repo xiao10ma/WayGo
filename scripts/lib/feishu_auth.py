@@ -84,20 +84,20 @@ def decorate_registration_url(
     base_verify_url: str,
     app_name: str = DEFAULT_APP_NAME,
     app_desc: str = DEFAULT_APP_DESC,
-    include_addons: bool = True,
+    include_addons: bool = False,
 ) -> str:
-    """Attach Feishu official SDK preset params (`from`, `source`, `name`, `desc`, `addons`)."""
+    """Attach compact Feishu SDK preset params (kept short by default so QR stays small V4 33x33)."""
     parsed = urllib.parse.urlsplit(base_verify_url)
     params = urllib.parse.parse_qsl(parsed.query, keep_blank_values=True)
     param_map = dict(params)
-    param_map["from"] = "sdk"
-    param_map["source"] = "node-sdk/waygo"
-    param_map["tp"] = "sdk"
     if app_name:
         param_map["name"] = app_name
-    if app_desc:
-        param_map["desc"] = app_desc
     if include_addons:
+        param_map["from"] = "sdk"
+        param_map["source"] = "node-sdk/waygo"
+        param_map["tp"] = "sdk"
+        if app_desc:
+            param_map["desc"] = app_desc
         param_map["addons"] = encode_addons(WAYGO_FEISHU_ADDONS)
     query = urllib.parse.urlencode(param_map)
     return urllib.parse.urlunsplit((parsed.scheme, parsed.netloc, parsed.path, query, parsed.fragment))
@@ -166,14 +166,20 @@ def begin_qr_registration(
     brand: str = "feishu",
     app_name: str = DEFAULT_APP_NAME,
     app_desc: str = DEFAULT_APP_DESC,
-    include_addons: bool = True,
+    include_addons: bool = False,
     save_qr_image: bool = True,
+    include_terminal_qr: bool = False,
 ) -> dict[str, Any]:
     """Start Feishu/Lark QR-code app registration (non-blocking).
 
-    Generates both a scannable PNG image (`~/.config/waygo/feishu-qr.png`) and a
-    compact Unicode terminal QR code, and stores the temporary device_code in
-    `~/.config/waygo/.pending_feishu_auth.json` for subsequent polling.
+    Generates a compact, crisp scannable PNG image (`~/.config/waygo/feishu-qr.png`,
+    typically QR Version 4 = 33x33 modules, ~287x287 px) and stores the temporary
+    device_code in `~/.config/waygo/.pending_feishu_auth.json` for polling.
+
+    Note: `include_terminal_qr` defaults to False for JSON/Agent outputs so LLMs
+    never try to re-type Unicode block characters (which corrupts QR patterns).
+    Direct terminal flows (`feishu-auth qr` / `wizard.py`) enable it to print
+    bit-exact directly to stderr/stdout.
     """
     brand_key = "lark" if brand == "lark" else "feishu"
     origin = ACCOUNTS_ORIGINS[brand_key]
@@ -213,12 +219,10 @@ def begin_qr_registration(
     interval = int(data.get("interval") or 5)
     user_code = data.get("user_code", "")
 
-    # Render compact terminal QR (skip only if URL is unusually long like > 450 chars)
     qr_target_url = verify_url if len(verify_url) <= 450 else raw_verify_url
-    qr_terminal = render_terminal(qr_target_url, border=2, invert=True)
     qr_png_path = ""
     if save_qr_image:
-        png_path = save_png(qr_target_url, _qr_png_file(), scale=8, border=4)
+        png_path = save_png(qr_target_url, _qr_png_file(), scale=7, border=4, ecc="L")
         try:
             os.chmod(png_path, 0o600)
         except OSError:
@@ -238,17 +242,24 @@ def begin_qr_registration(
         }
     )
 
-    return {
+    result: dict[str, Any] = {
         "ok": True,
         "brand": brand_key,
         "user_code": user_code,
         "verification_uri_complete": verify_url,
         "qr_png_path": qr_png_path,
-        "qr_terminal": qr_terminal,
         "expires_in_minutes": max(1, round(expires_in / 60)),
         "interval": interval,
-        "next_step": "请直接向用户展示二维码图片（qr_png_path）或终端二维码（qr_terminal）并附备用链接，请用户用手机飞书扫一扫确认授权；确认后调用 `feishu-auth poll` 自动拉取并加密保存凭证。",
+        "next_step": (
+            f"请直接用 Markdown 图片语法将二维码展示给用户：![飞书扫码绑定]({qr_png_path}) ，"
+            "并附带 verification_uri_complete 备用链接；严禁手动转抄字符块二维码（会损坏无法扫描）。"
+            "若当前对话界面无法直接渲染本地图片，可在桌面打开该图片文件或直接请用户点击链接。"
+            "用户扫码确认后调用 `feishu-auth poll` 自动加密保存凭证。"
+        ),
     }
+    if include_terminal_qr:
+        result["qr_terminal"] = render_terminal(qr_target_url, border=2, invert=True, ecc="L")
+    return result
 
 
 def _poll_once(brand_key: str, device_code: str) -> tuple[int, dict[str, Any]]:

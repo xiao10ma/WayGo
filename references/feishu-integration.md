@@ -26,10 +26,11 @@ WayGo 不引入 OpenClaw 或后台常驻守护进程，采用 **「飞书日历�
    ```bash
    python3 scripts/waygo.py feishu-auth begin
    ```
-   - 脚本会自动预填应用名称（`WayGo 出行助手`）及日历/云文档/多维表格/消息所需权限，并生成：
-     - `qr_png_path`（`~/.config/waygo/feishu-qr.png`，支持图片的 Agent 界面直接用 Markdown `![飞书扫码绑定](<qr_png_path>)` 展示二维码）；
-     - `qr_terminal`（紧凑半块 Unicode 二维码，终端类 Agent 可直接用代码块打印供手机扫码）；
-     - `verification_uri_complete` 与 `user_code`（备用直达链接）。
+   - 脚本默认生成紧凑的 **33×33 模块高清 PNG 二维码**（`qr_png_path`，约 287×287 px，秒扫不糊），同时返回 `verification_uri_complete` 与 `user_code` 备用链接。
+   - **展示规范（极其重要）**：
+     - 在支持图片的 Agent 界面中，**直接用 Markdown 图片语法展示本地 PNG**：`![飞书扫码绑定](<qr_png_path>)`（不要只给文件链接）。
+     - **严禁把字符块二维码（`█▀▄ `）经由模型转抄进聊天回复**——LLM 逐字复述字符块会出现微差并直接破坏二维码定位角，导致手机扫不出来！
+     - 若宿主环境是纯文本终端且不支持图片渲染，请直接让用户运行 `python3 scripts/waygo.py feishu-auth qr`（由脚本直接原样输出紧凑终端二维码并自动等待确认），或直接点击备用链接。
 2. **用户手机飞书扫码确认后自动落盘**：
    ```bash
    python3 scripts/waygo.py feishu-auth poll

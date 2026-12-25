@@ -398,13 +398,18 @@ class WayGoTestSuite(unittest.TestCase):
             self.assertTrue(started["ok"])
             self.assertEqual(started["user_code"], "ABCD-1234")
             self.assertIn("open.feishu.cn/page/launcher", started["verification_uri_complete"])
-            self.assertIn("addons=", started["verification_uri_complete"])
-            self.assertIn("from=sdk", started["verification_uri_complete"])
-            self.assertTrue(started["qr_terminal"])
-            self.assertIn("█", started["qr_terminal"])
+            self.assertIn("name=WayGo", started["verification_uri_complete"])
+            self.assertLessEqual(len(started["verification_uri_complete"]), 90)
+            # Default Agent JSON omits qr_terminal so LLMs never corrupt block chars by re-typing
+            self.assertNotIn("qr_terminal", started)
             qr_png = Path(started["qr_png_path"])
             self.assertTrue(qr_png.exists())
             self.assertTrue(qr_png.read_bytes().startswith(b"\x89PNG\r\n\x1a\n"))
+
+            # Direct terminal mode explicitly includes compact Unicode QR
+            term_qr = feishu_auth.render_terminal(started["verification_uri_complete"], border=2, invert=True, ecc="L")
+            self.assertIn("█", term_qr)
+            self.assertLessEqual(len(term_qr.splitlines()), 20)
 
             pending = feishu_auth.poll_qr_registration(wait=False)
             self.assertFalse(pending["ok"])

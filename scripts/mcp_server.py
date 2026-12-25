@@ -230,7 +230,7 @@ TOOLS: list[dict[str, Any]] = [
     },
     {
         "name": "waygo_feishu_auth_begin",
-        "description": "Start official Feishu/Lark QR-code app registration (with WayGo preset name & scopes). Returns a scannable QR PNG path (qr_png_path), compact terminal QR (qr_terminal), and fallback verification link.",
+        "description": "Start official Feishu/Lark compact QR-code app registration. Saves a crisp scannable PNG image (qr_png_path) and returns fallback verification_uri_complete. Display the PNG image directly in chat (never transcribe ASCII/Unicode QR blocks).",
         "inputSchema": {
             "type": "object",
             "properties": {
