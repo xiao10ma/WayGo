@@ -458,8 +458,6 @@ def cmd_feishu_auth(args: argparse.Namespace) -> None:
         res = begin_qr_registration(
             brand=args.brand,
             app_name=args.app_name,
-            include_addons=not bool(getattr(args, "no_scopes", False)),
-            app_id=getattr(args, "app_id", "") or "",
         )
         if res.get("ok") and res.get("qr_terminal"):
             print("\n请打开手机飞书扫一扫下方二维码（已自动预填日历/云文档/多维表格/消息与发图权限）：", file=sys.stderr)
@@ -468,23 +466,6 @@ def cmd_feishu_auth(args: argparse.Namespace) -> None:
             if res.get("user_code"):
                 print(f"确认码：{res['user_code']}\n", file=sys.stderr)
         # Omit qr_terminal from JSON stdout so LLMs never re-type & corrupt block chars
-        _emit({k: v for k, v in res.items() if k != "qr_terminal"})
-    elif args.action == "upgrade":
-        cfg = load_config()
-        target_app_id = (getattr(args, "app_id", "") or cfg["feishu"].get("app_id", "")).strip()
-        if not target_app_id:
-            raise ValueError("未找到已绑定的飞书 App ID，请先运行 `feishu-auth begin` 或通过 --app-id 指定。")
-        res = begin_qr_registration(
-            brand=args.brand,
-            include_addons=True,
-            app_id=target_app_id,
-        )
-        if res.get("ok") and res.get("qr_terminal"):
-            print(f"\n请用手机飞书扫码为已有应用（{target_app_id}）一键补齐日历/云文档/多维表格/发图权限：", file=sys.stderr)
-            print(res["qr_terminal"], file=sys.stderr)
-            print(f"备用链接：{res['verification_uri_complete']}", file=sys.stderr)
-            if res.get("user_code"):
-                print(f"确认码：{res['user_code']}\n", file=sys.stderr)
         _emit({k: v for k, v in res.items() if k != "qr_terminal"})
     elif args.action == "poll":
         _emit(
@@ -499,8 +480,6 @@ def cmd_feishu_auth(args: argparse.Namespace) -> None:
         started = begin_qr_registration(
             brand=args.brand,
             app_name=args.app_name,
-            include_addons=not bool(getattr(args, "no_scopes", False)),
-            app_id=getattr(args, "app_id", "") or "",
         )
         if not started.get("ok"):
             _emit(started)
@@ -743,14 +722,7 @@ def build_parser() -> argparse.ArgumentParser:
     fa_begin = fa_sub.add_parser("begin", help="发起飞书扫码注册并在命令输出直接打印二维码（默认预填全部权限）")
     fa_begin.add_argument("--brand", choices=["feishu", "lark"], default="feishu")
     fa_begin.add_argument("--app-name", default="WayGo")
-    fa_begin.add_argument("--app-id", help="可选：传入已有 App ID 以扫码补齐权限而非新建应用")
-    fa_begin.add_argument("--no-scopes", action="store_true", help="仅建基础应用，不预填 addons 权限（生成更小的 19 行码）")
     fa_begin.set_defaults(func=cmd_feishu_auth)
-
-    fa_upg = fa_sub.add_parser("upgrade", help="为已绑定的飞书应用扫码一键补齐日历/云文档/多维表格/发图权限")
-    fa_upg.add_argument("--brand", choices=["feishu", "lark"], default="feishu")
-    fa_upg.add_argument("--app-id", help="已有飞书 App ID（省略则自动读取本地 config.json）")
-    fa_upg.set_defaults(func=cmd_feishu_auth)
 
     fa_poll = fa_sub.add_parser("poll", help="检查或轮询扫码确认状态，成功后自动保存至本地 600 配置")
     fa_poll.add_argument("--device-code")
@@ -762,8 +734,6 @@ def build_parser() -> argparse.ArgumentParser:
     fa_qr = fa_sub.add_parser("qr", help="一步式终端打印飞书二维码（预填全部权限）并等待扫码确认（同 botmux 体验）")
     fa_qr.add_argument("--brand", choices=["feishu", "lark"], default="feishu")
     fa_qr.add_argument("--app-name", default="WayGo")
-    fa_qr.add_argument("--app-id", help="可选：传入已有 App ID 扫码补齐权限")
-    fa_qr.add_argument("--no-scopes", action="store_true", help="不预填 addons 权限")
     fa_qr.add_argument("--timeout", type=int, default=300)
     fa_qr.set_defaults(func=cmd_feishu_auth)
 

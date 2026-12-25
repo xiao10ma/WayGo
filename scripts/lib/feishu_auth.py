@@ -5,8 +5,11 @@ Uses Feishu's official endpoint `https://accounts.feishu.cn/oauth/v1/app/registr
 with pure Python 3 stdlib — zero third-party packages required.
 
 Matches the `botmux` terminal QR experience:
-- Generates a compact 33x33 (19-line) Unicode QR code printed directly by the CLI
-  to stderr so it is bit-exact and never corrupted by LLM re-typing.
+- Generates a bit-exact Unicode terminal QR code printed directly by the CLI
+  to stderr so it is never corrupted by LLM re-typing.
+- Pre-fills all 11 fine-grained WayGo tenant scopes (`addons` + `createOnly=true`)
+  during the single QR scan so users get calendar, docx, bitable, bot card & image
+  upload ready out of the box with zero manual Developer Console setup.
 
 Security guarantee:
 - `client_secret` returned by Feishu is written directly to ~/.config/waygo/config.json
@@ -79,32 +82,22 @@ def encode_addons(addons: dict[str, Any]) -> str:
 def decorate_registration_url(
     base_verify_url: str,
     app_name: str = DEFAULT_APP_NAME,
-    include_addons: bool = True,
-    app_id: str = "",
 ) -> str:
-    """Attach Feishu official SDK preset params (`from`, `source`, `tp`, `name`/`clientID`, `addons`).
+    """Attach Feishu official SDK preset params (`from`, `source`, `tp`, `name`, `createOnly`, `addons`).
 
-    - New app: sets `name` + `createOnly=true` + `addons` so all WayGo permissions are
-      granted in the same QR scan (zero manual Developer Console clicks).
-    - Existing app (`app_id` provided): sets `clientID=<app_id>` + `addons` to batch-grant
-      missing scopes to the existing app without creating a duplicate.
+    Always pre-fills all 11 fine-grained WayGo tenant scopes so they are granted
+    during the single QR scan with zero manual Developer Console clicks.
     """
     parsed = urllib.parse.urlsplit(base_verify_url)
     params = urllib.parse.parse_qsl(parsed.query, keep_blank_values=True)
     param_map = dict(params)
-    if include_addons or app_id:
-        param_map["from"] = "sdk"
-        param_map["source"] = "waygo"
-        param_map["tp"] = "sdk"
-    if app_id:
-        param_map["clientID"] = app_id
-    else:
-        if app_name:
-            param_map["name"] = app_name
-        if include_addons:
-            param_map["createOnly"] = "true"
-    if include_addons:
-        param_map["addons"] = encode_addons(WAYGO_FEISHU_ADDONS)
+    param_map["from"] = "sdk"
+    param_map["source"] = "waygo"
+    param_map["tp"] = "sdk"
+    if app_name:
+        param_map["name"] = app_name
+    param_map["createOnly"] = "true"
+    param_map["addons"] = encode_addons(WAYGO_FEISHU_ADDONS)
     query = urllib.parse.urlencode(param_map)
     return urllib.parse.urlunsplit((parsed.scheme, parsed.netloc, parsed.path, query, parsed.fragment))
 
@@ -171,15 +164,12 @@ def _clear_pending() -> None:
 def begin_qr_registration(
     brand: str = "feishu",
     app_name: str = DEFAULT_APP_NAME,
-    include_addons: bool = True,
-    app_id: str = "",
 ) -> dict[str, Any]:
     """Start Feishu/Lark QR-code app registration (non-blocking).
 
-    By default (`include_addons=True`), pre-requests all 11 WayGo fine-grained
-    scopes (calendar, docx, base/bitable, bot message & image upload) right during
-    the single QR scan so users don't have to manually configure permissions in
-    Feishu Open Platform. Pass `app_id` to upgrade scopes on an existing app.
+    Pre-requests all 11 WayGo fine-grained scopes (calendar, docx, base/bitable,
+    bot message & image upload) right during the single QR scan so users don't
+    have to manually configure permissions in Feishu Open Platform.
     """
     brand_key = "lark" if brand == "lark" else "feishu"
     origin = ACCOUNTS_ORIGINS[brand_key]
@@ -212,8 +202,6 @@ def begin_qr_registration(
     verify_url = decorate_registration_url(
         raw_verify_url,
         app_name=app_name,
-        include_addons=include_addons,
-        app_id=app_id,
     )
     expires_in = int(data.get("expires_in") or data.get("expire_in") or 600)
     interval = int(data.get("interval") or 5)
@@ -228,7 +216,6 @@ def begin_qr_registration(
             "device_code": device_code,
             "user_code": user_code,
             "verification_uri_complete": verify_url,
-            "app_id": app_id,
             "interval": interval,
             "expires_at": int(time.time()) + expires_in,
             "created_at": now_iso(),
@@ -238,8 +225,7 @@ def begin_qr_registration(
     return {
         "ok": True,
         "brand": brand_key,
-        "mode": "upgrade_scopes" if app_id else "create_with_scopes" if include_addons else "create_basic",
-        "scopes_preloaded": include_addons,
+        "scopes_preloaded": True,
         "user_code": user_code,
         "verification_uri_complete": verify_url,
         "qr_terminal": qr_terminal,

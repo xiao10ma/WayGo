@@ -404,14 +404,6 @@ class WayGoTestSuite(unittest.TestCase):
             self.assertIn("addons=", started["verification_uri_complete"])
             self.assertIn("createOnly=true", started["verification_uri_complete"])
             self.assertIn("█", started["qr_terminal"])
-            # Upgrade URL for existing app uses clientID instead of createOnly
-            upg_url = feishu_auth.decorate_registration_url(
-                "https://open.feishu.cn/page/launcher?user_code=ABCD-1234",
-                include_addons=True,
-                app_id="cli_existing",
-            )
-            self.assertIn("clientID=cli_existing", upg_url)
-            self.assertNotIn("createOnly=true", upg_url)
 
             pending = feishu_auth.poll_qr_registration(wait=False)
             self.assertFalse(pending["ok"])
