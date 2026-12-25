@@ -49,6 +49,7 @@ WAYGO_FEISHU_ADDONS: dict[str, Any] = {
         "tenant": [
             "im:message",
             "im:message:send_as_bot",
+            "im:resource",
             "calendar:calendar",
             "calendar:calendar.event:create",
             "calendar:calendar.event:update",

@@ -38,7 +38,7 @@ WayGo 不引入 OpenClaw 或后台常驻守护进程，采用 **「飞书日历�
 
 ### 方式二：手动配置已有飞书自建应用（备选）
 在[飞书开放平台](https://open.feishu.cn/app)创建企业自建应用并启用机器人能力，开通以下最小权限集合（按需勾选）：
-- **机器人卡片**：`im:message`、`im:message:send_as_bot`
+- **机器人卡片与地图发图**：`im:message`、`im:message:send_as_bot`、`im:resource`（用于上传动线地图 PNG 图片）
 - **飞书日历**：`calendar:calendar`、`calendar:calendar.event:create`、`calendar:calendar.event:update`、`calendar:calendar.event:delete`
 - **飞书云文档**：`docx:document`、`docx:document:create`
 - **飞书多维表格**：`bitable:app`

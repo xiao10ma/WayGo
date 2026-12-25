@@ -1,0 +1,773 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="UTF-8" />
+<meta name="viewport" content="width=device-width, initial-scale=1.0" />
+<title>WayGo 漫游手账 · 行程动线图</title>
+<link rel="stylesheet" href="https://unpkg.com/leaflet@1.9.4/dist/leaflet.css" crossorigin="" />
+<style>
+  :root {
+    --cream-bg: #faf5ee;
+    --card-bg: #fffdf9;
+    --ink: #3a2e28;
+    --ink-soft: #6e5d53;
+    --muted: #928176;
+    --line: #efe3d4;
+    --terracotta: #de755a;
+    --sage: #4c9a8b;
+    --honey: #df9a3c;
+    --twilight: #5a7d9a;
+    --shadow-warm: 0 10px 30px rgba(114, 72, 42, 0.09);
+  }
+  * { box-sizing: border-box; margin: 0; padding: 0; }
+  body {
+    font-family: -apple-system, BlinkMacSystemFont, "PingFang SC", "Hiragino Sans GB", "Microsoft YaHei", "Noto Sans CJK SC", sans-serif;
+    background: var(--cream-bg);
+    color: var(--ink);
+    width: 100vw;
+    height: 100vh;
+    overflow: hidden;
+    display: flex;
+    flex-direction: column;
+    padding: 14px 16px 14px;
+    gap: 12px;
+  }
+
+  /* Warm Sunset Travel-Journal Header */
+  header {
+    background: linear-gradient(125deg, #fff6ea 0%, #fdebd6 52%, #fce4cf 100%);
+    border: 1px solid #f2d8bf;
+    border-radius: 18px;
+    padding: 13px 20px 12px;
+    display: flex;
+    flex-direction: column;
+    gap: 9px;
+    box-shadow: 0 6px 20px rgba(168, 108, 66, 0.08);
+    flex-shrink: 0;
+  }
+  .header-top {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 16px;
+  }
+  .brand-title {
+    display: flex;
+    align-items: center;
+    gap: 10px;
+  }
+  .brand-pill {
+    background: var(--terracotta);
+    color: #fffaf5;
+    font-size: 11px;
+    font-weight: 700;
+    letter-spacing: 0.04em;
+    padding: 3px 10px;
+    border-radius: 999px;
+    box-shadow: 0 2px 6px rgba(222, 117, 90, 0.28);
+  }
+  h1 {
+    font-size: 19px;
+    font-weight: 700;
+    color: #352720;
+    letter-spacing: 0.01em;
+  }
+  .meta-line {
+    font-size: 12px;
+    color: #745b4d;
+    display: flex;
+    gap: 10px;
+    flex-wrap: wrap;
+    align-items: center;
+  }
+  .meta-chip {
+    background: rgba(255, 253, 249, 0.8);
+    border: 1px solid #eed6bf;
+    padding: 3px 10px;
+    border-radius: 999px;
+    font-weight: 600;
+  }
+  .journey-strip {
+    display: flex;
+    align-items: center;
+    gap: 6px;
+    flex-wrap: nowrap;
+    overflow: hidden;
+    font-size: 12px;
+    color: #534036;
+    background: rgba(255, 253, 249, 0.78);
+    border: 1px solid #f0decb;
+    padding: 6px 12px;
+    border-radius: 12px;
+  }
+  .strip-node {
+    display: inline-flex;
+    align-items: center;
+    gap: 5px;
+    white-space: nowrap;
+    font-weight: 600;
+  }
+  .strip-num {
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    width: 18px;
+    height: 18px;
+    border-radius: 50%;
+    font-size: 10.5px;
+    font-weight: 700;
+    color: #fff;
+    flex-shrink: 0;
+  }
+  .strip-arrow { color: #c4a48d; font-size: 11px; white-space: nowrap; }
+
+  /* Framed Main Workspace */
+  main {
+    flex: 1;
+    display: flex;
+    gap: 14px;
+    min-height: 0;
+  }
+  #map-wrap {
+    flex: 1;
+    position: relative;
+    background: #f3ece2;
+    border-radius: 18px;
+    border: 1px solid #eadcc9;
+    box-shadow: var(--shadow-warm);
+    overflow: hidden;
+    min-width: 0;
+  }
+  #map {
+    width: 100%;
+    height: 100%;
+  }
+  /* Warm editorial Muji/Apple-Maps tint on clean decluttered Retina tiles */
+  .leaflet-tile-pane {
+    filter: grayscale(0.42) sepia(0.24) brightness(1.06) contrast(0.93);
+  }
+  .suburban-hub-pill {
+    position: absolute;
+    z-index: 650;
+    background: rgba(255, 252, 247, 0.96);
+    backdrop-filter: blur(8px);
+    border: 1.5px solid #d5e2ec;
+    border-radius: 14px;
+    padding: 7px 12px;
+    display: inline-flex;
+    align-items: center;
+    gap: 8px;
+    font-size: 11.5px;
+    color: #354d63;
+    box-shadow: 0 6px 20px rgba(72, 95, 118, 0.16);
+  }
+  .suburban-hub-badge {
+    background: #5a7d9a;
+    color: #fff;
+    font-size: 11px;
+    font-weight: 800;
+    padding: 2px 7px;
+    border-radius: 999px;
+  }
+  .suburban-hub-meta {
+    font-size: 10.5px;
+    color: #7c8d9e;
+    font-weight: 500;
+  }
+  #fallback-svg {
+    width: 100%;
+    height: 100%;
+    display: none;
+    background: radial-gradient(circle at 22% 18%, #fffaf2 0%, #f3e8da 100%);
+  }
+  .map-legend {
+    position: absolute;
+    left: 14px;
+    bottom: 14px;
+    background: rgba(255, 252, 247, 0.94);
+    backdrop-filter: blur(8px);
+    border: 1px solid #ebd9c6;
+    border-radius: 999px;
+    padding: 7px 14px;
+    display: flex;
+    align-items: center;
+    gap: 13px;
+    font-size: 11.5px;
+    color: #5b483e;
+    box-shadow: 0 6px 18px rgba(114, 72, 42, 0.12);
+    z-index: 600;
+  }
+  .legend-item { display: inline-flex; align-items: center; gap: 5px; font-weight: 600; }
+  .legend-dot { width: 9px; height: 9px; border-radius: 50%; display: inline-block; }
+
+  /* Cozy Travel-Journal Right Panel */
+  aside {
+    width: 386px;
+    background: var(--card-bg);
+    border: 1px solid #eadcc9;
+    border-radius: 18px;
+    box-shadow: var(--shadow-warm);
+    display: flex;
+    flex-direction: column;
+    overflow: hidden;
+    flex-shrink: 0;
+  }
+  .aside-header {
+    padding: 11px 16px;
+    border-bottom: 1px solid var(--line);
+    display: flex;
+    justify-content: space-between;
+    align-items: center;
+    background: #fdf8f1;
+  }
+  .aside-header h2 {
+    font-size: 13.5px;
+    font-weight: 700;
+    color: #46352c;
+    display: flex;
+    align-items: center;
+    gap: 6px;
+  }
+  .aside-badge {
+    font-size: 11px;
+    color: #8c7262;
+    background: #f5e9db;
+    padding: 2px 8px;
+    border-radius: 999px;
+    font-weight: 600;
+  }
+  .timeline {
+    flex: 1;
+    overflow-y: auto;
+    padding: 9px 14px 8px;
+  }
+  .day-block { margin-bottom: 9px; }
+  .day-header {
+    display: flex;
+    align-items: center;
+    gap: 7px;
+    margin-bottom: 6px;
+    padding: 4px 10px;
+    border-radius: 9px;
+    font-size: 11.5px;
+    font-weight: 700;
+  }
+  .stop-row {
+    display: flex;
+    gap: 9px;
+    position: relative;
+    padding-bottom: 6px;
+  }
+  .stop-row:last-child { padding-bottom: 0; }
+  .stop-rail {
+    display: flex;
+    flex-direction: column;
+    align-items: center;
+    width: 22px;
+    flex-shrink: 0;
+  }
+  .stop-badge {
+    width: 20px;
+    height: 20px;
+    border-radius: 50%;
+    color: #fff;
+    font-size: 10.5px;
+    font-weight: 700;
+    display: flex;
+    align-items: center;
+    justify-content: center;
+    box-shadow: 0 2px 6px rgba(100, 62, 36, 0.22);
+    z-index: 2;
+  }
+  .stop-line {
+    flex: 1;
+    width: 0;
+    border-left: 1.5px dashed #decbb8;
+    margin-top: 2px;
+  }
+  .stop-body { flex: 1; min-width: 0; }
+  .stop-top {
+    display: flex;
+    align-items: center;
+    gap: 5px;
+    flex-wrap: wrap;
+  }
+  .stop-time {
+    font-size: 11px;
+    font-weight: 700;
+    color: #8d7160;
+    font-variant-numeric: tabular-nums;
+  }
+  .stop-name {
+    font-size: 12.5px;
+    font-weight: 700;
+    color: var(--ink);
+  }
+  .tag {
+    font-size: 9.5px;
+    font-weight: 700;
+    padding: 1px 6px;
+    border-radius: 999px;
+  }
+  .tag-station { background: #e8eff5; color: #3d5d7a; }
+  .tag-hotel { background: #fdf0d5; color: #9c6216; }
+  .tag-food { background: #fce8e4; color: #b54834; }
+  .tag-spot { background: #e4f3ef; color: #2b7365; }
+  .stop-note {
+    font-size: 10.8px;
+    color: var(--muted);
+    margin-top: 1px;
+    line-height: 1.32;
+  }
+  .leg-pill {
+    display: inline-block;
+    margin-top: 3px;
+    font-size: 10px;
+    color: #a1623b;
+    background: #fdf4ea;
+    border: 1px solid #f2dec8;
+    padding: 0.5px 7px;
+    border-radius: 999px;
+  }
+  .aside-footer {
+    padding: 7px 14px;
+    border-top: 1px solid var(--line);
+    background: #fdf8f1;
+    font-size: 11px;
+    color: #9b8475;
+    text-align: center;
+  }
+
+  /* Custom Leaflet Marker & Warm Callout Styles */
+  .wg-pin-circle {
+    min-width: 26px;
+    height: 26px;
+    padding: 0 5px;
+    border-radius: 999px;
+    border: 2.5px solid #fffdf9;
+    color: #ffffff;
+    font-weight: 800;
+    font-size: 11.5px;
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    box-shadow: 0 3px 10px rgba(86, 52, 30, 0.28);
+    transform: translate(-50%, -50%);
+    white-space: nowrap;
+  }
+  .wg-callout {
+    background: rgba(255, 253, 249, 0.96);
+    color: #3a2e28;
+    border: 1px solid #e7d4be;
+    border-radius: 9px;
+    padding: 3px 8px;
+    font-size: 11px;
+    font-weight: 700;
+    white-space: nowrap;
+    box-shadow: 0 3px 10px rgba(105, 65, 38, 0.14);
+    pointer-events: none;
+  }
+  .wg-dist-label {
+    background: rgba(68, 50, 40, 0.88);
+    color: #fff8f0;
+    padding: 2.5px 8px;
+    border-radius: 999px;
+    font-size: 10px;
+    font-weight: 600;
+    white-space: nowrap;
+    border: 1px solid rgba(255, 248, 240, 0.35);
+    transform: translate(-50%, -50%);
+    display: inline-block;
+    box-shadow: 0 2px 6px rgba(68, 50, 40, 0.22);
+  }
+</style>
+</head>
+<body>
+<header>
+  <div class="header-top">
+    <div class="brand-title">
+      <span class="brand-pill">✦ WayGo 漫游手账</span>
+      <h1 id="trip-title">行程动线可视化地图</h1>
+    </div>
+    <div class="meta-line" id="trip-meta"></div>
+  </div>
+  <div class="journey-strip" id="journey-strip"></div>
+</header>
+<main>
+  <div id="map-wrap">
+    <div id="map"></div>
+    <svg id="fallback-svg" viewBox="0 0 900 720" preserveAspectRatio="xMidYMid meet"></svg>
+    <div class="map-legend" id="map-legend"></div>
+  </div>
+  <aside>
+    <div class="aside-header">
+      <h2>🧭 顺路动线手账</h2>
+      <span class="aside-badge" id="stop-count"></span>
+    </div>
+    <div class="timeline" id="timeline"></div>
+    <div class="aside-footer">WayGo · 慢慢逛、不赶路、少走回头路 ☀️</div>
+  </aside>
+</main>
+
+<script src="https://unpkg.com/leaflet@1.9.4/dist/leaflet.js" crossorigin=""></script>
+<script>
+const DATA = __WAYGO_MAP_DATA__;
+
+const DAY_COLORS = ["#de755a", "#4c9a8b", "#9b72aa", "#d46a7e", "#6088a8", "#88a45c"];
+const TYPE_META = {
+  station: { icon: "🚄", label: "车站", color: "#5a7d9a", cls: "tag-station" },
+  airport: { icon: "✈️", label: "机场", color: "#5a7d9a", cls: "tag-station" },
+  train:   { icon: "🚄", label: "高铁", color: "#5a7d9a", cls: "tag-station" },
+  flight:  { icon: "✈️", label: "航班", color: "#5a7d9a", cls: "tag-station" },
+  hotel:   { icon: "🏨", label: "酒店锚点", color: "#df9a3c", cls: "tag-hotel" },
+  food:    { icon: "🍜", label: "美食", color: "#d66853", cls: "tag-food" },
+  spot:    { icon: "📍", label: "景点", color: "#4c9a8b", cls: "tag-spot" },
+  other:   { icon: "📌", label: "行程点", color: "#7a685c", cls: "tag-spot" },
+};
+
+function stopColor(stop) {
+  if (stop.type === "hotel") return "#df9a3c";
+  if (stop.type === "station" || stop.type === "airport" || stop.type === "train" || stop.type === "flight") return "#5a7d9a";
+  const idx = Math.max(0, (stop.day_index || 1) - 1);
+  return DAY_COLORS[idx % DAY_COLORS.length];
+}
+
+function escapeHtml(s) {
+  return String(s || "").replace(/[&<>"']/g, m => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" }[m]));
+}
+
+// 1. Header & Warm Journey Strip
+document.getElementById("trip-title").textContent = DATA.title || "WayGo 行程动线手账";
+const metaParts = [];
+if (DATA.origin && DATA.destination) metaParts.push(`🚂 ${DATA.origin} → ${DATA.destination}`);
+if (DATA.start_date && DATA.end_date) metaParts.push(`📅 ${DATA.start_date} ~ ${DATA.end_date}`);
+if (DATA.hotel_name) metaParts.push(`🏨 ${DATA.hotel_name}`);
+document.getElementById("trip-meta").innerHTML = metaParts.map(x => `<span class="meta-chip">${escapeHtml(x)}</span>`).join("");
+
+const allStops = DATA.stops || [];
+document.getElementById("stop-count").textContent = `共 ${allStops.length} 站`;
+
+const stripEl = document.getElementById("journey-strip");
+const stripStops = allStops.slice(0, 7);
+stripEl.innerHTML = stripStops.map((s, idx) => {
+  const c = stopColor(s);
+  const icon = (TYPE_META[s.type] || TYPE_META.other).icon;
+  const arrow = idx < stripStops.length - 1 ? `<span class="strip-arrow">➜</span>` : (allStops.length > 7 ? `<span class="strip-arrow">➜ …</span>` : "");
+  return `<span class="strip-node"><span class="strip-num" style="background:${c}">${s.seq}</span>${icon} ${escapeHtml(s.short_name || s.name)}</span>${arrow}`;
+}).join("");
+
+// 2. Right-Hand Cozy Timeline
+const timelineEl = document.getElementById("timeline");
+const byDay = new Map();
+for (const s of allStops) {
+  const key = s.day_label || `Day ${s.day_index || 1}`;
+  if (!byDay.has(key)) byDay.set(key, { dayIndex: s.day_index || 1, label: key, items: [] });
+  byDay.get(key).items.push(s);
+}
+
+let timelineHtml = "";
+for (const grp of byDay.values()) {
+  const dColor = DAY_COLORS[(grp.dayIndex - 1) % DAY_COLORS.length];
+  timelineHtml += `<div class="day-block">`;
+  timelineHtml += `<div class="day-header" style="background:${dColor}1a;color:${dColor};border-left:3px solid ${dColor}">${escapeHtml(grp.label)}</div>`;
+  grp.items.forEach((s, idx) => {
+    const c = stopColor(s);
+    const tm = TYPE_META[s.type] || TYPE_META.other;
+    const isLast = idx === grp.items.length - 1;
+    const legHtml = s.leg_to_next ? `<div class="leg-pill">↓ 下一站：${escapeHtml(s.leg_to_next)}</div>` : "";
+    timelineHtml += `
+      <div class="stop-row">
+        <div class="stop-rail">
+          <div class="stop-badge" style="background:${c}">${s.seq}</div>
+          ${isLast ? "" : `<div class="stop-line"></div>`}
+        </div>
+        <div class="stop-body">
+          <div class="stop-top">
+            ${s.time ? `<span class="stop-time">${escapeHtml(s.time)}</span>` : ""}
+            <span class="stop-name">${tm.icon} ${escapeHtml(s.name)}</span>
+            <span class="tag ${tm.cls}">${tm.label}</span>
+          </div>
+          ${s.note ? `<div class="stop-note">${escapeHtml(s.note)}</div>` : ""}
+          ${legHtml}
+        </div>
+      </div>`;
+  });
+  timelineHtml += `</div>`;
+}
+timelineEl.innerHTML = timelineHtml;
+
+// 3. Map Legend
+const legendEl = document.getElementById("map-legend");
+const legendItems = [
+  `<span class="legend-item"><span class="legend-dot" style="background:#5a7d9a"></span>🚄 车站/机场</span>`,
+  `<span class="legend-item"><span class="legend-dot" style="background:#df9a3c"></span>🏨 酒店锚点</span>`,
+];
+let dIdx = 0;
+for (const grp of byDay.values()) {
+  const dColor = DAY_COLORS[(grp.dayIndex - 1) % DAY_COLORS.length];
+  legendItems.push(`<span class="legend-item"><span class="legend-dot" style="background:${dColor}"></span>Day ${grp.dayIndex} 动线</span>`);
+  dIdx++;
+  if (dIdx >= 4) break;
+}
+legendEl.innerHTML = legendItems.join("");
+
+// 4. Interactive Map: Focus tightly on destination city core + show suburban hubs on map edge + real road polylines
+const corePlotted = allStops.filter(
+  s => typeof s.map_lat === "number" && typeof s.map_lng === "number" && !s.is_remote_origin && !s.is_suburban_hub
+);
+const localFallback = allStops.filter(
+  s => typeof s.map_lat === "number" && typeof s.map_lng === "number" && !s.is_remote_origin
+);
+const plotted = corePlotted.length >= 2 ? corePlotted : (localFallback.length >= 1 ? localFallback : allStops.filter(s => typeof s.map_lat === "number" && typeof s.map_lng === "number"));
+
+// Render directional edge pill for any suburban station/airport (e.g. 9.9 km outside city core)
+const suburbanHubs = allStops.filter(s => s.is_suburban_hub);
+if (suburbanHubs.length) {
+  const hubGroups = new Map();
+  for (const h of suburbanHubs) {
+    const key = `${(h.map_lat || 0).toFixed(3)},${(h.map_lng || 0).toFixed(3)}`;
+    if (!hubGroups.has(key)) hubGroups.set(key, { primary: h, seqs: [h.seq] });
+    else hubGroups.get(key).seqs.push(h.seq);
+  }
+  const slotArrows = {
+    "top-left": "↖", "top": "↑", "top-right": "↗", "right": "→",
+    "bottom-right": "↘", "bottom": "↓", "bottom-left": "↙", "left": "←",
+  };
+  // Place suburban hub pills cleanly in top corners so they never cover city-core pins
+  const slotPos = {
+    "top-left": "top:14px;left:14px;",
+    "left": "top:14px;left:14px;",
+    "bottom-left": "top:14px;left:14px;",
+    "top": "top:14px;left:14px;",
+    "top-right": "top:14px;right:14px;",
+    "right": "top:14px;right:14px;",
+    "bottom-right": "top:14px;right:14px;",
+    "bottom": "top:14px;right:14px;",
+  };
+  const mapWrap = document.getElementById("map-wrap");
+  for (const grp of hubGroups.values()) {
+    const h = grp.primary;
+    const slot = h.hub_edge_slot || "top-left";
+    const arrow = slotArrows[slot] || "↖";
+    const icon = (TYPE_META[h.type] || TYPE_META.station).icon;
+    const estMin = Math.max(10, Math.round((h.hub_distance_km || 8) * 1.3 / 28 * 60));
+    const pill = document.createElement("div");
+    pill.className = "suburban-hub-pill";
+    pill.style.cssText = slotPos[slot] || slotPos["top-left"];
+    pill.innerHTML = `<span style="font-size:14px;font-weight:800;color:#5a7d9a">${arrow}</span><span class="suburban-hub-badge">${grp.seqs.join("/")}</span><div><div style="font-weight:700">${icon} ${escapeHtml(h.short_name || h.name)}</div><div class="suburban-hub-meta">${escapeHtml(h.hub_direction_zh || "")}约 ${h.hub_distance_km || ""} km · 打车约 ${estMin} 分钟</div></div>`;
+    mapWrap.appendChild(pill);
+  }
+}
+
+function renderSvgFallback() {
+  document.getElementById("map").style.display = "none";
+  const svg = document.getElementById("fallback-svg");
+  svg.style.display = "block";
+  if (!plotted.length) return;
+
+  const lats = plotted.map(p => p.map_lat);
+  const lngs = plotted.map(p => p.map_lng);
+  const minLat = Math.min(...lats), maxLat = Math.max(...lats);
+  const minLng = Math.min(...lngs), maxLng = Math.max(...lngs);
+  const spanLat = Math.max(0.015, maxLat - minLat);
+  const spanLng = Math.max(0.015, maxLng - minLng);
+  const padX = 110, padY = 90, W = 900, H = 720;
+
+  const project = (lat, lng) => [
+    padX + ((lng - minLng) / spanLng) * (W - 2 * padX),
+    H - padY - ((lat - minLat) / spanLat) * (H - 2 * padY),
+  ];
+
+  let out = `<defs><marker id="arr" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse"><path d="M 0 1 L 10 5 L 0 9 z" fill="#7c5d49"/></marker></defs>`;
+  for (let x = 90; x < W; x += 90) out += `<line x1="${x}" y1="0" x2="${x}" y2="${H}" stroke="#e6d6c3" stroke-width="1" stroke-dasharray="4 6"/>`;
+  for (let y = 90; y < H; y += 90) out += `<line x1="0" y1="${y}" x2="${W}" y2="${y}" stroke="#e6d6c3" stroke-width="1" stroke-dasharray="4 6"/>`;
+
+  for (let i = 0; i < plotted.length - 1; i++) {
+    const a = plotted[i], b = plotted[i + 1];
+    const [x1, y1] = project(a.map_lat, a.map_lng);
+    const [x2, y2] = project(b.map_lat, b.map_lng);
+    const c = DAY_COLORS[((b.day_index || 1) - 1) % DAY_COLORS.length];
+    out += `<line x1="${x1}" y1="${y1}" x2="${x2}" y2="${y2}" stroke="${c}" stroke-width="4" stroke-dasharray="${a.day_index === b.day_index ? 'none' : '8 6'}" marker-end="url(#arr)" opacity="0.9"/>`;
+  }
+  for (const s of plotted) {
+    const [x, y] = project(s.map_lat, s.map_lng);
+    const c = stopColor(s);
+    const icon = (TYPE_META[s.type] || TYPE_META.other).icon;
+    out += `<circle cx="${x}" cy="${y}" r="16" fill="${c}" stroke="#fffdf9" stroke-width="3"/>`;
+    out += `<text x="${x}" y="${y + 5}" text-anchor="middle" fill="#fff" font-size="12.5" font-weight="800">${s.seq}</text>`;
+    out += `<rect x="${x + 20}" y="${y - 13}" rx="8" ry="8" width="${Math.min(220, (s.short_name || s.name).length * 13 + 34)}" height="26" fill="rgba(255,253,249,0.96)" stroke="#e7d4be"/>`;
+    out += `<text x="${x + 28}" y="${y + 4}" fill="#3a2e28" font-size="11.5" font-weight="700">${icon} ${escapeHtml(s.short_name || s.name)}</text>`;
+  }
+  svg.innerHTML = out;
+}
+
+if (typeof L === "undefined" || !plotted.length) {
+  renderSvgFallback();
+} else {
+  try {
+    const map = L.map("map", { zoomControl: false, attributionControl: false });
+    const tileUrl = DATA.tile_url || "https://tile.openstreetmap.org/{z}/{x}/{y}.png";
+    L.tileLayer(tileUrl, { maxZoom: 18, subdomains: DATA.tile_subdomains || "abc" }).addTo(map);
+
+    const bounds = plotted.map(s => [s.map_lat, s.map_lng]);
+    if (bounds.length === 1) {
+      map.setView(bounds[0], 15);
+    } else {
+      map.fitBounds(bounds, {
+        paddingTopLeft: [58, suburbanHubs.length ? 92 : 68],
+        paddingBottomRight: [115, 76],
+        maxZoom: 15,
+      });
+    }
+
+    // Draw real street-following polylines (from OSRM / Amap v5) or smooth fallback segments
+    for (let i = 0; i < plotted.length - 1; i++) {
+      const a = plotted[i], b = plotted[i + 1];
+      // Only connect stops that are consecutive in the full itinerary (or skip over suburban hub cleanly)
+      const dColor = DAY_COLORS[((b.day_index || 1) - 1) % DAY_COLORS.length];
+      const sameDay = a.day_index === b.day_index;
+      const lineCoords = (Array.isArray(a.route_polyline) && a.route_polyline.length >= 2)
+        ? a.route_polyline
+        : [[a.map_lat, a.map_lng], [b.map_lat, b.map_lng]];
+
+      // Soft white halo under route line for crisp editorial readability
+      L.polyline(lineCoords, {
+        color: "#fffdf9",
+        weight: sameDay ? 7.5 : 5.5,
+        opacity: 0.85,
+        lineCap: "round",
+        lineJoin: "round",
+      }).addTo(map);
+      L.polyline(lineCoords, {
+        color: dColor,
+        weight: sameDay ? 4.2 : 3.0,
+        opacity: 0.92,
+        dashArray: sameDay ? null : "7, 7",
+        lineCap: "round",
+        lineJoin: "round",
+      }).addTo(map);
+
+      // Directional arrow placed at midpoint of the real polyline
+      const midIdx = Math.max(0, Math.min(lineCoords.length - 2, Math.floor((lineCoords.length - 1) * 0.55)));
+      const p1 = map.latLngToContainerPoint(lineCoords[midIdx]);
+      const p2 = map.latLngToContainerPoint(lineCoords[midIdx + 1]);
+      const segPx = Math.hypot(
+        map.latLngToContainerPoint([b.map_lat, b.map_lng]).x - map.latLngToContainerPoint([a.map_lat, a.map_lng]).x,
+        map.latLngToContainerPoint([b.map_lat, b.map_lng]).y - map.latLngToContainerPoint([a.map_lat, a.map_lng]).y
+      );
+      if (segPx >= 48) {
+        const angle = Math.atan2(p2.y - p1.y, p2.x - p1.x) * 180 / Math.PI;
+        const arrLat = (lineCoords[midIdx][0] + lineCoords[midIdx + 1][0]) / 2;
+        const arrLng = (lineCoords[midIdx][1] + lineCoords[midIdx + 1][1]) / 2;
+        L.marker([arrLat, arrLng], {
+          interactive: false,
+          zIndexOffset: 150,
+          icon: L.divIcon({
+            className: "",
+            html: `<div style="transform:translate(-7px,-7px) rotate(${angle.toFixed(1)}deg);width:14px;height:14px;"><svg width="14" height="14" viewBox="0 0 14 14"><path d="M2 2 L13 7 L2 12 L5 7 Z" fill="${dColor}" stroke="#fffdf9" stroke-width="1.2"/></svg></div>`,
+          }),
+        }).addTo(map);
+      }
+      if (a.dist_to_next_km && a.dist_to_next_km >= 1.2 && segPx >= 115) {
+        const lblIdx = Math.floor((lineCoords.length - 1) * 0.42);
+        L.marker(lineCoords[lblIdx], {
+          interactive: false,
+          zIndexOffset: 160,
+          icon: L.divIcon({
+            className: "",
+            html: `<span class="wg-dist-label">${escapeHtml(a.leg_to_next_short || (a.dist_to_next_km.toFixed(1) + "km"))}</span>`,
+          }),
+        }).addTo(map);
+      }
+    }
+
+    // Merge identical coordinates (e.g. outbound/return station -> "2/10", hotel -> "3/9")
+    const mergedMap = new Map();
+    for (const s of plotted) {
+      const key = `${s.map_lat.toFixed(4)},${s.map_lng.toFixed(4)}`;
+      if (!mergedMap.has(key)) {
+        mergedMap.set(key, { primary: s, seqs: [s.seq] });
+      } else {
+        mergedMap.get(key).seqs.push(s.seq);
+      }
+    }
+
+    const placedBoxes = [];
+    // Reserve suburban hub pill & bottom legend areas so callouts never collide with them
+    const mapRect = document.getElementById("map-wrap").getBoundingClientRect();
+    document.querySelectorAll(".suburban-hub-pill, .map-legend").forEach(el => {
+      const r = el.getBoundingClientRect();
+      placedBoxes.push({
+        x1: r.left - mapRect.left - 6,
+        y1: r.top - mapRect.top - 6,
+        x2: r.right - mapRect.left + 6,
+        y2: r.bottom - mapRect.top + 6,
+      });
+    });
+    const overlaps = (box) => placedBoxes.some(b =>
+      !(box.x2 < b.x1 || box.x1 > b.x2 || box.y2 < b.y1 || box.y1 > b.y2)
+    );
+
+    const mergedList = Array.from(mergedMap.values());
+    for (const item of mergedList) {
+      const s = item.primary;
+      const pt = map.latLngToContainerPoint([s.map_lat, s.map_lng]);
+      placedBoxes.push({ x1: pt.x - 16, y1: pt.y - 16, x2: pt.x + 16, y2: pt.y + 16 });
+      const c = stopColor(s);
+      const badgeText = item.seqs.join("/");
+      const zOff = (s.type === "hotel" || s.type === "station" || s.type === "airport") ? 500 : 200;
+      L.marker([s.map_lat, s.map_lng], {
+        zIndexOffset: zOff,
+        icon: L.divIcon({
+          className: "",
+          html: `<div class="wg-pin-circle" style="background:${c}">${badgeText}</div>`,
+        }),
+      }).addTo(map);
+    }
+
+    // Collision-free warm callout labels (clear of the +-16px pin circle)
+    const mapSize = map.getSize();
+    const labelOffsets = [
+      [22, -12], [-22, -12], [0, -46], [0, 22],
+      [22, 16], [-22, 16], [22, -40], [-22, -40],
+    ];
+    const measureLabelW = (txt) => {
+      let w = 22;
+      for (const ch of txt) w += ch.charCodeAt(0) > 127 ? 12 : 7;
+      return Math.min(180, Math.max(70, w));
+    };
+    for (const item of mergedList) {
+      const s = item.primary;
+      const pt = map.latLngToContainerPoint([s.map_lat, s.map_lng]);
+      const icon = (TYPE_META[s.type] || TYPE_META.other).icon;
+      const labelText = `${icon} ${s.short_name || s.name}`;
+      const estW = measureLabelW(labelText);
+      const estH = 24;
+
+      for (const [dx, dy] of labelOffsets) {
+        const bx = dx < 0 ? pt.x + dx - estW : (dx === 0 ? pt.x - estW / 2 : pt.x + dx);
+        const by = pt.y + dy;
+        const box = { x1: bx - 3, y1: by - 3, x2: bx + estW + 3, y2: by + estH + 3 };
+        if (box.x1 < 8 || box.y1 < 8 || box.x2 > mapSize.x - 8 || box.y2 > mapSize.y - 8) continue;
+        if (!overlaps(box)) {
+          placedBoxes.push(box);
+          const anchorLatLng = map.containerPointToLatLng([bx, by]);
+          L.marker(anchorLatLng, {
+            interactive: false,
+            zIndexOffset: 300,
+            icon: L.divIcon({
+              className: "",
+              html: `<div class="wg-callout">${escapeHtml(labelText)}</div>`,
+            }),
+          }).addTo(map);
+          break;
+        }
+      }
+    }
+  } catch (_err) {
+    renderSvgFallback();
+  }
+}
+</script>
+</body>
+</html>

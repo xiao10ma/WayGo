@@ -16,7 +16,13 @@ if str(SCRIPT_DIR) not in sys.path:
     sys.path.insert(0, str(SCRIPT_DIR))
 
 from lib.deeplinks import generate_links
-from lib.feishu import FeishuError, build_trip_card, cleanup_feishu_calendar, sync_trip_to_feishu
+from lib.feishu import (
+    FeishuError,
+    build_trip_card,
+    cleanup_feishu_calendar,
+    send_map_image_to_feishu,
+    sync_trip_to_feishu,
+)
 from lib.feishu_auth import begin_qr_registration, poll_qr_registration
 from lib.ledger import settle_expenses, tally_votes
 from lib.pricing import (
@@ -26,6 +32,7 @@ from lib.pricing import (
     render_comparison_markdown,
 )
 from lib.reminders import generate_packing_checklist, generate_reminders
+from lib.routemap import render_route_map, render_trip_route_map
 from lib.storage import (
     add_trip_review,
     capability_status,
@@ -375,6 +382,53 @@ def cmd_monitor(args: argparse.Namespace) -> None:
     _emit(report)
 
 
+def cmd_map(args: argparse.Namespace) -> None:
+    override_stops = None
+    if args.file or args.json:
+        raw = _read_json_arg(args.file, args.json)
+        override_stops = raw["stops"] if isinstance(raw, dict) and "stops" in raw else raw
+
+    if args.trip:
+        trip = load_trip(args.trip)
+        res = render_trip_route_map(
+            trip,
+            override_stops=override_stops,
+            allow_network_geocode=not args.no_geocode,
+            render_png=not args.no_png,
+        )
+        trip["route_map"] = {
+            "html_path": res["html_path"],
+            "png_path": res["png_path"],
+            "updated_at": now_iso(),
+        }
+        save_trip(trip)
+    else:
+        if override_stops is None:
+            raise ValueError("请指定 --trip，或通过 --file / --json 提供动线站点数组。")
+        res = render_route_map(
+            title=args.title or "WayGo 行程动线可视化地图",
+            stops=override_stops,
+            origin=args.origin or "",
+            destination=args.destination or "",
+            start_date=args.start or "",
+            end_date=args.end or "",
+            scope=args.scope,
+            output_stem=args.output_stem or "waygo-route-map",
+            allow_network_geocode=not args.no_geocode,
+            render_png=not args.no_png,
+        )
+
+    if args.send_feishu:
+        cfg = load_config()
+        res["feishu_send"] = send_map_image_to_feishu(
+            res["png_path"],
+            cfg["feishu"],
+            dry_run=not args.confirm,
+        )
+
+    _emit(res)
+
+
 def cmd_feishu(args: argparse.Namespace) -> None:
     trip = load_trip(args.trip)
     cfg = load_config()
@@ -634,13 +688,31 @@ def build_parser() -> argparse.ArgumentParser:
     s_mon.add_argument("--confirm", action="store_true")
     s_mon.set_defaults(func=cmd_monitor)
 
+    # map (visual route map HTML + PNG screenshot + optional Feishu image push)
+    s_map = sub.add_parser("map", help="生成含高铁站/机场、酒店锚点与景点顺序的动线可视化地图（HTML + PNG，并可直发飞书）")
+    s_map.add_argument("--trip", help="已建档的 trip_id（优先读取该行程动线并持久化地图路径）")
+    s_map.add_argument("--file", help="站点 JSON 文件（数组或含 stops 键的对象）")
+    s_map.add_argument("--json", help="内联站点 JSON")
+    s_map.add_argument("--title", help="地图标题（未传 --trip 时使用）")
+    s_map.add_argument("--origin")
+    s_map.add_argument("--destination")
+    s_map.add_argument("--start")
+    s_map.add_argument("--end")
+    s_map.add_argument("--scope", choices=["domestic", "international"], default="domestic")
+    s_map.add_argument("--output-stem", help="输出文件名前缀")
+    s_map.add_argument("--no-geocode", action="store_true", help="跳过在线地理编码，仅使用已有 lat/lng")
+    s_map.add_argument("--no-png", action="store_true", help="仅生成交互式 HTML，不截 PNG 图")
+    s_map.add_argument("--send-feishu", action="store_true", help="将地图 PNG 上传并发送到飞书（默认 Dry-run，加 --confirm 执行）")
+    s_map.add_argument("--confirm", action="store_true", help="确认发送地图图片到飞书")
+    s_map.set_defaults(func=cmd_map)
+
     # feishu
     s_fs = sub.add_parser("feishu", help="飞书三件套 Dry-run 预览、幂等同步与清理")
     fs_sub = s_fs.add_subparsers(dest="action", required=True)
     for act in ("preview", "sync", "cleanup"):
         sub_p = fs_sub.add_parser(act)
         sub_p.add_argument("--trip", required=True)
-        sub_p.add_argument("--targets", help="逗号分隔：calendar,doc,bitable,card")
+        sub_p.add_argument("--targets", help="逗号分隔：calendar,doc,bitable,card,map")
         sub_p.add_argument("--note")
         if act in ("sync", "cleanup"):
             sub_p.add_argument("--confirm", action="store_true")

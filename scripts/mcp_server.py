@@ -18,11 +18,12 @@ if str(SCRIPT_DIR) not in sys.path:
 
 from lib import __version__
 from lib.deeplinks import generate_links
-from lib.feishu import FeishuError, sync_trip_to_feishu
+from lib.feishu import FeishuError, send_map_image_to_feishu, sync_trip_to_feishu
 from lib.feishu_auth import begin_qr_registration, poll_qr_registration
 from lib.ledger import settle_expenses, tally_votes
 from lib.pricing import compare_offpeak_windows, compare_quotes, diff_price_snapshots, render_comparison_markdown
 from lib.reminders import generate_packing_checklist, generate_reminders
+from lib.routemap import render_route_map, render_trip_route_map
 from lib.storage import (
     capability_status,
     create_trip,
@@ -248,8 +249,27 @@ TOOLS: list[dict[str, Any]] = [
         },
     },
     {
+        "name": "waygo_render_route_map",
+        "description": "Render an ordered visual route map (HTML + Retina PNG screenshot) anchored on station/airport, hotel, and numbered daily spots/food, and optionally send the PNG directly to Feishu.",
+        "inputSchema": {
+            "type": "object",
+            "properties": {
+                "trip_id": {"type": "string"},
+                "title": {"type": "string"},
+                "origin": {"type": "string"},
+                "destination": {"type": "string"},
+                "start_date": {"type": "string"},
+                "end_date": {"type": "string"},
+                "scope": {"type": "string", "enum": ["domestic", "international"], "default": "domestic"},
+                "stops": {"type": "array", "items": {"type": "object"}},
+                "send_feishu": {"type": "boolean", "default": False},
+                "confirm": {"type": "boolean", "default": False},
+            },
+        },
+    },
+    {
         "name": "waygo_feishu_sync",
-        "description": "Preview (dry_run=true, default) or idempotently sync a saved trip to Feishu Calendar, Cloud Doc, Bitable, and Bot Card. Always preview first and set confirm=true only after user approval.",
+        "description": "Preview (dry_run=true, default) or idempotently sync a saved trip to Feishu Calendar, Cloud Doc, Bitable, Bot Card, and Route Map Image. Always preview first and set confirm=true only after user approval.",
         "inputSchema": {
             "type": "object",
             "required": ["trip_id"],
@@ -257,7 +277,7 @@ TOOLS: list[dict[str, Any]] = [
                 "trip_id": {"type": "string"},
                 "targets": {
                     "type": "array",
-                    "items": {"type": "string", "enum": ["calendar", "doc", "bitable", "card"]},
+                    "items": {"type": "string", "enum": ["calendar", "doc", "bitable", "card", "map"]},
                 },
                 "confirm": {"type": "boolean", "default": False},
                 "extra_note": {"type": "string"},
@@ -384,6 +404,28 @@ def dispatch_tool(name: str, args: dict[str, Any]) -> Any:
         )
     if name == "waygo_feishu_auth_poll":
         return poll_qr_registration(wait=bool(args.get("wait", False)), timeout_sec=int(args.get("timeout_sec", 30)))
+    if name == "waygo_render_route_map":
+        if args.get("trip_id"):
+            trip = load_trip(args["trip_id"])
+            res = render_trip_route_map(trip, override_stops=args.get("stops"))
+            trip["route_map"] = {"html_path": res["html_path"], "png_path": res["png_path"], "updated_at": now_iso()}
+            save_trip(trip)
+        else:
+            res = render_route_map(
+                title=args.get("title", "WayGo 行程动线可视化地图"),
+                stops=args.get("stops") or [],
+                origin=args.get("origin", ""),
+                destination=args.get("destination", ""),
+                start_date=args.get("start_date", ""),
+                end_date=args.get("end_date", ""),
+                scope=args.get("scope", "domestic"),
+            )
+        if args.get("send_feishu"):
+            cfg = load_config()
+            res["feishu_send"] = send_map_image_to_feishu(
+                res["png_path"], cfg["feishu"], dry_run=not bool(args.get("confirm", False))
+            )
+        return res
     if name == "waygo_feishu_sync":
         trip = load_trip(args["trip_id"])
         cfg = load_config()

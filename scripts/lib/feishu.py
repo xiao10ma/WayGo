@@ -11,9 +11,12 @@ from __future__ import annotations
 
 import datetime as dt
 import json
+import mimetypes
 import urllib.error
 import urllib.parse
 import urllib.request
+import uuid
+from pathlib import Path
 from typing import Any
 
 from .ledger import settle_expenses, tally_votes
@@ -117,7 +120,7 @@ class FeishuClient:
     def delete_calendar_event(self, calendar_id: str, event_id: str) -> None:
         self._request("DELETE", f"/open-apis/calendar/v4/calendars/{calendar_id}/events/{event_id}")
 
-    # ---- Interactive Bot Card ----
+    # ---- Interactive Bot Card & Image Messages ----
     def send_card(self, receive_id: str, receive_id_type: str, card: dict[str, Any]) -> dict[str, Any]:
         return self._request(
             "POST",
@@ -127,6 +130,64 @@ class FeishuClient:
                 "receive_id": receive_id,
                 "msg_type": "interactive",
                 "content": json.dumps(card, ensure_ascii=False),
+            },
+        )
+
+    def upload_image(self, image_path: str | Path, image_type: str = "message") -> str:
+        """Upload a local PNG/JPG image to Feishu and return `image_key` (pure stdlib multipart)."""
+        path = Path(image_path)
+        if not path.is_file():
+            raise FeishuError(f"待上传的图片文件不存在：{path}")
+        raw_bytes = path.read_bytes()
+        mime_type = mimetypes.guess_type(path.name)[0] or "image/png"
+        boundary = f"----WayGoBoundary{uuid.uuid4().hex}"
+
+        parts = [
+            f"--{boundary}\r\n"
+            f'Content-Disposition: form-data; name="image_type"\r\n\r\n'
+            f"{image_type}\r\n".encode("utf-8"),
+            f"--{boundary}\r\n"
+            f'Content-Disposition: form-data; name="image"; filename="{path.name}"\r\n'
+            f"Content-Type: {mime_type}\r\n\r\n".encode("utf-8"),
+            raw_bytes,
+            f"\r\n--{boundary}--\r\n".encode("utf-8"),
+        ]
+        payload = b"".join(parts)
+        url = f"{self.base_url}/open-apis/im/v1/images"
+        req = urllib.request.Request(
+            url,
+            data=payload,
+            headers={
+                "Authorization": f"Bearer {self.get_tenant_token()}",
+                "Content-Type": f"multipart/form-data; boundary={boundary}",
+            },
+            method="POST",
+        )
+        try:
+            with urllib.request.urlopen(req, timeout=25) as resp:
+                parsed = json.loads(resp.read().decode("utf-8"))
+        except urllib.error.HTTPError as exc:
+            detail = exc.read().decode("utf-8", errors="replace")
+            raise FeishuError(f"Feishu HTTP {exc.code} on POST /open-apis/im/v1/images: {detail}") from exc
+        except (urllib.error.URLError, TimeoutError) as exc:
+            raise FeishuError(f"Feishu network error uploading image: {exc}") from exc
+
+        if parsed.get("code", 0) != 0:
+            raise FeishuError(f"Feishu image upload error {parsed.get('code')}: {parsed.get('msg', '')}")
+        image_key = (parsed.get("data") or {}).get("image_key", "")
+        if not image_key:
+            raise FeishuError("Feishu image upload did not return image_key.")
+        return image_key
+
+    def send_image(self, receive_id: str, receive_id_type: str, image_key: str) -> dict[str, Any]:
+        return self._request(
+            "POST",
+            "/open-apis/im/v1/messages",
+            query={"receive_id_type": receive_id_type},
+            body={
+                "receive_id": receive_id,
+                "msg_type": "image",
+                "content": json.dumps({"image_key": image_key}, ensure_ascii=False),
             },
         )
 
@@ -210,7 +271,7 @@ class FeishuClient:
 # Payload Builders & Sync Orchestrator
 # ---------------------------------------------------------------------------
 
-def build_trip_card(trip: dict[str, Any], extra_note: str = "") -> dict[str, Any]:
+def build_trip_card(trip: dict[str, Any], extra_note: str = "", image_key: str = "") -> dict[str, Any]:
     """Build a Feishu interactive message card for trip overview or monitor alerts."""
     comparison = compare_quotes(trip.get("price_quotes") or [])
     cheapest = comparison.get("lowest_true_cash")
@@ -249,15 +310,25 @@ def build_trip_card(trip: dict[str, Any], extra_note: str = "") -> dict[str, Any
     if links:
         summary_lines.append("\n**快捷入口**：" + " ｜ ".join(links))
 
+    elements: list[dict[str, Any]] = [
+        {"tag": "markdown", "content": "\n".join(summary_lines)},
+    ]
+    if image_key:
+        elements.append(
+            {
+                "tag": "img",
+                "img_key": image_key,
+                "alt": {"tag": "plain_text", "content": f"{trip.get('title', trip['trip_id'])} 动线可视化地图"},
+            }
+        )
+
     return {
         "config": {"wide_screen_mode": True},
         "header": {
             "title": {"tag": "plain_text", "content": f"WayGo 行程同步｜{trip.get('title', trip['trip_id'])}"},
             "template": "blue",
         },
-        "elements": [
-            {"tag": "markdown", "content": "\n".join(summary_lines)},
-        ],
+        "elements": elements,
     }
 
 
@@ -446,7 +517,16 @@ def build_sync_plan(trip: dict[str, Any], targets: list[str], extra_note: str = 
     if "card" in targets:
         plan["actions"]["card"] = {
             "op": "send_message",
+            "includes_route_map_image": bool((trip.get("route_map") or {}).get("png_path")),
             "card_preview": build_trip_card(trip, extra_note=extra_note),
+        }
+
+    if "map" in targets:
+        rmap = trip.get("route_map") or {}
+        plan["actions"]["map"] = {
+            "op": "upload_and_send_image",
+            "png_path": rmap.get("png_path", ""),
+            "ready": bool(rmap.get("png_path") and Path(rmap["png_path"]).is_file()),
         }
 
     return plan
@@ -534,16 +614,81 @@ def sync_trip_to_feishu(
             table_summary[tkey] = {"table_id": table_id, "inserted": inserted}
         results["synced"]["bitable"] = {"app_token": app_token, "url": app_url, "tables": table_summary}
 
+    uploaded_map_key = ""
+    rmap_png = (trip.get("route_map") or {}).get("png_path", "")
+    if ("map" in targets or "card" in targets) and rmap_png and Path(rmap_png).is_file():
+        try:
+            uploaded_map_key = client.upload_image(rmap_png, image_type="message")
+            sync_state["map_image_key"] = uploaded_map_key
+        except FeishuError as exc:
+            if "map" in targets:
+                raise
+            results["synced"]["map_warning"] = f"地图图片上传跳过（卡片仍正常发送）：{exc}"
+
+    if "map" in targets:
+        chat_id = feishu_cfg.get("chat_id", "")
+        if not chat_id:
+            raise FeishuError("发送飞书地图图片需要配置 FEISHU_CHAT_ID（或个人 open_id）。")
+        if not uploaded_map_key:
+            raise FeishuError("尚未生成行程动线地图 PNG，请先运行 `waygo.py map --trip <trip_id>`。")
+        resp = client.send_image(chat_id, feishu_cfg.get("receive_id_type", "chat_id"), uploaded_map_key)
+        results["synced"]["map"] = {
+            "image_key": uploaded_map_key,
+            "message_id": resp.get("message_id", ""),
+            "receive_id": chat_id,
+        }
+
     if "card" in targets:
         chat_id = feishu_cfg.get("chat_id", "")
         if not chat_id:
             raise FeishuError("发送飞书卡片需要配置 FEISHU_CHAT_ID（或 receive_id）。")
-        card = build_trip_card(trip, extra_note=extra_note)
+        card = build_trip_card(trip, extra_note=extra_note, image_key=uploaded_map_key)
         resp = client.send_card(chat_id, feishu_cfg.get("receive_id_type", "chat_id"), card)
-        results["synced"]["card"] = {"message_id": resp.get("message_id", ""), "receive_id": chat_id}
+        results["synced"]["card"] = {
+            "message_id": resp.get("message_id", ""),
+            "receive_id": chat_id,
+            "with_map_image": bool(uploaded_map_key),
+        }
 
     sync_state["last_synced_at"] = dt.datetime.now().astimezone().isoformat(timespec="seconds")
     return results
+
+
+def send_map_image_to_feishu(
+    image_path: str | Path,
+    feishu_cfg: dict[str, Any],
+    dry_run: bool = True,
+) -> dict[str, Any]:
+    """Upload a route map PNG and send it as a Feishu image message (Dry-run by default)."""
+    path = Path(image_path)
+    chat_id = feishu_cfg.get("chat_id", "")
+    recv_type = feishu_cfg.get("receive_id_type", "chat_id")
+    if dry_run:
+        return {
+            "dry_run": True,
+            "op": "upload_and_send_image",
+            "png_path": str(path),
+            "exists": path.is_file(),
+            "receive_id": chat_id,
+            "receive_id_type": recv_type,
+            "notice": "安全保护：当前为 Dry-run 预览，确认无误后请加上 --confirm 发送地图图片到飞书。",
+        }
+    app_id = feishu_cfg.get("app_id", "")
+    app_secret = feishu_cfg.get("app_secret", "")
+    if not app_id or not app_secret:
+        raise FeishuError("未配置飞书凭证，请先完成飞书扫码绑定。")
+    if not chat_id:
+        raise FeishuError("未配置飞书接收对象（chat_id / open_id）。")
+    client = FeishuClient(app_id, app_secret, base_url=feishu_cfg.get("base_url", "https://open.feishu.cn"))
+    image_key = client.upload_image(path, image_type="message")
+    resp = client.send_image(chat_id, recv_type, image_key)
+    return {
+        "dry_run": False,
+        "ok": True,
+        "image_key": image_key,
+        "message_id": resp.get("message_id", ""),
+        "receive_id": chat_id,
+    }
 
 
 def cleanup_feishu_calendar(

@@ -2,8 +2,18 @@
 
 from __future__ import annotations
 
+import json
+import time
+import urllib.error
 import urllib.parse
+import urllib.request
 from typing import Any
+
+from .storage import get_waygo_home
+
+STATION_JS_URL = "https://kyfw.12306.cn/otn/resources/js/framework/station_name.js"
+_STATION_CACHE_TTL_SEC = 7 * 86400
+_STATION_MEM_CACHE: dict[str, str] | None = None
 
 # Common Chinese & international cities mapped to (IATA, English/Pinyin slug, 12306 station telecode)
 CITY_META: dict[str, tuple[str, str, str]] = {
@@ -70,11 +80,52 @@ CITY_META: dict[str, tuple[str, str, str]] = {
 }
 
 
+def _load_12306_stations() -> dict[str, str]:
+    """Load nationwide 3,400+ 12306 station telecodes with 7-day local cache (zero key)."""
+    global _STATION_MEM_CACHE
+    if _STATION_MEM_CACHE is not None:
+        return _STATION_MEM_CACHE
+
+    cache_path = get_waygo_home() / ".12306_stations.json"
+    if cache_path.exists():
+        try:
+            age = time.time() - cache_path.stat().st_mtime
+            if age < _STATION_CACHE_TTL_SEC:
+                data = json.loads(cache_path.read_text(encoding="utf-8"))
+                if isinstance(data, dict) and data:
+                    _STATION_MEM_CACHE = data
+                    return data
+        except (OSError, json.JSONDecodeError):
+            pass
+
+    stations: dict[str, str] = {}
+    try:
+        req = urllib.request.Request(STATION_JS_URL, headers={"User-Agent": "WayGo-Skill/1.0"})
+        with urllib.request.urlopen(req, timeout=5) as resp:
+            raw = resp.read().decode("utf-8", errors="ignore")
+        # Format: @bjb|北京北|VAP|beijingbei|bjb|0@...
+        for chunk in raw.split("@")[1:]:
+            parts = chunk.split("|")
+            if len(parts) >= 3 and parts[1] and parts[2]:
+                stations[parts[1]] = parts[2]
+        if stations:
+            tmp = cache_path.with_suffix(".tmp")
+            tmp.write_text(json.dumps(stations, ensure_ascii=False), encoding="utf-8")
+            tmp.replace(cache_path)
+    except (urllib.error.URLError, TimeoutError, OSError):
+        pass
+
+    _STATION_MEM_CACHE = stations
+    return stations
+
+
 def _lookup_city(city: str) -> tuple[str, str, str]:
-    clean = city.strip().rstrip("市")
+    clean = city.strip().rstrip("市站")
     if clean in CITY_META:
         return CITY_META[clean]
-    return ("", clean.lower(), "")
+    stations = _load_12306_stations()
+    code = stations.get(clean) or stations.get(city.strip()) or ""
+    return ("", clean.lower(), code)
 
 
 def _q(text: str) -> str:
@@ -158,6 +209,9 @@ def generate_links(
         # Social & Maps (Domestic)
         social_and_maps["xiaohongshu_guide"] = (
             f"https://www.xiaohongshu.com/search_result?keyword={_q(destination + ' 旅游攻略 错峰')}"
+        )
+        social_and_maps["xiaohongshu_route"] = (
+            f"https://www.xiaohongshu.com/search_result?keyword={_q(destination + ' 不走回头路 路线 住哪里方便')}"
         )
         social_and_maps["xiaohongshu_pitfalls"] = (
             f"https://www.xiaohongshu.com/search_result?keyword={_q(destination + ' 避雷 真实评价')}"

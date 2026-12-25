@@ -16,11 +16,12 @@ SCRIPTS_DIR = SKILL_ROOT / "scripts"
 sys.path.insert(0, str(SCRIPTS_DIR))
 
 from lib.deeplinks import generate_links
-from lib.feishu import FeishuClient, build_sync_plan, cleanup_feishu_calendar, sync_trip_to_feishu
+from lib.feishu import FeishuClient, build_sync_plan, cleanup_feishu_calendar, send_map_image_to_feishu, sync_trip_to_feishu
 from lib import feishu_auth
 from lib.ledger import settle_expenses, tally_votes
 from lib.pricing import compare_offpeak_windows, compare_quotes, diff_price_snapshots, render_comparison_markdown
 from lib.reminders import generate_packing_checklist, generate_reminders
+from lib.routemap import detect_backtracking, render_route_map, wgs84_to_gcj02
 from lib.storage import add_trip_review, create_trip, load_config, load_profile, load_trip, save_trip, update_profile
 from lib.weather import evaluate_date_change_options, evaluate_plan_b, fetch_weather
 import http_bridge
@@ -418,6 +419,62 @@ class WayGoTestSuite(unittest.TestCase):
             self.assertEqual(saved["feishu"]["app_secret"], "super_secret_should_never_echo")
             self.assertEqual(saved["feishu"]["chat_id"], "ou_1234567890")
             self.assertEqual(saved["feishu"]["receive_id_type"], "open_id")
+
+    def test_route_map_backtracking_and_feishu_image_push(self) -> None:
+        # 1. Verify WGS-84 -> GCJ-02 shifts China coords and preserves overseas coords
+        cn_lat, cn_lng = wgs84_to_gcj02(28.85, 121.12)
+        self.assertNotEqual((round(cn_lat, 5), round(cn_lng, 5)), (28.85, 121.12))
+        jp_lat, jp_lng = wgs84_to_gcj02(35.68, 139.76)
+        self.assertEqual((jp_lat, jp_lng), (35.68, 139.76))
+
+        # 2. Render offline route map with intentional backtracking on Day 1
+        stops = [
+            {"day_index": 1, "time": "10:30", "type": "station", "name": "上海虹桥站", "lat": 31.194, "lng": 121.320},
+            {"day_index": 1, "time": "13:00", "type": "station", "name": "临海站", "lat": 28.875, "lng": 121.028},
+            {"day_index": 1, "time": "13:25", "type": "hotel", "name": "古城紫阳街酒店", "lat": 28.847, "lng": 121.122},
+            # Deliberate zigzag: jump far east -> back west -> far east again
+            {"day_index": 1, "time": "14:30", "type": "spot", "name": "东侧景点", "lat": 28.850, "lng": 121.180},
+            {"day_index": 1, "time": "16:00", "type": "spot", "name": "西侧古城门", "lat": 28.852, "lng": 121.115},
+            {"day_index": 1, "time": "18:00", "type": "food", "name": "东侧晚餐", "lat": 28.849, "lng": 121.178},
+            {"day_index": 1, "time": "20:00", "type": "hotel", "name": "回酒店", "lat": 28.847, "lng": 121.122},
+        ]
+        # Force stdlib fallback PNG in unit test so tests stay fast and hermetic
+        with mock.patch("lib.routemap.capture_html_screenshot", return_value=(False, "test_mock")):
+            res = render_route_map(
+                title="上海→临海2日动线测试",
+                stops=stops,
+                origin="上海",
+                destination="临海",
+                start_date="2026-12-28",
+                end_date="2026-12-29",
+                allow_network_geocode=False,
+                render_png=True,
+            )
+        self.assertTrue(res["ok"])
+        self.assertTrue(res["has_hotel_anchor"])
+        self.assertTrue(Path(res["html_path"]).is_file())
+        self.assertTrue(Path(res["png_path"]).read_bytes().startswith(b"\x89PNG\r\n\x1a\n"))
+        self.assertTrue(any("折返" in w for w in res["warnings"]))
+        # Suburban station (~9.9 km outside city core) should be flagged as suburban hub so core city stays zoomed in
+        html_txt = Path(res["html_path"]).read_text(encoding="utf-8")
+        self.assertIn('"is_suburban_hub": true', html_txt)
+        self.assertIn("wprd0{s}.is.autonavi.com", html_txt)
+
+        # 3. Verify Feishu image dry-run and live mocked upload+send
+        cfg = {"app_id": "cli_test", "app_secret": "sec_test", "chat_id": "ou_123", "receive_id_type": "open_id"}
+        dry = send_map_image_to_feishu(res["png_path"], cfg, dry_run=True)
+        self.assertTrue(dry["dry_run"])
+        self.assertTrue(dry["exists"])
+
+        with (
+            mock.patch.object(FeishuClient, "upload_image", return_value="img_v3_test") as m_up,
+            mock.patch.object(FeishuClient, "send_image", return_value={"message_id": "om_img_1"}) as m_send,
+        ):
+            live = send_map_image_to_feishu(res["png_path"], cfg, dry_run=False)
+            self.assertTrue(live["ok"])
+            self.assertEqual(live["image_key"], "img_v3_test")
+            self.assertEqual(m_up.call_count, 1)
+            self.assertEqual(m_send.call_count, 1)
 
 
 if __name__ == "__main__":
