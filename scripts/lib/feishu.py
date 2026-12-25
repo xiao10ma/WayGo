@@ -1347,16 +1347,26 @@ def sync_trip_to_feishu(
     if "calendar" in targets:
         cal_id = feishu_cfg.get("calendar_id") or "primary"
         created = updated = 0
-        for r in trip.get("reminders") or []:
-            ex_id = sync_state["calendar_events"].get(r["key"], "")
-            ev_id = client.upsert_calendar_event(cal_id, r, existing_event_id=ex_id)
-            if ev_id:
-                sync_state["calendar_events"][r["key"]] = ev_id
-            if ex_id:
-                updated += 1
-            else:
-                created += 1
-        results["synced"]["calendar"] = {"calendar_id": cal_id, "created": created, "updated": updated}
+        try:
+            for r in trip.get("reminders") or []:
+                ex_id = sync_state["calendar_events"].get(r["key"], "")
+                ev_id = client.upsert_calendar_event(cal_id, r, existing_event_id=ex_id)
+                if ev_id:
+                    sync_state["calendar_events"][r["key"]] = ev_id
+                if ex_id:
+                    updated += 1
+                else:
+                    created += 1
+            results["synced"]["calendar"] = {"calendar_id": cal_id, "created": created, "updated": updated}
+        except FeishuError as exc:
+            if len(targets) == 1:
+                raise
+            results["synced"]["calendar"] = {
+                "ok": False,
+                "skipped": True,
+                "calendar_id": cal_id,
+                "warning": f"飞书日历写入跳过（其余模块继续同步）：{exc}",
+            }
 
     if "bitable" in targets:
         bt = build_bitable_payload(trip)
@@ -1535,6 +1545,39 @@ def send_map_images_to_feishu(
         "message_id": sent[0]["message_id"],
         "receive_id": chat_id,
     }
+
+
+def is_personal_feishu_dm_ready(feishu_cfg: dict[str, Any]) -> bool:
+    """Return True when Feishu credentials are configured for the user's own private DM (`open_id`)."""
+    app_id = str(feishu_cfg.get("app_id") or "").strip()
+    app_secret = str(feishu_cfg.get("app_secret") or "").strip()
+    chat_id = str(feishu_cfg.get("chat_id") or "").strip()
+    recv_type = str(feishu_cfg.get("receive_id_type") or "").strip()
+    return bool(app_id and app_secret and chat_id and recv_type == "open_id")
+
+
+def auto_send_map_images_to_personal_dm(
+    images: list[dict[str, Any] | str | Path],
+    feishu_cfg: dict[str, Any],
+) -> dict[str, Any] | None:
+    """Automatically push generated daily route maps to the user's personal Feishu DM (`open_id`).
+
+    Never sends to group chats (`chat_id`) without explicit confirmation, and degrades
+    gracefully on API/permission errors so local map generation never fails.
+    """
+    if not images or not is_personal_feishu_dm_ready(feishu_cfg):
+        return None
+    try:
+        res = send_map_images_to_feishu(images, feishu_cfg, dry_run=False)
+        res["auto"] = True
+        return res
+    except FeishuError as exc:
+        return {
+            "ok": False,
+            "auto": True,
+            "skipped": True,
+            "warning": f"自动发送动线图到飞书私聊跳过（本地地图已正常生成）：{exc}",
+        }
 
 
 def send_map_image_to_feishu(

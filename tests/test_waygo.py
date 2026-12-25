@@ -21,6 +21,7 @@ from lib.deeplinks import build_stop_nav_links, generate_links
 from lib.feishu import (
     FeishuClient,
     FeishuError,
+    auto_send_map_images_to_personal_dm,
     build_doc_lines,
     build_rich_doc_spec,
     build_sync_plan,
@@ -966,6 +967,42 @@ class WayGoTestSuite(unittest.TestCase):
             self.assertEqual(len(live["sent"]), 2)
             self.assertEqual(m_up.call_count, 2)
             self.assertEqual(m_send.call_count, 2)
+
+        # 4. Verify auto-push triggers ONLY for personal DM (open_id), skips group chat_id, and degrades gracefully
+        group_cfg = {"app_id": "cli_test", "app_secret": "sec_test", "chat_id": "oc_group", "receive_id_type": "chat_id"}
+        self.assertIsNone(auto_send_map_images_to_personal_dm(res["days"], group_cfg))
+        with (
+            mock.patch.object(FeishuClient, "upload_image", side_effect=["img_a", "img_b"]),
+            mock.patch.object(FeishuClient, "send_image", side_effect=[{"message_id": "m1"}, {"message_id": "m2"}]),
+        ):
+            auto_ok = auto_send_map_images_to_personal_dm(res["days"], cfg)
+            self.assertIsNotNone(auto_ok)
+            self.assertTrue(auto_ok["ok"])
+            self.assertTrue(auto_ok["auto"])
+            self.assertEqual(auto_ok["count"], 2)
+        with mock.patch.object(FeishuClient, "upload_image", side_effect=FeishuError("missing im:resource")):
+            auto_fb = auto_send_map_images_to_personal_dm(res["days"], cfg)
+            self.assertIsNotNone(auto_fb)
+            self.assertFalse(auto_fb["ok"])
+            self.assertTrue(auto_fb["skipped"])
+
+        # 5. Verify multi-target feishu sync gracefully skips calendar permission errors so doc/bitable/card still succeed
+        cal_trip = create_trip("日历降级测试", "上海", "泉州", "2027-01-04", "2027-01-07", trip_id="qz-cal-fb")
+        cal_trip["reminders"] = [{"key": "r1", "title": "出发", "start_time": "2027-01-04T10:00:00+08:00"}]
+        with (
+            mock.patch.object(FeishuClient, "upsert_calendar_event", side_effect=FeishuError("calendar scope pending")),
+            mock.patch.object(FeishuClient, "create_document", return_value=("doc_ok", "https://feishu.cn/docx/doc_ok")),
+            mock.patch.object(FeishuClient, "write_rich_doc", return_value={"blocks_written": 3, "images_embedded": 0, "images_skipped": 0, "replaced_existing": False}),
+            mock.patch.object(FeishuClient, "create_bitable_app", return_value=("bt_ok", "https://feishu.cn/base/bt_ok")),
+            mock.patch.object(FeishuClient, "create_bitable_table", return_value="tbl_1"),
+            mock.patch.object(FeishuClient, "add_bitable_records", return_value=0),
+            mock.patch.object(FeishuClient, "send_card", return_value={"message_id": "om_card_ok"}),
+        ):
+            partial = sync_trip_to_feishu(cal_trip, cfg, targets=["calendar", "doc", "bitable", "card"], dry_run=False)
+            self.assertTrue(partial["synced"]["calendar"]["skipped"])
+            self.assertEqual(partial["synced"]["doc"]["doc_id"], "doc_ok")
+            self.assertEqual(partial["synced"]["bitable"]["app_token"], "bt_ok")
+            self.assertEqual(partial["synced"]["card"]["message_id"], "om_card_ok")
 
     def test_mbti_planning_style_inheritance_formatting_map_and_feishu_doc(self) -> None:
         # 1. Default profile style is 'flexible' (also covers legacy profiles without the key)

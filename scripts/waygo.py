@@ -19,6 +19,7 @@ from lib.amap import estimate_route, search_poi
 from lib.deeplinks import generate_links
 from lib.feishu import (
     FeishuError,
+    auto_send_map_images_to_personal_dm,
     build_trip_card,
     cleanup_feishu_calendar,
     send_map_image_to_feishu,
@@ -496,9 +497,9 @@ def cmd_map(args: argparse.Namespace) -> None:
             planning_style=planning_style,
         )
 
+    cfg = load_config()
+    day_entries = [d for d in res.get("days", []) if d.get("png_path")]
     if args.send_feishu:
-        cfg = load_config()
-        day_entries = [d for d in res.get("days", []) if d.get("png_path")]
         if day_entries:
             res["feishu_send"] = send_map_images_to_feishu(
                 day_entries,
@@ -511,6 +512,11 @@ def cmd_map(args: argparse.Namespace) -> None:
                 cfg["feishu"],
                 dry_run=not args.confirm,
             )
+    elif not getattr(args, "no_feishu", False) and not args.no_png:
+        targets_to_push = day_entries or ([res["png_path"]] if res.get("png_path") else [])
+        auto_res = auto_send_map_images_to_personal_dm(targets_to_push, cfg["feishu"])
+        if auto_res is not None:
+            res["feishu_send"] = auto_res
 
     _emit(res)
 
@@ -852,7 +858,8 @@ def build_parser() -> argparse.ArgumentParser:
     )
     s_map.add_argument("--no-geocode", action="store_true", help="跳过在线地理编码，仅使用已有 lat/lng")
     s_map.add_argument("--no-png", action="store_true", help="仅生成交互式 HTML，不截 PNG 图")
-    s_map.add_argument("--send-feishu", action="store_true", help="按天将地图 PNG 上传并依次发送到飞书（默认 Dry-run，加 --confirm 执行）")
+    s_map.add_argument("--no-feishu", action="store_true", help="跳过自动推送到飞书个人私聊（默认已绑个人飞书时自动发图）")
+    s_map.add_argument("--send-feishu", action="store_true", help="显式按天将地图 PNG 上传并依次发送到飞书（群聊默认 Dry-run，加 --confirm 执行）")
     s_map.add_argument("--confirm", action="store_true", help="确认发送地图图片到飞书")
     s_map.set_defaults(func=cmd_map)
 

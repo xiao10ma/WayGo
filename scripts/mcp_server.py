@@ -19,7 +19,13 @@ if str(SCRIPT_DIR) not in sys.path:
 from lib import __version__
 from lib.amap import estimate_route, search_poi
 from lib.deeplinks import generate_links
-from lib.feishu import FeishuError, send_map_image_to_feishu, send_map_images_to_feishu, sync_trip_to_feishu
+from lib.feishu import (
+    FeishuError,
+    auto_send_map_images_to_personal_dm,
+    send_map_image_to_feishu,
+    send_map_images_to_feishu,
+    sync_trip_to_feishu,
+)
 from lib.feishu_auth import begin_qr_registration, poll_qr_registration
 from lib.itinerary import patch_itinerary
 from lib.pricing import compare_offpeak_windows, compare_quotes, diff_price_snapshots, render_comparison_markdown
@@ -598,9 +604,9 @@ def dispatch_tool(name: str, args: dict[str, Any]) -> Any:
                 day_filter=day_filter,
                 planning_style=planning_style,
             )
+        cfg = load_config()
+        day_entries = [d for d in res.get("days", []) if d.get("png_path")]
         if args.get("send_feishu"):
-            cfg = load_config()
-            day_entries = [d for d in res.get("days", []) if d.get("png_path")]
             if day_entries:
                 res["feishu_send"] = send_map_images_to_feishu(
                     day_entries, cfg["feishu"], dry_run=not bool(args.get("confirm", False))
@@ -609,6 +615,11 @@ def dispatch_tool(name: str, args: dict[str, Any]) -> Any:
                 res["feishu_send"] = send_map_image_to_feishu(
                     res["png_path"], cfg["feishu"], dry_run=not bool(args.get("confirm", False))
                 )
+        elif not args.get("no_feishu"):
+            targets_to_push = day_entries or ([res["png_path"]] if res.get("png_path") else [])
+            auto_res = auto_send_map_images_to_personal_dm(targets_to_push, cfg["feishu"])
+            if auto_res is not None:
+                res["feishu_send"] = auto_res
         return res
     if name == "waygo_feishu_sync":
         trip = load_trip(args["trip_id"])
