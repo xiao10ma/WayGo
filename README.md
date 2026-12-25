@@ -37,17 +37,17 @@ Agent 先查天气，再比较直达动车组二等座和直飞经济舱。先�
 
 ## 智能体一键安全安装（推荐）
 
-当前比价功能在 `feat/mcp-data-pipeline` 分支试用。推荐先用本地 Agent 做只读查价，暂不对外提供公共 API。安装脚本支持 Claude Code 和 Antigravity，需要 Python 3.10 或更高版本。可以直接把这段话发给 Agent。
+默认安装 `main` 分支。推荐先用本地 Agent 做只读查价，暂不对外提供公共 API。安装脚本支持 Claude Code 和 Antigravity，需要 Python 3.10 或更高版本。可以直接把这段话发给 Agent。
 
 ```text
-请安装 https://github.com/xiao10ma/WayGo.git 的 feat/mcp-data-pipeline 分支。先检查 Python 和现有技能目录。在 ~/WayGo-beta 新装或复用同一仓库的这个分支。遇到同名文件、其他分支或未提交改动请保留原样，禁止覆盖。核对脚本后运行 ./install.sh --non-interactive，验证 python3 scripts/waygo.py decide --help 可用。完成后直接在对话里查价，不用我打开文件。先不要绑定账号、下单或写入飞书。
+请安装 https://github.com/xiao10ma/WayGo.git 的 main 分支。先检查 Python 和现有技能目录。在 ~/WayGo 新装或复用同一仓库的 main 分支。已有仓库只允许在工作区干净时快进更新。遇到同名文件、其他分支或未提交改动请保留原样，禁止覆盖。核对脚本后运行 ./install.sh --non-interactive，验证 python3 scripts/waygo.py decide --help 可用。完成后直接在对话里查价，不用我打开文件。先不要绑定账号、下单或写入飞书。
 ```
 
 手动新装可运行下列命令。遇到同名目录、文件或指向其他版本的链接时，安装脚本会停止并保留原文件。
 
 ```bash
-git clone --branch feat/mcp-data-pipeline --single-branch https://github.com/xiao10ma/WayGo.git ~/WayGo-beta &&
-  cd ~/WayGo-beta && ./install.sh --non-interactive
+git clone --branch main https://github.com/xiao10ma/WayGo.git ~/WayGo &&
+  cd ~/WayGo && ./install.sh --non-interactive
 ```
 
 **凭证说明**　查价试用无需绑定飞书。仓库提交版通过本机文件权限保护配置，未实现凭证静态加密。请勿上传配置目录或向他人分享个人账户密钥。面向多人部署须先阅读[试用范围与上线检查](references/domestic-search.md#试用范围与上线检查)。
