@@ -73,7 +73,7 @@ def build_openapi_spec(server_url: str = "https://your-waygo-host.example.com", 
         "security": [{"BearerAuth": []}],
         "paths": {
             "/api/quick": _search_schema(
-                "quickTravelSearch", "Compare same-flight fares, tax and transfers. Keep room_offers separate from tax-inclusive stays. "
+                "quickTravelSearch", "Compare same-flight fares, tax and transfers. Keep market_offers and room_offers out of total rankings. "
                 "Use guide_topic for POIs and notes. Check weather first.",
                 QUICK_FIELDS, ["destination", "start_date"],
             ),

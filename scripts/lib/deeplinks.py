@@ -80,6 +80,13 @@ CITY_META: dict[str, tuple[str, str, str]] = {
 }
 
 
+# Actual airports for multi-airport cities and metropolitan codes.
+CITY_AIRPORTS = {
+    "北京": ("PEK", "PKX"), "上海": ("SHA", "PVG"), "成都": ("CTU", "TFU"),
+    "西安": ("XIY",), "台北": ("TPE", "TSA"),
+}
+
+
 def _load_12306_stations() -> dict[str, str]:
     """Load nationwide 3,400+ 12306 station telecodes with 7-day local cache (zero key)."""
     global _STATION_MEM_CACHE

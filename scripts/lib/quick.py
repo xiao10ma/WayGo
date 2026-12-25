@@ -16,18 +16,20 @@ from .fare_rules import stop_key
 from .pricing import compare_quotes, format_duration
 from .rail import direct_rail_quotes
 from .storage import now_iso
+from .suppliers import SUPPLIERS, supplier_search
 from .tourmind import tourmind_quotes
 from .transport_cost import COST_FIELDS, cost_quotes, validate_costs
 from .weather import fetch_weather
 from .wego import wego_quotes
 
-SOURCES = frozenset({"weather", "12306", "wego", "tourmind", "fuel", "amap", "photon", "tavily", *PROVIDERS})
+SOURCES = frozenset({"weather", "12306", "wego", "tourmind", "fuel", "amap", "photon", "tavily",
+                     *PROVIDERS, *SUPPLIERS})
 QUICK_FIELDS = {
     **COST_FIELDS, **ACCESS_FIELDS,
     "guide_topic": {"type": "string", "maxLength": 60,
                     "description": "Optional public destination POI or attraction, for Amap and indexed Xiaohongshu notes"},
     "depth": {"type": "string", "enum": ["full", "fast"], "default": "full",
-              "description": "Full checks Wego alongside TourMind and domestic channels. Fast uses Wego as flight fallback."},
+              "description": "Full includes additional flight and hotel channels. Fast skips them and uses Wego as flight fallback."},
     "origin": {"type": "string", "description": "Chinese departure city, required except for hotels"},
     "destination": {"type": "string", "description": "Chinese destination city"},
     "start_date": {"type": "string", "format": "date"},
@@ -95,6 +97,9 @@ def _recommend(rows: list[dict], preference: str) -> dict:
     def price(q):
         if comparable:
             return q["cost"]["total"]
+        # The fastest option can be outside the price pool and lack one of its fees.
+        if any(q["cost"][k] is None for k in fields):
+            return None
         return round(q["base_fare"] + sum(q["cost"][k] for k in fields), 2)
 
     def duration(q):
@@ -130,7 +135,7 @@ def _recommend(rows: list[dict], preference: str) -> dict:
             message += f"，{label} ¥{cost['ticket_fees']:g}" if cost["ticket_fees"] else "，机建燃油无需另加"
         message += (f"，两端接驳 ¥{cost['origin_transfer']:g} + ¥{cost['dest_transfer']:g}，"
                     f"{'预计' if cost['status'] == 'estimated' else ''}合计 ¥{cost['total']:g}")
-    elif fields and not comparable:
+    elif fields and not comparable and price(pick) is not None:
         message += f"，加上{'、'.join(_COST_LABELS[k] for k in fields)}，小计 ¥{price(pick):g}"
     message += f"。{reason}。"
     if not comparable or cost["missing"]:
@@ -152,17 +157,17 @@ def _recommend(rows: list[dict], preference: str) -> dict:
             message += f"按两边最低{price_label}算，{lower}便宜 ¥{abs(diff):g}。"
         else:
             message += f"两边最低{price_label}相同。"
-    if ("ticket_fees" in fields and all(q["cost"][k] is not None for q in alternatives for k in fields)
-            and any(q["cost"].get("fee_basis") == "reference" for q in alternatives)):
+    scenarios = [q for q in alternatives if all(q["cost"][k] is not None for k in fields)]
+    if ("ticket_fees" in fields and any(q["cost"].get("fee_basis") == "reference" for q in scenarios)):
         def inclusive(q):
             c = q["cost"]
             return round(price(q) - c["ticket_fees"], 2) if c.get("fee_basis") == "reference" else price(q)
 
-        alt, low = _rank(alternatives, preference, inclusive, duration)
-        flight = min((q for q in alternatives if q["mode"] == "flight"), key=inclusive)
+        alt, low = _rank(scenarios, preference, inclusive, duration)
+        flight = min((q for q in scenarios if q["mode"] == "flight"), key=inclusive)
         rec["if_included"] = {"lowest_total": low["id"] if comparable else None, "lowest_flight": flight["id"],
                               "flight_amount": inclusive(flight), "pick": alt["id"] if preference != "time" else pick["id"]}
-        message += f"若待核机票均已含机建燃油，飞机最低{price_label}约 ¥{inclusive(flight):g}。"
+        message += f"若按参考费率估算的机票已含机建燃油，参与比较的飞机最低{price_label}约 ¥{inclusive(flight):g}。"
         if preference != "time" and pick != alt:
             message += f"这种情况下建议看 {alt['platform']} {alt['label']}。"
     if confirmed:
@@ -209,11 +214,20 @@ def _same_flights(rows, request, recommendation):
     for (number, a, b, dep, arr, offset), group in groups.items():
         if len({q["source"] for q in group}) < 2:
             continue
-        offers = []
+        offers, sellers = [], {}
         for q in group:
             cost = q["cost"]
             offer = {"quote_id": q["id"], "platform": q["platform"], "display_price": q["base_fare"],
                      "fee_basis": cost["fee_basis"], "ticket_total": None}
+            if q.get("seller"):
+                offer["seller"] = q["seller"]
+                # Two channels can quote one seller. Retain both prices and
+                # their own URLs without counting them as independent sellers.
+                seller = q["seller"].strip().casefold().removesuffix(".com")
+                if seller in sellers:
+                    offer["same_seller_as"] = sellers[seller]
+                else:
+                    sellers[seller] = q["id"]
             if cost["ticket_fees"] is not None:
                 field = "estimated_ticket_total" if cost["fee_basis"] == "reference" else "ticket_total"
                 offer[field] = round(q["base_fare"] + cost["ticket_fees"], 2)
@@ -223,7 +237,7 @@ def _same_flights(rows, request, recommendation):
 
     def priority(match):
         offers = match["offers"]
-        return (not any(o["quote_id"] in leaders for o in offers), -len(offers),
+        return (not any(o["quote_id"] in leaders for o in offers), -sum("same_seller_as" not in o for o in offers),
                 min(o["ticket_total"] or o.get("estimated_ticket_total", float("inf")) for o in offers))
 
     return sorted(matches, key=priority)[:3]
@@ -325,7 +339,7 @@ def quick_search(request: dict[str, Any], *, sources: frozenset[str] = SOURCES) 
     providers = [p for p in PROVIDERS if p in sources]
     status = result["sources"]
     rows = result["quotes"]
-    with ThreadPoolExecutor(max_workers=4) as pool:
+    with ThreadPoolExecutor(max_workers=8) as pool:
         jobs = {}
         if topic:
             jobs["guides"] = pool.submit(discover, dest, topic, key, sources)
@@ -337,6 +351,10 @@ def quick_search(request: dict[str, Any], *, sources: frozenset[str] = SOURCES) 
             jobs["tourmind"] = pool.submit(tourmind_quotes, product, **params)
         if "wego" in sources and (product == "hotel" or (product == "flight" and request.get("depth") != "fast")):
             jobs["wego"] = pool.submit(_wego, product, params)
+        if request.get("depth") != "fast":
+            for provider, kinds in SUPPLIERS.items():
+                if provider in sources and product in kinds:
+                    jobs[provider] = pool.submit(supplier_search, provider, product, **params)
         for name, job in jobs.items():
             try:
                 data = job.result()
@@ -354,6 +372,8 @@ def quick_search(request: dict[str, Any], *, sources: frozenset[str] = SOURCES) 
                             result.setdefault("unverified", {})[p] = info["candidates"][:3]
                 else:
                     status[name] = data["status"]
+                    if data.get("market_offers"):
+                        result.setdefault("market_offers", {})[name] = data["market_offers"]
                     if data.get("room_offers"):
                         result["room_offers"] = data["room_offers"]
                         result["hotels_priced"] = data["hotels_priced"]
@@ -386,4 +406,9 @@ def quick_search(request: dict[str, Any], *, sources: frozenset[str] = SOURCES) 
             result.update(status="room_rates", recommendation={
                 "basis": "room_only", "message": f"TourMind 查到 {result['hotels_priced']} 家酒店的房型。"
                 f"{first['hotel']} {first['room']} 全程房费 ¥{first['room_total']:g}，含税总价待核。"})
+    if result.get("market_offers"):
+        result["warnings"].append("market_offers 是各渠道的参考价，保留原币、计价单位和估算标记，不参与总价排名。")
+        if not rows and not result.get("room_offers"):
+            result.update(status="reference_prices", recommendation={
+                "basis": "reference_only", "message": "已取得渠道报价，税费或计价条件待核，暂不推荐最低总价。"})
     return result

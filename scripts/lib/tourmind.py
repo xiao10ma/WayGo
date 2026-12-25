@@ -9,14 +9,12 @@ import re
 import urllib.request
 from decimal import Decimal
 
-from .deeplinks import CITY_META
+from .deeplinks import CITY_AIRPORTS, CITY_META
 from .storage import now_iso
 
 _FLIGHTS = "https://airxapi.hlzinterface.cn/skill/flight/v1/"
 _HOTELS = "https://api.tourmind.com/skill/toc/"
 _MAX_BYTES = 4 * 1024 * 1024
-_AIRPORTS = {"北京": ("PEK", "PKX"), "上海": ("SHA", "PVG"), "成都": ("CTU", "TFU"),
-             "西安": ("XIY",), "台北": ("TPE", "TSA")}
 _INVALID = (ValueError, KeyError, TypeError, AttributeError, OverflowError)
 
 
@@ -52,8 +50,8 @@ def _money(value):
 
 
 def _airports(city):
-    if city in _AIRPORTS:
-        return _AIRPORTS[city]
+    if city in CITY_AIRPORTS:
+        return CITY_AIRPORTS[city]
     if city in CITY_META and CITY_META[city][2]:
         return (CITY_META[city][0],)
     matches = [r for r in _post("search_airports", keyword=city)["list"]

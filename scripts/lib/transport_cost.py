@@ -10,6 +10,7 @@ from .pricing import evaluate_quote
 _NUMBER = {"type": "number", "minimum": 0, "maximum": 1000000}
 _TRANSFER = {"cash": _NUMBER, "minutes": _NUMBER, "buffer_min": _NUMBER, "estimated": {"type": "boolean"}}
 _FEES = {"airport_fee": _NUMBER, "fuel_surcharge": _NUMBER, "included": {"type": "boolean", "enum": [True]}}
+_NO_SURCHARGE_ESTIMATE = {"kiwi/flight", "routeanyday/flight"}
 COST_FIELDS = {
     "transfers": {
         "type": "object", "description": "Per station or IATA code, CNY/person. Replaces metro defaults.",
@@ -62,6 +63,10 @@ def _flight_cost(q, cash, keys, overrides, schedule):
             return {"fee_basis": "included"}
         cash["ticket_fees"] = round(entry["airport_fee"] + entry["fuel_surcharge"], 2)
         return {"fee_basis": "provided", **entry}
+    # A foreign channel's displayed amount may already be a total. Do not
+    # add the domestic base-fare surcharge model to it.
+    if q.get("source") in _NO_SURCHARGE_ESTIMATE:
+        return {"fee_basis": "unknown"}
     rule = reference_fees(*keys, schedule)
     if not rule:
         return {"fee_basis": "unknown"}
@@ -119,7 +124,8 @@ def cost_quotes(rows: list[dict], request: dict, *, refresh: bool) -> list[dict]
     cities = tuple(request[k].removesuffix("市") for k in ("origin", "destination"))
     overrides = request.get("flight_fees", {})
     schedule = None
-    if any(q["mode"] == "flight" and q["id"] not in overrides and q.get("number") not in overrides
+    if any(q["mode"] == "flight" and q.get("source") not in _NO_SURCHARGE_ESTIMATE
+           and q["id"] not in overrides and q.get("number") not in overrides
            and (q.get("hidden_cash_costs") or {}).get("ticket_fees") is None for q in rows):
         schedule = fuel_schedule(refresh)
     return [{**q, "cost": _cost(q, cities, request, overrides, schedule)} for q in rows]

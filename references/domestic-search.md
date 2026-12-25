@@ -28,6 +28,23 @@
 - [TourMind 酒店查询](https://github.com/tourmind-com/Tourmind-Booking-Skills/blob/main/skills/tourmind-booking/references/parameter_guide.md)仅匹配国内城市，按同一入住日期、退房日期、房数及人数批量查最多 20 家的房型。跳过待供应商确认、无法容纳入住人数和外币报价。每家留最低房费，前五家放入 `room_offers`，共计家数见 `hotels_priced`。`room_total` 是整段住宿房费，含税情况和到店费用待核。仅用 Stripe 支付时参考 `if_paid_by_stripe`，不重复加手续费。只有房型报价时返回 `status=room_rates`。飞猪脱敏价和携程参考房型只供核实，携程详情链接须匹配日期和晚数。
 - [TourMind 的外部酒店比价](https://github.com/tourmind-com/Tourmind-Booking-Skills/blob/main/skills/tourmind-booking/references/ota_price_comparison.md)可能没有报价，不保证提供携程国内站或飞猪。WayGo 分别查国内平台和 TourMind，访客接口不传姓名、个人地标或鉴权信息，不返回验价凭据和一次性链接。没有任何来源保证会员价、券后价或最终可订。
 
+### 新增机票和酒店查询渠道
+
+本机 MCP 和 CLI 的 `depth=full` 会在天气确认后，向以下适用的渠道发送查价所需的城市或机场、日期、人数和产品条件。只查城市表内可匹配的中国大陆目的地，酒店查一间房，机票查单人直飞经济舱。各平台的航线和城市覆盖、条数和限流规则不同。未传入个人地标、账号、订单或行程档案。可用 `depth=fast` 跳过下表全部渠道。HTTP 还受运营方的来源清单限制。
+
+| 来源名及说明 | 查询内容 | Agent 如何使用 |
+|---|---|---|
+| [Kiwi.com](https://www.kiwi.com/en/pages/mcp/) · `kiwi` | 直飞航班、起降机场、当地时间、人民币展示价 | 进入同航班匹配，含税状态待核，不自动追加一笔机建燃油费 |
+| [RouteAnyDay](https://github.com/routeanyday/travel) · `routeanyday` | 人民币航班标价、酒店整段房费。尝试核对首条机票的卖家 | 来源可能是另一家已接入的渠道。同一航班能确认卖家相同时以 `same_seller_as` 指向另一条报价，两个入口分别保留 |
+| [OneBookingOnline](https://onebookingonline.com/mcp/) · `onebooking` | 核对房数、人数及整段日期，另查第一家酒店的可售房型、餐食和取消条件 | 仅房型明确含税、含费且额外费用列表为空时进入住宿排名。保留酒店核价链接，未转发临时选房编号 |
+| [Pilot](https://mcp.pilotplans.com/) · `pilot` | 按中国籍住客查询酒店，返回酒店标价和带日期链接 | 标价单列，核对住客资格和计价口径，不能直接乘晚数 |
+| [Skiplagged](https://skiplagged.github.io/mcp/) · `skiplagged` | 只查普通直飞方案和酒店每晚价，关闭隐藏城市和自行转机 | 人民币为换算参考价，缺航班号时不合并到同一班飞机 |
+| [PriceWin](https://github.com/PriceDotWin/pricewin-agent-plugin) · `pricewin` | 指定机场对的机票卖家报价、同酒店各渠道整段起价 | 只读查询完成后的数据，保留各卖家原币和核价入口。多机场城市只覆盖其中一对机场，酒店不保证同房型同退改 |
+
+- `quotes` 和 `flight_comparisons` 仍以人民币为单位。含费情况未知时 `ticket_total` 为空，不能当成零税费。渠道和卖家是两个维度，报价条数不等于独立卖家数。
+- `market_offers` 按来源返回每家至多三条补充报价，单一报价看 `price`、`currency`，多卖家看 `offers`。按 `basis` 解释为机票标价（`ticket`）、整段房费（`stay`）、整段起价（`stay_from`）、每晚（`night`）或口径待核（`display`）。`approximate=true` 表示换算参考，不能与人民币标价直接排名。仅有这类报价时返回 `status=reference_prices`，不产生最低总价推荐。
+- 请求只允许固定服务地址和只读查询工具。登录限制、限流、超时和未匹配到报价分别报告，其他渠道正常返回。部分链接由平台用于佣金归因。游客可查询不代表取得商业再分发许可，上线前应核对合作、额度和链接展示条款。
+
 ### 让 Agent 一次拿到交通、费用和目的地资料
 
 ```json
@@ -122,6 +139,6 @@ python3 scripts/http_bridge.py --search-only --host 127.0.0.1 --port 8765
 | `/api/compare` | 比较已核实的报价，支持 `transfers` |
 | `/api/offpeak` | 比较各个时间窗口的机酒成本 |
 
-- 默认 `WAYGO_BRIDGE_PROVIDERS` 为空，服务端不向上游提交查询，返回 `mode=links_only`。先用这个模式试跑核价和用户补价流程。获得允许相应用户规模、展示方式和用量的授权后，由运营方按需设置逗号分隔的渠道名称，如 `WAYGO_BRIDGE_PROVIDERS=fliggy`。一键查价另支持 `weather`、`12306`、`wego`、`tourmind`、`fliggy_top`、`amap`、`photon`、`tavily`、`fuel`。例如经确认可用后设置 `WAYGO_BRIDGE_PROVIDERS=weather,12306,ctrip,fliggy,tourmind,wego`。仅开通获批渠道。每个进程最多并行执行 4 个上游查价请求组，繁忙时回退核价链接。
+- 默认 `WAYGO_BRIDGE_PROVIDERS` 为空，服务端不向上游提交查询，返回 `mode=links_only`。先用这个模式试跑核价和用户补价流程。获得允许相应用户规模、展示方式和用量的授权后，由运营方按需设置逗号分隔的渠道名称，如 `WAYGO_BRIDGE_PROVIDERS=fliggy`。一键查价另支持 `kiwi`、`routeanyday`、`onebooking`、`pilot`、`skiplagged`、`pricewin`、`weather`、`12306`、`wego`、`tourmind`、`fliggy_top`、`amap`、`photon`、`tavily`、`fuel`。例如经确认可用后设置 `WAYGO_BRIDGE_PROVIDERS=weather,12306,ctrip,fliggy,tourmind,wego`。仅开通获批渠道。每个进程最多并行执行 4 个上游查价请求组，繁忙时回退核价链接。
 - 申请入口包括[飞猪推广者计划](https://flyai.open.fliggy.com/docs/partner)、[携程分销联盟](https://pages.ctrip.com/public/dlhz.htm)和[美团生态开放平台](https://openapi.meituan.com/)。核实各自的数据展示、缓存、跳转、归因和再分发范围。分销准入和试用查询权限需分别确认。正式业务接口若不同，需要单独适配。
 - 上线前在产品后端完成用户身份验证、按用户限流和上游配额控制，设置 HTTPS、超时和日志脱敏。不要把桥接令牌或上游密钥打包在小程序、网页或开源仓库里。只允许产品后端访问桥接进程。非回环地址必须配置 `WAYGO_BRIDGE_TOKEN`，该共享令牌只认证调用服务，无法区分终端用户。

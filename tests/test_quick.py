@@ -36,6 +36,7 @@ class QuickSearchTests(unittest.TestCase):
             ("fuel", transport_cost, "fuel_schedule"), ("weather", quick, "fetch_weather"), ("rail", rail, "query_12306_trains"),
             ("domestic", quick, "domestic_search"), ("wego", quick, "wego_quotes"),
             ("tourmind", quick, "tourmind_quotes"),
+            ("supplier", quick, "supplier_search"),
         ]:
             patch = mock.patch.object(module, method)
             setattr(self, name, patch.start())
@@ -54,6 +55,7 @@ class QuickSearchTests(unittest.TestCase):
                                       "quotes": [self.flight, dict(self.flight, id="express", base_fare=550, main_leg_min=120)]}
         self.wego.return_value = {"ok": False}
         self.tourmind.return_value = {"status": "unavailable", "quotes": []}
+        self.supplier.return_value = {"status": "unavailable", "quotes": []}
 
     def test_mobile_handbook_with_incomplete_fares(self):
         trip = dict(self.args, trip_id="test", end_date=self.end, price_quotes=[self.flight])
