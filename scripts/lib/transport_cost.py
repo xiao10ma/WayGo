@@ -3,9 +3,10 @@
 from __future__ import annotations
 
 import math
+from decimal import Decimal
 from collections import Counter
 
-from .fare_rules import metro_reference, stop_key
+from .fare_rules import HANGZHOU_METRO_SOURCES, metro_pair, metro_reference, stop_key
 from .pricing import evaluate_quote
 
 _NUMBER = {"type": "number", "minimum": 0, "maximum": 1000000}
@@ -66,6 +67,36 @@ def validate_costs(request: dict, kind: str) -> None:
                     raise ValueError("接驳、机建燃油及耗时须为非负数字，最多两位小数。")
 
 
+def valid_transport_price(q, adults):
+    """Drop inconsistent supplier rows before routing or ranking, keeping unknown tax distinct from zero."""
+    def money(value):
+        if type(value) not in (int, float) or not 0 <= value <= 1_000_000 or round(value, 2) != value:
+            raise ValueError
+        return Decimal(str(value))
+
+    try:
+        if (not isinstance(q, dict) or q.get("currency", "CNY") != "CNY" or q.get("approximate")
+                or q.get("mode") not in ("train", "flight") or q.get("adults", 1) != adults
+                or adults > 1 and q.get("price_scope") != "party"):
+            return False
+        fare = money(q["base_fare"])
+        if not fare or ("unit_fare" in q and money(q["unit_fare"]) * adults != fare):
+            return False
+        costs = q.get("hidden_cash_costs") or {}
+        fee = costs.get("ticket_fees", 0 if q["mode"] == "train" else None)
+        if fee is not None:
+            fee = money(fee)
+        if "airport_fee" in q and "fuel_surcharge" in q:
+            if fee != money(q["airport_fee"]) + money(q["fuel_surcharge"]):
+                return False
+        for field in ("origin_transfer", "dest_transfer"):
+            if costs.get(field) is not None:
+                money(costs[field])
+        return "ticket_total" not in q or (fee is not None and money(q["ticket_total"]) == fare + fee)
+    except (KeyError, ValueError, TypeError, AttributeError):
+        return False
+
+
 def _flight_cost(q, cash, entry):
     """A confirmed zero is different from an absent fee. Never add to an inclusive fare."""
     confirmed = cash.get("ticket_fees")
@@ -87,7 +118,7 @@ def _cost(q: dict, cities: tuple, request: dict, entry: dict | None) -> dict:
     adults = request.get("adults", 1)
     cash = dict(q.get("hidden_cash_costs") or {})
     is_flight = q["mode"] == "flight"
-    missing, refs, legs = [], {}, {}
+    missing, refs, legs, evidence = [], {}, {}, {}
     estimated, reported = [], {}
     for (stop, side, clock), city in zip((("from_stop", "origin", "departure"), ("to_stop", "dest", "arrival")), cities):
         raw = q.get(stop, "")
@@ -106,12 +137,16 @@ def _cost(q: dict, cities: tuple, request: dict, entry: dict | None) -> dict:
                 reported[field] = leg["estimate_source"]
             if (leg.get("estimated") or field in reported) and leg["cash"] is not None:
                 estimated.append(field)
-        elif (cash.get(field) is None and not transfers and personal not in request
+        elif (cash.get(field) is None and not transfers
+              and (personal not in request or metro_pair(city, request[personal], key))
               and request.get("transfer_mode") != "taxi" and ("access" not in q or request.get("map_provider") == "open")):
             terminal = q.get(stop.replace("_stop", "_terminal"), "")
             ref = metro_reference(city, raw + terminal, key, q.get(clock, ""), side == "origin", is_flight)
             if ref:
                 refs[side], cash[field] = ref
+                if city == "杭州":
+                    evidence[side] = {"source_url": HANGZHOU_METRO_SOURCES[key], "unit_cash": cash[field],
+                                      "units": adults, "timetable_checked": False}
                 cash[field] *= adults
                 estimated.append(field)
         if cash.get(field) is None:
@@ -130,7 +165,7 @@ def _cost(q: dict, cities: tuple, request: dict, entry: dict | None) -> dict:
     if minutes and q.get("access", {}).get("to"):
         minutes += 30 if is_flight else 10
     return {"status": "incomplete" if missing else ("estimated" if estimated else "complete"),
-            "total": total, "missing": missing, "metro_anchors": refs, "estimated_transfers": estimated,
+            "total": total, "missing": missing, "metro_anchors": refs, "metro_evidence": evidence, "estimated_transfers": estimated,
             "reported_estimate_sources": reported,
             "origin_transfer_min": legs.get(q.get("from_stop"), {}).get("minutes"),
             "dest_transfer_min": legs.get(q.get("to_stop"), {}).get("minutes"),

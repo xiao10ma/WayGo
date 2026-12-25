@@ -105,7 +105,7 @@ def _room_options(request, feed, nights, excluded):
             name, room = q.get("hotel", ""), q.get("room", "")
             count = request.get("rooms", 1)
             if (not name or not room or q.get("currency") != "CNY" or q.get("adults") != request.get("adults", 1)
-                    or q.get("rooms", q.get("room_count")) != count or q.get("children", 0) != 0
+                    or q.get("approximate") or q.get("rooms", q.get("room_count")) != count or q.get("children", 0) != 0
                     or count > 1 and (q.get("price_scope") != "party" or q.get("adults_per_room") != q["adults"] // count)
                     or q.get("check_in", q.get("check_in_date")) != request["start_date"]
                     or q.get("check_out", q.get("check_out_date")) != request["end_date"]):
@@ -152,7 +152,7 @@ def _ticket(leg):
     q = leg.quote
     return {**{k: q[k] for k in ("id", "platform", "source", "number", "mode", "label", "departure", "arrival",
                                  "from_stop", "to_stop", "availability", "seller", "baggage", "checked_at", "url",
-                                 "base_fare", "access", "cost", "fee_evidence", "adults", "unit_fare", "price_scope") if k in q},
+                                 "base_fare", "access", "cost", "fee_evidence", "from_terminal", "to_terminal", "adults", "unit_fare", "price_scope") if k in q},
             "ticket_total": leg.ticket / 100}
 
 
@@ -206,6 +206,16 @@ def _describe(pair, room, calendar, req):
     adults = req.get("adults", 1)
     average = (subtotal + adults // 2) // adults / 100
     cash.update(scope="party", per_person_subtotal=average, per_person_total=average if complete else None)
+    if req.get("transfer_mode") == "taxi":
+        # A daytime meter component can aid budgeting without certifying a fare.
+        legs = [leg for edge in pair for leg in edge.quote.get("access", {}).values()]
+        legs.extend(leg for d in days for leg in d.get("legs", []) if leg)
+        refs = [l["taxi_reference"] for l in legs if l.get("taxi_reference") and l["cash"] is None]
+        if refs:
+            extra = sum(_fen(ref["cash"]) for ref in refs)
+            cash["taxi_distance_scenario"] = {"legs": len(refs), "distance_component": extra / 100,
+                                              "subtotal_with_distance": (subtotal + extra) / 100,
+                                              "includes_surcharges": False, "used_for_ranking": False}
     full_time = all(day["play_min"] is not None for day in days)
     return {"outbound": _ticket(a), "return": _ticket(b), "hotel": room, "cash": cash, "days": days,
             "play_min": sum(d["play_min"] for d in days) if full_time else None,
@@ -217,6 +227,9 @@ def build_plans(request, feeds, days):
     """Choose across all feasible pairs, without putting a yuan value on time."""
     calendar = _calendar(request, days)
     excluded = Counter()
+    rejected = sum(feed.get("rejected_prices", 0) for feed in feeds.values())
+    if rejected:
+        excluded["invalid_quote"] = rejected
     groups = []
     for direction, first, last in (("outbound", "depart_after", "arrive_by"),
                                    ("return", "return_after", "return_by")):

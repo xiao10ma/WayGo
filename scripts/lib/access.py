@@ -11,7 +11,7 @@ from pathlib import Path
 from concurrent.futures import ThreadPoolExecutor
 
 from . import amap
-from .fare_rules import METRO, _AIRPORTS, stop_key
+from .fare_rules import METRO, _AIRPORTS, stop_key, taxi_reference
 
 ACCESS_FIELDS = {
     "origin_place": {"type": "string", "maxLength": 80, "description": "Public departure landmark"},
@@ -107,7 +107,7 @@ def _route(task, points, key, adults=1):
     return None
 
 
-def open_routes(tasks):
+def open_routes(tasks, adults=1):
     """Reuse public points and routes in the request. Never infer a driving price."""
     cache, routes = {}, {}
     for city, a, b, mode in dict.fromkeys(tasks):
@@ -127,6 +127,10 @@ def open_routes(tasks):
                             "minutes": leg["duration_min"], "distance_km": leg["distance_km"],
                             "cash": 0 if mode == "walking" else None, "estimated": True, "source": "osrm",
                             "attribution": amap.ATTRIBUTION}
+            if mode == "driving":
+                ref = taxi_reference(city, start, end, leg["distance_km"], adults)
+                if ref:
+                    routes[task]["taxi_reference"] = ref
         except _ERRORS:
             continue
     return routes
@@ -175,7 +179,7 @@ def access_routes(rows, request, key):
     if use_open:
         if not tasks:
             return rows, "no_public_landmark"
-        results = open_routes(tasks)
+        results = open_routes(tasks, request.get("adults", 1))
     else:
         with ThreadPoolExecutor(max_workers=4) as pool:
             points = dict(zip(locations, pool.map(lambda p: _resolve(p, key), locations)))

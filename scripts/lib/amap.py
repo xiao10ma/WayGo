@@ -23,6 +23,7 @@ import urllib.parse
 import urllib.request
 from typing import Any
 
+from .fare_rules import metro_pair, taxi_reference
 from .routemap import (
     _fetch_osrm_leg,
     _load_geo_cache,
@@ -524,6 +525,12 @@ def estimate_route(
 
     use_open = _use_open(map_provider)
     key = "" if use_open else _get_amap_key(amap_key)
+    local = not dest_city or city.removesuffix("市") == dest_city.removesuffix("市")
+    reference = metro_pair(city, origin, destination) if local and mode_norm in ("all", "transit") else None
+    if reference and not key and mode_norm == "transit":
+        return {"ok": True, "source": "metro_reference", "degraded": True, "has_amap_key": False,
+                "metro_reference": reference, "modes": {"transit": {"available": False}},
+                "recommendation": f"地铁普通票参考 ¥{reference['unit_cash']}/人，班次和耗时未核实。"}
     if use_open:
         orig_pt = open_point(city, origin)
         dest_pt = open_point(dest_city or city, destination)
@@ -541,6 +548,7 @@ def estimate_route(
             missing.append(f"终点({destination})")
         return {
             "ok": False,
+            **({"metro_reference": reference} if reference else {}),
             "has_amap_key": bool(key),
             "message": f"未能解析坐标：{'、'.join(missing)}。请补充更具体的地名或城市名。",
             "upgrade_hint": "" if key else AMAP_UPGRADE_HINT,
@@ -667,6 +675,13 @@ def estimate_route(
         "modes": modes_out,
         "recommendation": recommendation,
     }
+    if reference and t_info.get("cost_cny") is None:
+        out["metro_reference"] = reference
+    if local and d_info.get("source") == "fallback_osrm":
+        ref = taxi_reference(city, orig_pt, dest_pt, d_info["distance_km"])
+        if ref:
+            d_info["taxi_reference"] = ref
+            out["recommendation"] += f" 杭州市区普通巡游车白天里程部分约 ¥{ref['unit_cash']}/车，等候等附加费另计。"
     if errors:
         out["warnings"] = errors
     if degraded:

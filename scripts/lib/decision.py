@@ -9,6 +9,7 @@ from concurrent.futures import ThreadPoolExecutor
 
 from . import access, quick
 from .deeplinks import CITY_META
+from .fare_rules import metro_pair
 from .options import build_plans
 from .storage import now_iso
 from .transport_cost import ESTIMATE_SOURCE, validate_estimate
@@ -147,11 +148,16 @@ def _local_days(req, sources):
     if not tasks:
         return days
     if req.get("map_provider") == "open":
-        if not {"photon", "osrm"} <= sources:
-            return days
-        indexed = [(t[4], (*t[:3], days[t[4]].get("mode", "driving"))) for t in tasks
-                   if "mode" in days[t[4]] or req.get("transfer_mode") != "transit"]
-        routes = access.open_routes(task for _, task in indexed)
+        adults = req.get("adults", 1)
+        transit = req.get("transfer_mode") == "transit"
+        indexed = []
+        for t in tasks:
+            day = days[t[4]]
+            if transit and "mode" not in day:
+                day.setdefault("legs", []).append(metro_pair(*t[:3], adults))
+            elif {"photon", "osrm"} <= sources:
+                indexed.append((t[4], (*t[:3], day.get("mode", "driving"))))
+        routes = access.open_routes((task for _, task in indexed), adults)
         for date, task in indexed:
             days[date].setdefault("legs", []).append(routes[task])
     else:
@@ -165,7 +171,9 @@ def _local_days(req, sources):
                 days[task[4]].setdefault("legs", []).append(route)
     for day in days.values():
         if day.get("legs") and all(day["legs"]):
-            day.update(commute_min=math.ceil(sum(leg["minutes"] for leg in day["legs"])), estimated=True)
+            day["estimated"] = True
+            if all(leg["minutes"] is not None for leg in day["legs"]):
+                day["commute_min"] = math.ceil(sum(leg["minutes"] for leg in day["legs"]))
             if all(leg["cash"] is not None for leg in day["legs"]):
                 day["cash"] = round(sum(leg["cash"] for leg in day["legs"]), 2)
     return days
@@ -193,12 +201,15 @@ def decide_trip(request, *, sources=quick.SOURCES):
     stops = [d for d in days.values() if d.get("stops")]
     if stops:
         complete = sum(d.get("commute_min") is not None for d in stops)
-        result["sources"]["daily"] = {"provider": "osrm" if request.get("map_provider") == "open" else "amap",
+        provider = "osrm" if request.get("map_provider") == "open" else "amap"
+        if provider == "osrm" and request.get("transfer_mode") == "transit":
+            provider = "metro_reference" if not any(d.get("mode") for d in stops) else "osrm_and_metro_reference"
+        result["sources"]["daily"] = {"provider": provider,
                                       "days_requested": len(stops), "days_routed": complete}
         if complete < len(stops):
-            result["warnings"].append("部分市内路线未查通，相关耗时和费用保留未知。")
+            result["warnings"].append("部分市内路线缺少耗时，已知的参考票价单独保留。")
     if request.get("map_provider") == "open":
-        result["warnings"].append("开源路网耗时不含实时拥堵和候车。无公交或打车实价，地铁参考费另标。")
+        result["warnings"].append("开源路网耗时不含实时拥堵和候车。地铁普通票和巡游出租车白天里程费仅作参考，班次、等候及附加费另核。")
     if result["adults"] > 1:
         result["warnings"].append("仅查询支持当前人数的渠道。车票按成人单价合计，余票不保证连座。")
     for name, label in (("outbound", "去程"), ("return", "返程")):

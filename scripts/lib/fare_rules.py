@@ -3,10 +3,12 @@
 from __future__ import annotations
 
 import re
+from decimal import Decimal, ROUND_HALF_UP
 
 # Ordinary single tickets to a common metro station, in CNY. No origin address is inferred.
 # Shanghai Metro, Beijing Metro distance tariffs and Shenzhen route prices, 2026-12-25.
 METRO = {
+    "杭州": ("定安路", {"杭州东": 4, "HGH": 7}),
     "上海": ("人民广场", {"上海": 3, "上海南": 5, "上海松江": 10, "上海虹桥": 7,
                        "PVG": 10, "SHA": 7, "SHA-T1": 6}),
     "北京": ("西单", {"北京": 3, "北京南": 3, "北京西": 3, "北京北": 3, "北京丰台": 4,
@@ -55,8 +57,51 @@ def metro_reference(city: str, stop: str, key: str, clock: str, departing: bool,
     if not clock or not earliest <= clock < "22:00":
         return None
     anchor, fares = METRO[city]
+    if city == "杭州" and flight and (clock < "09:00" if departing else clock >= "21:30"):
+        return None  # Allow for airport processing and a long ride to/from the centre.
     if key == "SHA" and stop.endswith("T1"):
         key = "SHA-T1"
     if key in fares:
         return city + anchor, fares[key]
     return None
+
+
+# Exact station pairs only. These are public reference prices, not live journey requests.
+HANGZHOU_METRO_SOURCES = {
+    "杭州东": "https://hz.bendibao.com/ditie/hc/dinganlu_huochedongzhan.shtml",
+    "HGH": "https://hk.trip.com/transport/metro/hangzhou-line-1.html",
+}
+HANGZHOU_TAXI = "https://zfgb.hangzhou.gov.cn/11/105220253/t121220253054/519507.shtml"
+
+
+def metro_pair(city, a, b, adults=1):
+    if city.removesuffix("市") != "杭州":
+        return None
+    names = {"杭州东站": "杭州东", "火车东站": "杭州东", "萧山国际机场": "HGH",
+             "杭州萧山国际机场": "HGH", "杭州东": "杭州东", "HGH": "HGH"}
+    for anchor, station in ((a, b), (b, a)):
+        key = names.get(station)
+        if anchor in ("定安路", "定安路站", "定安路地铁站") and key:
+            unit = METRO["杭州"][1][key]
+            return {"from": a, "to": b, "mode": "transit", "unit_cash": unit, "units": adults,
+                    "unit": "person", "cash": unit * adults, "estimated": True, "minutes": None,
+                    "source": "metro_reference", "source_url": HANGZHOU_METRO_SOURCES[key],
+                    "lines": ["杭州地铁1号线"], "timetable_checked": False}
+    return None
+
+
+def taxi_reference(city, start, end, distance_km, adults=1):
+    """Daytime distance component only. Never derive the meter price from a straight line."""
+    if city.removesuffix("市") != "杭州" or not 0 < distance_km <= 60:
+        return None
+    # Deliberately narrow coverage around the urban core and airport, excluding Lin'an.
+    if not all(30.15 <= p["lat"] <= 30.39 and 120.05 <= p["lng"] <= 120.46 for p in (start, end)):
+        return None
+    km = Decimal(str(distance_km))
+    fare = 13 + max(km - 3, 0) * Decimal("2.5") + max(km - 10, 0) * Decimal("1.25")
+    unit = int(fare.quantize(Decimal("1"), rounding=ROUND_HALF_UP))
+    cars = (adults + 3) // 4
+    return {"source": "hangzhou_meter", "source_url": HANGZHOU_TAXI, "estimated": True,
+            "basis": "daytime_distance_only", "distance_km": distance_km, "unit": "vehicle",
+            "unit_cash": unit, "units": cars, "cash": unit * cars, "included_in_total": False,
+            "excludes": ["低速等候", "夜间及节假日加收", "过路费", "燃油附加费", "特殊车型和区域附加费"]}

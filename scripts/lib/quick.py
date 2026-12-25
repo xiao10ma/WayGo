@@ -20,7 +20,7 @@ from .rail import direct_rail_quotes
 from .storage import now_iso
 from .suppliers import SUPPLIERS, supplier_search
 from .tourmind import tourmind_quotes
-from .transport_cost import COST_FIELDS, cost_quotes, validate_costs
+from .transport_cost import COST_FIELDS, cost_quotes, validate_costs, valid_transport_price
 from .weather import fetch_weather
 from .wego import wego_quotes
 
@@ -444,8 +444,10 @@ def quick_search(request: dict[str, Any], *, sources: frozenset[str] = SOURCES, 
         rows.extend(fallback["quotes"])
         status["wego"] = fallback["status"]
     if transport:
-        if adults > 1:
-            rows = [q for q in rows if q.get("adults") == adults and q.get("price_scope") == "party"]
+        received = len(rows)
+        rows = [q for q in rows if valid_transport_price(q, adults)]
+        if received != len(rows):
+            result["rejected_prices"] = received - len(rows)
         if rows and use_open:
             if {"photon", "osrm"} <= sources:
                 rows, status["osrm"] = access_routes(rows, request, "")
