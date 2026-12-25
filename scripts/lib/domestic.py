@@ -238,6 +238,27 @@ def _ctrip_flights(text: str, origin: str, dest: str, start: str) -> list[dict]:
     return rows
 
 
+def _ctrip_hotels(text: str, start: str, end: str) -> list[dict]:
+    """A hotel card can carry today's date even when its surrounding text says otherwise."""
+    nights = (dt.date.fromisoformat(end) - dt.date.fromisoformat(start)).days
+    expected = {"atime": start.replace("-", ""), "days": str(nights)}
+    base = "https://m.ctrip.com/webapp/hotels/detail?"
+    candidates = {}
+    for block in re.split(r"(?m)^#{2,6} ", text)[1:]:
+        name = block.partition("\n")[0].strip(" *")
+        links = re.findall(r"\]\(<" + re.escape(base) + r"([^<>\s]+)>\)", block)
+        if len(links) != 1 or not re.fullmatch(r"[\w·（）() 、，.\-]{2,90}", name):
+            continue
+        params = urllib.parse.parse_qs(links[0], keep_blank_values=True)
+        if any(params.get(k) != [v] for k, v in expected.items()) or len(params.get("hotelid", [])) != 1:
+            continue
+        hotel_id = params["hotelid"][0]
+        if re.fullmatch(r"[0-9]{1,16}", hotel_id):
+            candidates[hotel_id] = {"name": name, "url": base + urllib.parse.urlencode(
+                {"hotelid": hotel_id, **expected}), "notes": "房型、人数和含税全程价待核"}
+    return list(candidates.values())
+
+
 def _query(provider: str, kind: str, origin: str, dest: str, start: str, end: str,
            adults: int, limit: int) -> tuple[list, dict]:
     if provider == "fliggy_top":
@@ -247,15 +268,18 @@ def _query(provider: str, kind: str, origin: str, dest: str, start: str, end: st
     if kind == "hotel":
         prompt = f"查询{start}入住{end}退房{dest}1间房{adults}成人，列出房型、含税全程总价。只查价，不预订。"
     elif kind == "flight":
-        prompt = f"查询{start}{origin}到{dest}单程直飞经济舱机票，一位成人，请列出航班号、时刻和含税总价。只查价，不下单。"
+        prompt = (f"查询{start}{origin}到{dest}单程直飞经济舱机票，一位成人，"
+                  f"按价格从低到高列出{PROVIDERS[provider]}航班卡片，附航班号、时刻、含税总价和核价入口。只查价，不下单。")
     else:
         prompt = f"查询{start}{origin}到{dest}直达火车二等座，一位成人，请列出车次、时刻、余票和票价。只查价，不预订。"
     if provider == "meituan":
         return [], {"reference_text": _run(provider, [origin or dest, prompt])}
     text = _wendao(prompt)
     rows = _ctrip_flights(text, origin, dest, start) if kind == "flight" else []
-    # Generated recommendations can link to unrelated dates. Keep text for review, use our dated links.
-    return rows, {"reference_text": re.sub(r"\[([^\]\n]*)\]\(<?https?://[^\n)]*\)", r"\1", text)}
+    details = {"reference_text": re.sub(r"\[([^\]\n]*)\]\(<?https?://[^\n)]*\)", r"\1", text)}
+    if kind == "hotel":
+        details["candidates"] = _ctrip_hotels(text, start, end)[:limit]
+    return rows, details
 
 
 def domestic_search(

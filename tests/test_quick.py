@@ -35,6 +35,7 @@ class QuickSearchTests(unittest.TestCase):
         for name, module, method in [
             ("fuel", transport_cost, "fuel_schedule"), ("weather", quick, "fetch_weather"), ("rail", rail, "query_12306_trains"),
             ("domestic", quick, "domestic_search"), ("wego", quick, "wego_quotes"),
+            ("tourmind", quick, "tourmind_quotes"),
         ]:
             patch = mock.patch.object(module, method)
             setattr(self, name, patch.start())
@@ -52,6 +53,7 @@ class QuickSearchTests(unittest.TestCase):
         self.domestic.return_value = {"ok": True, "providers": {"fliggy": {"status": "quoted"}},
                                       "quotes": [self.flight, dict(self.flight, id="express", base_fare=550, main_leg_min=120)]}
         self.wego.return_value = {"ok": False}
+        self.tourmind.return_value = {"status": "unavailable", "quotes": []}
 
     def test_mobile_handbook_with_incomplete_fares(self):
         trip = dict(self.args, trip_id="test", end_date=self.end, price_quotes=[self.flight])
@@ -238,11 +240,13 @@ class QuickSearchTests(unittest.TestCase):
         self.assertEqual(r["status"], "results")
 
     def test_failed_sources_do_not_hide_other_results(self):
+        self.tourmind.side_effect = TimeoutError("never print this")
         self.weather.side_effect = TimeoutError("never print this")
         self.domestic.side_effect = OSError("never print this")
         self.wego.return_value = {"ok": True, "complete": False, "quotes": [self.flight]}
         result = quick.quick_search(self.args)
         self.assertEqual(result["weather"]["status"], "unavailable")
+        self.assertEqual(result["sources"]["tourmind"], "timeout")
         self.assertEqual(result["sources"]["wego"], "partial")
         self.assertEqual(len(result["quotes"]), 1)
         self.assertNotIn("never print this", str(result))

@@ -12,11 +12,21 @@
 {"origin":"上海","destination":"北京","start_date":"2027-01-01"}
 ```
 
-- 默认 `kind=transport`。先用 Open-Meteo 预检天气，再并行调用主线已有的 12306 直查和国内机票查询，不重复启动 12306 MCP。携程问道可匿名试查，已安装飞猪时一起查。默认并行查 Wego 销售方报价。单查火车或机票用 `train` 或 `flight`。只在用户确认住宿需求后用 `hotel`，此时另给退房日 `end_date` 和成人数 `adults`。
+- 默认 `kind=transport`。先用 Open-Meteo 预检天气，再并行调用主线已有的 12306 直查和国内机票查询，不重复启动 12306 MCP。携程问道可匿名试查，已安装飞猪时一起查。默认并行查 TourMind 和 Wego 销售方报价。单查火车或机票用 `train` 或 `flight`。只在用户确认住宿需求后用 `hotel`，此时另给退房日 `end_date` 和成人数 `adults`。
 - 默认 `preference=balanced` 优先按含接驳和机建燃油的最低总价上浮 10% 划定区间，再选耗时最短的。可用 `price` 选最低价或 `time` 选最短耗时。未把时间折价。先在本次所有有效结果里选择，再精简给 Agent 的候选，保留推荐、最省钱和在途最短的方案。
 - `status=confirm_dates` 时尚未查价，先按 `weather.advisory` 询问是否改期。仅在用户确认后传 `keep_dates=true`。天气超出预报范围或不可用时要说明。单个渠道失败不影响其他来源。
 - `status=results` 时从 `quotes` 取出 `recommendation.pick` 对应项，提供理由和备选。单程交通按一人计，区分票面价与门到门总成本。酒店只比较一间房含税全程报价。没有明确报价时返回 `no_verified_prices` 和核价链接。无需创建行程，不写入档案、报价或飞书。12306 可缓存公共车站表。
 - 无 MCP 时，Agent 可运行 `python3 scripts/waygo.py quick --origin 上海 --destination 北京 --start 2027-01-01`。本机只需要 Python 标准库和网络。部署的 HTTP 版本只查运营方在下文启用的来源。
+
+### 查询同一航班在飞猪和携程的报价
+
+`kind=flight` 或 `transport` 可一次查询多个来源。各来源只返回部分报价，不能据此认定全网最低。
+
+- 每次查询固定出发日期、单程、直飞、一名成人和经济舱。按营销航班号、两端实际机场、起降时刻和到达日偏移匹配，`flight_comparisons` 最多给出三组。航班相同也要核对行李、退改和舱位条件。每个 `quote_id` 都能在 `quotes` 中找到该平台自己的报价和查询时间。飞猪和携程的 `url` 是各自的核价入口，不能互换。顶层 `links` 只是搜索入口。
+- `display_price` 是该来源的标价或明确拆出的票面价，`ticket_total` 是已知税费后的机票价，均不含接驳。税费不明时 `ticket_total` 为空，只有参考费率时单列 `estimated_ticket_total`。落地总价看各自的 `cost`。用户只考虑飞猪、携程时，`recommendation.domestic_lowest_display` 给出各平台最低标价的报价 ID，可能对应不同航班。
+- [TourMind 机票查询](https://github.com/tourmind-com/Tourmind-Booking-Skills/blob/main/skills/flight-booking-ai/references/parameter_guide.md)使用公开访客搜索。以实际机场发起查询，多机场城市可能只覆盖部分航班。核对最多 50 条单人报价的余位、时刻和人民币金额。同一航班保留含税价最低的一条，不拼接其他报价的行李额。只有票面加税费合计等于总价才采纳。税费合计不拆成虚构的机建和燃油明细。这里没有出票前验价，也不创建订单。
+- [TourMind 酒店查询](https://github.com/tourmind-com/Tourmind-Booking-Skills/blob/main/skills/tourmind-booking/references/parameter_guide.md)仅匹配国内城市，按同一入住日期、退房日期、房数及人数批量查最多 20 家的房型。跳过待供应商确认、无法容纳入住人数和外币报价。每家留最低房费，前五家放入 `room_offers`，共计家数见 `hotels_priced`。`room_total` 是整段住宿房费，含税情况和到店费用待核。仅用 Stripe 支付时参考 `if_paid_by_stripe`，不重复加手续费。只有房型报价时返回 `status=room_rates`。飞猪脱敏价和携程参考房型只供核实，携程详情链接须匹配日期和晚数。
+- [TourMind 的外部酒店比价](https://github.com/tourmind-com/Tourmind-Booking-Skills/blob/main/skills/tourmind-booking/references/ota_price_comparison.md)可能没有报价，不保证提供携程国内站或飞猪。WayGo 分别查国内平台和 TourMind，访客接口不传姓名、个人地标或鉴权信息，不返回验价凭据和一次性链接。没有任何来源保证会员价、券后价或最终可订。
 
 ### 让 Agent 一次拿到交通、费用和目的地资料
 
@@ -33,7 +43,7 @@
 }
 ```
 
-- 默认 `depth=full` 并行查 12306、已启用的国内渠道和 Wego。Wego 可能需要数十秒，最多再查 3 个行程的 `flights_get_trip`，核对航段、日期、时刻、人民币、全员口径及 `includesFees`。每个行程保留至多 5 个不同销售方的含费报价 `seller_offers`。只取查询结果，不操作订单。使用 `depth=fast` 时，国内没有有效航班才补查 Wego。
+- 默认 `depth=full` 并行查 12306、已启用的国内渠道、TourMind 和 Wego。Wego 可能需要数十秒，最多再查 3 个行程的 `flights_get_trip`，核对航段、日期、时刻、人民币、全员口径及 `includesFees`。每个行程保留至多 5 个不同销售方的含费报价 `seller_offers`。只取查询结果，不操作订单。使用 `depth=fast` 时，其他渠道均无有效航班才补查 Wego。
 - 回答优先用 `recommendation.pick`。按 `lowest_by_mode` 找到各方式候选，`amount_by_mode` 给出对应金额。看 `price_basis` 是否为 `total`，`subtotal` 只比 `components` 中各方都有的收费项，`fare_only` 只能比较平台标价。缺项看 `cost.missing`，不要把小计说成最低总价。只有 `time_basis=door_to_door` 才能报门到门时间。
 - `cost.total` 是单人报价加尚未包含的机建燃油和两端接驳。`cost.status` 区分 `complete`、`estimated` 和 `incomplete`。有可比的明确含费机票或税费明细时，优先用它们比价。`verified_flight_price` 是核实了税费的最低机票报价，未含地面交通。其他平台未确认是否含费时，另给 `total_if_included` 和 `recommendation.if_included`。不同销售方的报价独立核算。估算只保留在本次结果，不写入已确认金额或价格监测。
 - `origin_place` 和 `destination_place` 只交给高德。未给地标时按城市公共参考点查，结果里有实际匹配的两端地点及方式。高德按站点和时段复用路线，单次最多 16 组。白天采用代表时段，早晚按小时估算，跨日按实际抵达日。仅作预算，不保证赶得上首末班。默认 `auto` 先查公交，取不到价格再查打车估价。可指定 `taxi` 或 `transit`。候机和出机场分别预留 100、30 分钟，候车和出站分别预留 35、10 分钟。
@@ -112,6 +122,6 @@ python3 scripts/http_bridge.py --search-only --host 127.0.0.1 --port 8765
 | `/api/compare` | 比较已核实的报价，支持 `transfers` |
 | `/api/offpeak` | 比较各个时间窗口的机酒成本 |
 
-- 默认 `WAYGO_BRIDGE_PROVIDERS` 为空，服务端不向上游提交查询，返回 `mode=links_only`。先用这个模式试跑核价和用户补价流程。获得允许相应用户规模、展示方式和用量的授权后，由运营方按需设置逗号分隔的渠道名称，如 `WAYGO_BRIDGE_PROVIDERS=fliggy`。一键查价另支持 `weather`、`12306`、`wego`、`fliggy_top`、`amap`、`photon`、`tavily`、`fuel`。例如经确认可用后设置 `WAYGO_BRIDGE_PROVIDERS=weather,12306,ctrip,wego`。仅开通获批渠道。每个进程最多并行执行 4 个上游查价请求组，繁忙时回退核价链接。
+- 默认 `WAYGO_BRIDGE_PROVIDERS` 为空，服务端不向上游提交查询，返回 `mode=links_only`。先用这个模式试跑核价和用户补价流程。获得允许相应用户规模、展示方式和用量的授权后，由运营方按需设置逗号分隔的渠道名称，如 `WAYGO_BRIDGE_PROVIDERS=fliggy`。一键查价另支持 `weather`、`12306`、`wego`、`tourmind`、`fliggy_top`、`amap`、`photon`、`tavily`、`fuel`。例如经确认可用后设置 `WAYGO_BRIDGE_PROVIDERS=weather,12306,ctrip,fliggy,tourmind,wego`。仅开通获批渠道。每个进程最多并行执行 4 个上游查价请求组，繁忙时回退核价链接。
 - 申请入口包括[飞猪推广者计划](https://flyai.open.fliggy.com/docs/partner)、[携程分销联盟](https://pages.ctrip.com/public/dlhz.htm)和[美团生态开放平台](https://openapi.meituan.com/)。核实各自的数据展示、缓存、跳转、归因和再分发范围。分销准入和试用查询权限需分别确认。正式业务接口若不同，需要单独适配。
 - 上线前在产品后端完成用户身份验证、按用户限流和上游配额控制，设置 HTTPS、超时和日志脱敏。不要把桥接令牌或上游密钥打包在小程序、网页或开源仓库里。只允许产品后端访问桥接进程。非回环地址必须配置 `WAYGO_BRIDGE_TOKEN`，该共享令牌只认证调用服务，无法区分终端用户。

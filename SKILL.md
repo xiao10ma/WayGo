@@ -18,11 +18,12 @@ WayGo 覆盖「灵感拍板 → 跨平台透明比价 → 社媒去噪与错峰�
 用户直接说「下周五上海去北京，坐飞机还是高铁？」时，优先在对话里给出建议。使用已知的出发地、目的地、日期，按用户时区解析相对日期，只追问真正缺失或有歧义的条件。**直接查价无需先初始化个人档案、安装额外工具、申请密钥、登录或绑定飞书。** 先处理这次需求，只有用户希望保存偏好或使用完整行程时再进入下方引导。
 
 1. 境内单程交通调用一次 `waygo_quick_search`，传入中文 `origin`、`destination`、`start_date`。只有 CLI 的环境由 Agent 在后台运行 `python3 scripts/waygo.py quick --origin 上海 --destination 北京 --start <日期>`。云端 Agent 可调用 `quickTravelSearch`。不需要用户打开 HTML、复制 JSON 或自己跑命令。
-2. 默认 `depth=full` 同时查国内渠道与 Wego 销售方。赶着先看结果时用 `fast`。用户给了地标时传 `origin_place`、`destination_place`，由高德自动估算两端接驳。默认在最低可比金额上浮 10% 内选耗时最短的，想省钱用 `preference=price`，赶时间用 `time`。只查火车或机票用 `kind=train` 或 `flight`。酒店确认住宿偏好后用 `kind=hotel`、`end_date` 和 `adults` 单查。
+2. 默认 `depth=full` 同时查国内渠道、TourMind 与 Wego 销售方。赶着先看结果时用 `fast`。用户给了地标时传 `origin_place`、`destination_place`，由高德自动估算两端接驳。默认在最低可比金额上浮 10% 内选耗时最短的，想省钱用 `preference=price`，赶时间用 `time`。只查火车或机票用 `kind=train` 或 `flight`。酒店确认住宿偏好后用 `kind=hotel`、`end_date` 和 `adults` 单查。
 3. 此工具已做天气预检。返回 `confirm_dates` 时先展示降雨风险和附近可选日期，用户明确保留原日期后才用 `keep_dates=true` 继续。天气不可用就说明未核实。禁止自行跳过日期确认。
 4. 按 `recommendation.pick` 和 `lowest_by_mode` 先说推荐及备选、出发到达时刻（注意跨日）、来源、查询时间。给出平台标价、另付机建燃油、两端接驳和合计。优先用 `lowest_verified_flight`，已含费的机票不再加税。出现 `if_included` 时说明税费未明确的低价是否影响结论。`price_basis` 为 `subtotal` 或 `fare_only` 时不得声称最低总价，`cost.status=estimated` 时说清参考起终点与估算项。仅在 `time_basis=door_to_door` 时比较门到门时间，绝不折现时间。用户无需手填费用。
-5. 只比较当次明确报价，`unverified` 只供核实。某个渠道没装或授权不足时，优先交付其余渠道的结果。确需会员价、最终房型或未取得价格时，才给对应平台核价入口。遇到登录或验证码立即停止该渠道的自动操作。
-6. 如还要查某景点，随请求给 `guide_topic`，只查地点用 `kind=explore`。使用返回的 `guides.places`、`nearby_indoor` 和 `indexed_notes`，区分地图信息与近期公开索引摘要，不把营销笔记、缺失时间或过期信息当作营业证明。未取得资料时直接说明范围。参数和数据源详见[一键查价接入方式](references/domestic-search.md#一次调用完成查价)。
+5. 用户想在飞猪或携程购买时，查看 `flight_comparisons`，按 `quote_id` 找回各自的报价和核价入口。没有同班匹配时可用 `recommendation.domestic_lowest_display`，说明是各平台不同航班的标价。税费未知时只报标价和明确标注的估算。TourMind 是独立来源，税费合计不可挪给别家，不能代作飞猪或携程的结算价。酒店 `room_offers` 提供全程房费，和已明确含税的 `quotes` 分开展示。`status=room_rates` 时没有含税排名。
+6. 只比较当次明确报价，`unverified` 只供核实。某个渠道没装或授权不足时，优先交付其余渠道的结果。确需会员价、最终房型或未取得价格时，才给对应平台核价入口。遇到登录或验证码立即停止该渠道的自动操作。
+7. 如还要查某景点，随请求给 `guide_topic`，只查地点用 `kind=explore`。使用返回的 `guides.places`、`nearby_indoor` 和 `indexed_notes`，区分地图信息与近期公开索引摘要，不把营销笔记、缺失时间或过期信息当作营业证明。未取得资料时直接说明范围。参数和数据源详见[一键查价接入方式](references/domestic-search.md#一次调用完成查价)。
 
 ## 通用前置检查与零命令行首次引导
 
