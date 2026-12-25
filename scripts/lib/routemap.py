@@ -467,6 +467,10 @@ def extract_stops_from_trip(trip: dict[str, Any]) -> list[dict[str, Any]]:
                     "lat": item.get("lat"),
                     "lng": item.get("lng"),
                     "coord_sys": item.get("coord_sys", "wgs84"),
+                    "xhs_url": item.get("xhs_url") or item.get("xhs_note_url") or item.get("xiaohongshu_url") or "",
+                    "xhs_title": item.get("xhs_title") or "",
+                    "image_url": item.get("image_url") or "",
+                    "photo_url": item.get("photo_url") or "",
                 }
             )
     return stops

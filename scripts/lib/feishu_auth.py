@@ -11,10 +11,11 @@ with pure Python 3 stdlib — zero third-party packages required.
    auto-deleted after authorization) plus terminal QR for direct CLI runs.
 3. Fallback URL: return the full `verification_uri_complete` and `user_code`.
 
-Pre-fills all 13 fine-grained WayGo tenant scopes (`addons` + `createOnly=true`)
+Pre-fills all 14 fine-grained WayGo tenant scopes (`addons` + `createOnly=true`)
 in a single authorization step so users get calendar, rich mobile docx handbook
-(with inline route map upload & in-place updates), bitable, bot card & image
-upload ready out of the box with zero manual Developer Console setup.
+(with inline route map upload, automatic edit/manage permission grant & in-place
+updates), bitable, bot card & image upload ready out of the box with zero manual
+Developer Console setup.
 
 Security guarantee:
 - `client_secret` returned by Feishu is written directly to ~/.config/waygo/config.json
@@ -73,6 +74,7 @@ WAYGO_FEISHU_ADDONS: dict[str, Any] = {
             "docx:document:readonly",
             "docx:document:write_only",
             "docs:document.media:upload",
+            "docs:permission.member:create",
             "base:app:create",
             "base:table:create",
             "base:record:create",
@@ -324,8 +326,9 @@ def begin_qr_registration(
        terminal QR for direct CLI usage.
     3. Fallback URL: return `verification_uri_complete` and `user_code`.
 
-    Pre-requests all 13 WayGo fine-grained scopes (calendar, rich docx + drive
-    media upload, base/bitable, bot message & image upload) right during authorization.
+    Pre-requests all 14 WayGo fine-grained scopes (calendar, rich docx + drive
+    media upload + collaborator permission grant, base/bitable, bot message &
+    image upload) right during authorization.
     """
     brand_key = "lark" if brand == "lark" else "feishu"
     origin = ACCOUNTS_ORIGINS[brand_key]
@@ -444,6 +447,7 @@ def inspect_feishu_bot_status(
         "pending_audit": False,
         "has_im_resource": False,
         "has_doc_media_upload": False,
+        "has_doc_permission_grant": False,
         "developer_console_url": f"{console_origin}/app/{app_id}/version" if app_id else f"{console_origin}/app",
         "bot_settings_url": f"{console_origin}/app/{app_id}/bot" if app_id else f"{console_origin}/app",
         "hint": "",
@@ -502,6 +506,9 @@ def inspect_feishu_bot_status(
         scopes = {str(s.get("scope") or "") for s in (app.get("scopes") or []) if isinstance(s, dict)}
         result["has_im_resource"] = "im:resource" in scopes
         result["has_doc_media_upload"] = bool(scopes & {"docs:document.media:upload", "drive:drive", "docs:doc"})
+        result["has_doc_permission_grant"] = bool(
+            scopes & {"docs:permission.member:create", "drive:drive", "drive:file", "docs:doc"}
+        )
     except Exception:
         pass
 

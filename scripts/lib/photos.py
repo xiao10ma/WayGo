@@ -13,6 +13,7 @@ from __future__ import annotations
 
 import base64
 import hashlib
+import html as html_lib
 import json
 import re
 import ssl
@@ -49,7 +50,7 @@ _NOISE_PREFIXES = (
     "网红",
 )
 
-_SKIP_PHOTO_TYPES = frozenset({"station", "train", "airport", "flight"})
+_SKIP_PHOTO_TYPES = frozenset({"station", "train", "airport", "flight", "hotel"})
 
 # Common famous Chinese local dishes / travel subjects that often appear inside longer stop titles
 _FOOD_OR_LANDMARK_RE = re.compile(
@@ -60,12 +61,249 @@ _FOOD_OR_LANDMARK_RE = re.compile(
 _SUB_REGION_PREFIXES = ("晋江", "石狮", "泉州", "丰泽", "鲤城", "洛江", "惠安", "安溪", "永春", "德化", "南安")
 
 
+_XHS_NOTE_RE = re.compile(
+    r"^https?://(?:www\.)?xiaohongshu\.com/(?:explore|discovery/item)/([0-9a-fA-F]{24})(?:[/?#].*)?$"
+)
+_XHS_SHORT_RE = re.compile(r"^https?://xhslink\.com/[A-Za-z0-9/_-]+(?:[/?#].*)?$")
+_XHS_ANY_NOTE_RE = re.compile(
+    r"https?://(?:www\.)?xiaohongshu\.com/(?:explore|discovery/item)/([0-9a-fA-F]{24})"
+)
+
+
 def build_xiaohongshu_search_url(query: str, city: str = "") -> str:
-    """Build a one-tap Xiaohongshu search URL for real user photos & latest reviews."""
+    """Build a Xiaohongshu search URL (for Stage 2-3 manual research, not per-stop real post links)."""
     q = query.strip()
     c = city.strip()
     full = f"{c} {q}".strip() if (c and c not in q) else q
     return f"https://www.xiaohongshu.com/search_result?keyword={urllib.parse.quote(full, safe='')}"
+
+
+def is_xiaohongshu_post_url(url: str) -> bool:
+    """Return True only for real Xiaohongshu post/note URLs (never `/search_result` links)."""
+    u = str(url or "").strip()
+    if not u or "/search_result" in u:
+        return False
+    return bool(_XHS_NOTE_RE.match(u) or _XHS_SHORT_RE.match(u))
+
+
+def extract_xhs_note_id(url: str) -> str:
+    """Extract the 24-hex Xiaohongshu note ID from a real post URL if present."""
+    m = _XHS_NOTE_RE.match(str(url or "").strip())
+    return m.group(1) if m else ""
+
+
+def normalize_xhs_post_url(url: str) -> str:
+    """Normalize a real Xiaohongshu post URL while preserving `xsec_token` and `xhslink.com` links."""
+    u = str(url or "").strip()
+    if not is_xiaohongshu_post_url(u):
+        return ""
+    if _XHS_SHORT_RE.match(u) or "xsec_token=" in u:
+        return u
+    nid = extract_xhs_note_id(u)
+    return f"https://www.xiaohongshu.com/explore/{nid}" if nid else u
+
+
+def _xhs_post_cache_path() -> Path:
+    return get_waygo_home() / ".xhs_post_cache.json"
+
+
+def _load_xhs_post_cache() -> dict[str, dict[str, Any]]:
+    path = _xhs_post_cache_path()
+    if not path.exists():
+        return {}
+    try:
+        data = json.loads(path.read_text(encoding="utf-8"))
+        return data if isinstance(data, dict) else {}
+    except (OSError, json.JSONDecodeError):
+        return {}
+
+
+def _save_xhs_post_cache(cache: dict[str, dict[str, Any]]) -> None:
+    path = _xhs_post_cache_path()
+    tmp = path.with_suffix(".tmp")
+    tmp.write_text(json.dumps(cache, ensure_ascii=False, indent=2), encoding="utf-8")
+    tmp.replace(path)
+
+
+def _clean_xhs_title(raw: str) -> str:
+    t = html_lib.unescape(re.sub(r"<[^>]+>", "", raw or ""))
+    t = re.sub(r"\s+", " ", t).strip()
+    t = re.sub(r"\s*[-–—|_]\s*小红书\s*$", "", t)
+    t = t.replace("\ufffd", "")
+    t = "".join(ch for ch in t if not (0xD800 <= ord(ch) <= 0xDFFF) and ord(ch) >= 32)
+    return t.strip()
+
+
+def _fetch_xhs_posts_from_public_search(query: str, timeout: int = 8) -> tuple[list[dict[str, str]], bool]:
+    """Respectfully fetch indexed real Xiaohongshu post URLs from public search (zero anti-bot bypass).
+
+    Returns `(posts, blocked)`. If any verification/CAPTCHA page is returned, immediately signals
+    `blocked=True` so the caller stops querying for the rest of the run.
+    """
+    url = "https://www.so.com/s?" + urllib.parse.urlencode({"q": f"site:xiaohongshu.com {query}"})
+    req = urllib.request.Request(
+        url,
+        headers={
+            "User-Agent": "Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/126.0.0.0 Safari/537.36",
+            "Accept-Language": "zh-CN,zh;q=0.9",
+        },
+    )
+    try:
+        with urllib.request.urlopen(req, timeout=timeout) as resp:
+            body = resp.read().decode("utf-8", errors="ignore")
+    except (urllib.error.URLError, TimeoutError, ssl.SSLError, OSError):
+        return [], False
+
+    if "安全验证" in body or "验证码" in body or "antispider" in body.lower():
+        return [], True
+
+    blocks = re.findall(r'<li[^>]*class="[^"]*res-list[^"]*"[^>]*>(.*?)</li>', body, re.S)
+    results: list[dict[str, str]] = []
+    seen: set[str] = set()
+    for blk in blocks:
+        m_url = _XHS_ANY_NOTE_RE.search(blk)
+        if not m_url:
+            continue
+        nid = m_url.group(1)
+        if nid in seen:
+            continue
+        seen.add(nid)
+        m_h3 = re.search(r"<h3[^>]*>(.*?)</h3>", blk, re.S)
+        title = _clean_xhs_title(m_h3.group(1) if m_h3 else "")
+        snippet = _clean_xhs_title(blk)
+        results.append(
+            {
+                "note_id": nid,
+                "url": f"https://www.xiaohongshu.com/explore/{nid}",
+                "title": title,
+                "snippet": snippet,
+            }
+        )
+    return results, False
+
+
+def resolve_stop_xhs_post(
+    name: str,
+    *,
+    place: str = "",
+    city: str = "",
+    explicit_url: str = "",
+    explicit_title: str = "",
+    allow_network: bool = True,
+    used_note_ids: set[str] | None = None,
+    post_cache: dict[str, dict[str, Any]] | None = None,
+    city_pool: list[dict[str, str]] | None = None,
+    search_state: dict[str, Any] | None = None,
+) -> dict[str, Any] | None:
+    """Resolve a real Xiaohongshu post URL (never a search URL) for a stop.
+
+    Priority:
+    1. Explicit real post URL on the itinerary stop (`xhs_url` / `xhs_note_url` / `xiaohongshu_url`)
+    2. Persistent local cache (`~/.config/waygo/.xhs_post_cache.json`)
+    3. Polite, rate-limited public search pool (immediately stops on any verification challenge)
+    """
+    if explicit_url and is_xiaohongshu_post_url(explicit_url):
+        norm = normalize_xhs_post_url(explicit_url)
+        nid = extract_xhs_note_id(norm)
+        if used_note_ids is not None and nid:
+            used_note_ids.add(nid)
+        return {
+            "url": norm,
+            "title": str(explicit_title or "").strip(),
+            "note_id": nid,
+            "is_real_post": True,
+            "source": "explicit",
+        }
+
+    cache_key = f"{city}|{place or name}".strip()
+    own_cache = post_cache is None
+    cache = _load_xhs_post_cache() if own_cache else post_cache
+    if cache_key in cache:
+        cached = dict(cache[cache_key])
+        if cached.get("url") and is_xiaohongshu_post_url(cached["url"]):
+            nid = extract_xhs_note_id(cached["url"])
+            if used_note_ids is not None and nid:
+                used_note_ids.add(nid)
+            cached["is_real_post"] = True
+            return cached
+        if not allow_network:
+            return None
+
+    if not allow_network:
+        return None
+
+    state = search_state if search_state is not None else {"queries": 0, "blocked": False, "max_queries": 2}
+    candidates: list[dict[str, str]] = list(city_pool or [])
+
+    if not candidates and not state.get("blocked") and state.get("queries", 0) < state.get("max_queries", 2):
+        core_q = _clean_candidate(place or name)
+        q_str = f"{city} {core_q}".strip() if (city and city not in core_q) else core_q
+        if q_str:
+            state["queries"] = state.get("queries", 0) + 1
+            fetched, blocked = _fetch_xhs_posts_from_public_search(q_str)
+            if blocked:
+                state["blocked"] = True
+            elif fetched:
+                candidates.extend(fetched)
+                if city_pool is not None:
+                    existing_ids = {c["note_id"] for c in city_pool}
+                    for item in fetched:
+                        if item["note_id"] not in existing_ids:
+                            city_pool.append(item)
+                            existing_ids.add(item["note_id"])
+
+    if not candidates:
+        return None
+
+    # Score candidate posts by city + stop keyword relevance while preferring distinct posts per stop
+    city_c = city.strip().rstrip("市")
+    stop_kws = extract_photo_queries(name, place=place, city=city)[:6]
+    used = used_note_ids if used_note_ids is not None else set()
+    scored: list[tuple[int, dict[str, str]]] = []
+    for cand in candidates:
+        title = cand.get("title", "")
+        snippet = cand.get("snippet", "")
+        combined = f"{title} {snippet}"
+        if city_c and city_c not in combined:
+            continue
+        score = 1
+        for kw in stop_kws:
+            if kw in title:
+                score += 12
+                break
+            if kw in snippet:
+                score += 5
+                break
+        if cand.get("note_id") in used:
+            score -= 8
+        scored.append((score, cand))
+
+    if not scored:
+        return None
+    scored.sort(key=lambda x: x[0], reverse=True)
+    best_score, best = scored[0]
+    if best_score <= 0 and best.get("note_id") in used:
+        return None
+
+    nid = best.get("note_id", "")
+    if used_note_ids is not None and nid:
+        used_note_ids.add(nid)
+    resolved = {
+        "url": best["url"],
+        "title": best.get("title", ""),
+        "note_id": nid,
+        "is_real_post": True,
+        "source": "public_search",
+    }
+    cache[cache_key] = {
+        "url": resolved["url"],
+        "title": resolved["title"],
+        "note_id": nid,
+        "source": resolved["source"],
+    }
+    if own_cache:
+        _save_xhs_post_cache(cache)
+    return resolved
 
 
 def _photo_cache_dir() -> Path:
@@ -431,11 +669,42 @@ def enrich_stops_with_photos(
     allow_network: bool = True,
     inline_data_uri: bool = True,
 ) -> dict[str, Any]:
-    """Attach real photo metadata (`photo_url`, `photo_src`, `photo_local_path`, `xhs_url`) to stops."""
+    """Attach real photo metadata (`photo_url`, `photo_src`, `photo_local_path`) and real XHS post URLs."""
     meta_cache = _load_photo_meta()
+    xhs_cache = _load_xhs_post_cache()
+    xhs_cache_dirty = False
+    used_note_ids: set[str] = set()
+    city_pool: list[dict[str, str]] = []
+    search_state: dict[str, Any] = {"queries": 0, "blocked": False, "max_queries": 2}
     fetched = 0
+    xhs_posts_attached = 0
     cover_src = ""
     cover_local = ""
+
+    # Pre-seed city-level real Xiaohongshu post pool with at most 2 polite queries when stops lack explicit post URLs
+    needs_xhs_lookup = any(
+        str(s.get("type") or "spot") not in _SKIP_PHOTO_TYPES
+        and not is_xiaohongshu_post_url(
+            str(s.get("xhs_url") or s.get("xhs_note_url") or s.get("xiaohongshu_url") or "")
+        )
+        and f"{str(s.get('city') or destination)}|{str(s.get('place') or s.get('name') or s.get('title') or '')}".strip()
+        not in xhs_cache
+        for s in stops
+    )
+    if allow_network and destination and needs_xhs_lookup:
+        for suffix in ("攻略 实拍", "美食 打卡"):
+            if search_state["blocked"] or search_state["queries"] >= search_state["max_queries"]:
+                break
+            search_state["queries"] += 1
+            batch, blocked = _fetch_xhs_posts_from_public_search(f"{destination} {suffix}")
+            if blocked:
+                search_state["blocked"] = True
+                break
+            existing_ids = {c["note_id"] for c in city_pool}
+            for item in batch:
+                if item["note_id"] not in existing_ids:
+                    city_pool.append(item)
+                    existing_ids.add(item["note_id"])
 
     for stop in stops:
         title = str(stop.get("name") or stop.get("title") or "")
@@ -443,10 +712,36 @@ def enrich_stops_with_photos(
         city = str(stop.get("city") or destination)
         stype = str(stop.get("type") or "spot")
 
-        # Always attach one-tap Xiaohongshu real-photo/review link for non-transit stops
+        # Attach real Xiaohongshu post URL (never a `/search_result` link)
         if stype not in _SKIP_PHOTO_TYPES and (place or title):
-            xhs_q = _clean_candidate(place or title)
-            stop["xhs_url"] = build_xiaohongshu_search_url(xhs_q, city=city)
+            explicit_xhs = str(
+                stop.get("xhs_url") or stop.get("xhs_note_url") or stop.get("xiaohongshu_url") or ""
+            ).strip()
+            explicit_xhs_title = str(stop.get("xhs_title") or "").strip()
+            before_cache_len = len(xhs_cache)
+            post = resolve_stop_xhs_post(
+                title,
+                place=place,
+                city=city,
+                explicit_url=explicit_xhs,
+                explicit_title=explicit_xhs_title,
+                allow_network=allow_network,
+                used_note_ids=used_note_ids,
+                post_cache=xhs_cache,
+                city_pool=city_pool,
+                search_state=search_state,
+            )
+            if len(xhs_cache) != before_cache_len:
+                xhs_cache_dirty = True
+            if post and post.get("url"):
+                stop["xhs_url"] = post["url"]
+                stop["xhs_title"] = post.get("title", "")
+                stop["xhs_is_post"] = True
+                xhs_posts_attached += 1
+            else:
+                stop.pop("xhs_url", None)
+                stop.pop("xhs_title", None)
+                stop["xhs_is_post"] = False
 
         explicit = str(stop.get("image_url") or stop.get("photo_url") or "").strip()
         photo = resolve_stop_photo(
@@ -488,8 +783,11 @@ def enrich_stops_with_photos(
             cover_local = dest_photo.get("local_path", "")
 
     _save_photo_meta(meta_cache)
+    if xhs_cache_dirty:
+        _save_xhs_post_cache(xhs_cache)
     return {
         "photos_attached": fetched,
+        "xhs_posts_attached": xhs_posts_attached,
         "cover_photo_src": cover_src,
         "cover_photo_local_path": cover_local,
     }

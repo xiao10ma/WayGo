@@ -21,7 +21,7 @@ from pathlib import Path
 from typing import Any
 
 from .deeplinks import build_stop_nav_links
-from .photos import build_xiaohongshu_search_url
+from .photos import is_xiaohongshu_post_url, normalize_xhs_post_url, resolve_stop_xhs_post
 from .pricing import compare_quotes, current_quotes
 from .storage import format_item_time, resolve_planning_style
 
@@ -227,6 +227,58 @@ class FeishuClient:
     @property
     def web_base_url(self) -> str:
         return "https://larksuite.com" if "larksuite" in self.base_url else "https://feishu.cn"
+
+    # ---- Cloud Doc / Bitable Collaborator Permission ----
+    def grant_doc_permission(
+        self,
+        token: str,
+        doc_type: str,
+        receive_id: str,
+        receive_id_type: str = "open_id",
+        perm: str = "",
+    ) -> dict[str, Any]:
+        """Grant edit/manage permission on a bot-created Docx or Bitable to the user or chat.
+
+        Without this call, documents created via tenant_access_token are owned solely by the bot
+        and appear read-only to the user (preventing them from checking off Todo items or editing).
+        Requires `docs:permission.member:create` (or `drive:drive` / `docs:doc`).
+        """
+        rid = str(receive_id or "").strip()
+        if not token or not rid:
+            return {"granted": False, "skipped": True}
+        rtype = str(receive_id_type or "open_id").strip()
+        if rtype == "open_id" or rid.startswith("ou_"):
+            member_type = "openid"
+            default_perm = "full_access"
+        elif rtype == "user_id":
+            member_type = "userid"
+            default_perm = "full_access"
+        elif rtype == "email":
+            member_type = "email"
+            default_perm = "full_access"
+        elif rtype == "chat_id" or rid.startswith("oc_"):
+            member_type = "openchat"
+            default_perm = "edit"
+        else:
+            return {"granted": False, "skipped": True}
+
+        final_perm = perm or default_perm
+        data = self._request(
+            "POST",
+            f"/open-apis/drive/v1/permissions/{token}/members",
+            query={"type": doc_type, "need_notification": "false"},
+            body={
+                "member_type": member_type,
+                "member_id": rid,
+                "perm": final_perm,
+            },
+        )
+        return {
+            "granted": True,
+            "member_type": member_type,
+            "perm": final_perm,
+            "member": data.get("member") or {},
+        }
 
     # ---- Cloud Doc (Docx) ----
     def create_document(self, title: str, folder_token: str = "") -> tuple[str, str]:
@@ -568,14 +620,14 @@ class FeishuClient:
 # Rich Docx Block Helpers & Mobile Travel Handbook Builder
 # ---------------------------------------------------------------------------
 
-_STOP_ICONS: dict[str, str] = {
-    "station": "🚄",
-    "train": "🚄",
-    "airport": "✈️",
-    "flight": "✈️",
-    "hotel": "🏨",
-    "food": "🍜",
-    "spot": "📍",
+_STOP_TYPE_TAGS: dict[str, str] = {
+    "station": "铁路",
+    "train": "高铁",
+    "airport": "机场",
+    "flight": "航班",
+    "hotel": "住宿",
+    "food": "食味",
+    "spot": "漫游",
 }
 
 _COMPANION_LABELS: dict[str, str] = {
@@ -734,6 +786,7 @@ def build_rich_doc_spec(
     callout_count = 0
     todo_count = 0
     nav_link_count = 0
+    xhs_post_link_count = 0
     embedded_map_count = 0
 
     def _add_block(blk: dict[str, Any]) -> None:
@@ -778,7 +831,7 @@ def build_rich_doc_spec(
     overview_blocks: list[dict[str, Any]] = [
         _doc_text_block(
             [
-                _doc_run(f"🗺️ {trip.get('title', trip['trip_id'])}", bold=True),
+                _doc_run(f"{trip.get('title', trip['trip_id'])}", bold=True),
                 _doc_run(f"（{'境内' if scope == 'domestic' else '境外'} · 共 {day_cnt} 天）"),
             ]
         ),
@@ -807,9 +860,9 @@ def build_rich_doc_spec(
         overview_blocks.append(
             _doc_text_block(
                 [
-                    _doc_run("🏨 住宿锚点：", bold=True),
+                    _doc_run("住宿锚点：", bold=True),
                     _doc_run(hotel_anchor + "  "),
-                    _doc_run(f"📍 {hotel_nav['primary_label']}", bold=True, link_url=hotel_nav["primary_url"]),
+                    _doc_run(hotel_nav["primary_label"], bold=True, link_url=hotel_nav["primary_url"]),
                 ]
             )
         )
@@ -818,7 +871,7 @@ def build_rich_doc_spec(
         overview_blocks.append(
             _doc_text_block(
                 [
-                    _doc_run("📊 协作明细表：", bold=True),
+                    _doc_run("协作明细表：", bold=True),
                     _doc_run("比价与每日行程多维表格", bold=True, link_url=bt_url),
                 ]
             )
@@ -827,15 +880,15 @@ def build_rich_doc_spec(
         _doc_text_block(
             [
                 _doc_run(
-                    "✨ 旅途愉快：点右下角目录按天快切 · 每站附「小红书实拍」与「地图导航」· 底部打包清单支持手机直接打勾",
+                    "使用提示：右下角目录可按天快切 · 每站附地图一键导航与小红书真实笔记 · 底部打包清单支持直接勾选",
                     italic=True,
                 )
             ]
         )
     )
-    _add_callout(overview_blocks, background_color=2, border_color=2, emoji_id="sunny")
+    _add_callout(overview_blocks, background_color=2, border_color=2, emoji_id="")
 
-    # 2. Day-by-Day Itinerary with Embedded Posters/Maps, Real Stop Photos, XHS & Nav Links
+    # 2. Day-by-Day Itinerary with Embedded Posters/Maps, Real Stop Photos, XHS Real Posts & Nav Links
     map_entries = _collect_route_map_images(trip, prefer_posters=True)
     map_by_day: dict[int, dict[str, Any]] = {}
     for entry in map_entries:
@@ -843,15 +896,14 @@ def build_rich_doc_spec(
         if d_idx not in map_by_day:
             map_by_day[d_idx] = entry
 
-    stop_photo_lookup: dict[tuple[int, int], dict[str, Any]] = {}
+    stop_meta_lookup: dict[tuple[int, int], dict[str, Any]] = {}
     for sp in journal.get("stop_photos") or []:
-        if sp.get("photo_local_path") and Path(sp["photo_local_path"]).is_file():
-            stop_photo_lookup[(int(sp.get("day_index") or 1), int(sp.get("seq") or 0))] = sp
+        stop_meta_lookup[(int(sp.get("day_index") or 1), int(sp.get("seq") or 0))] = sp
 
     itinerary = trip.get("itinerary") or []
     if itinerary:
         _add_block(_doc_divider_block())
-        _add_heading("🗓️ 每日漫游手账（附实拍与导航）", level=2)
+        _add_heading("每日漫游手账（导航与实拍笔记）", level=2)
 
         for idx, day in enumerate(itinerary, start=1):
             date_str = day.get("date", "")
@@ -878,21 +930,22 @@ def build_rich_doc_spec(
                 place = str(item.get("place") or "").strip()
                 note = str(item.get("note") or "").strip()
                 itype = str(item.get("type") or "spot")
-                icon = _STOP_ICONS.get(itype, "📌")
+                type_tag = _STOP_TYPE_TAGS.get(itype, "站点")
 
                 runs: list[dict[str, Any]] = []
                 if style == "p":
-                    runs.append(_doc_run(f"{stop_idx}. {icon} "))
+                    runs.append(_doc_run(f"{stop_idx}. [{type_tag}] "))
                 else:
-                    runs.append(_doc_run(f"{icon} "))
+                    runs.append(_doc_run(f"[{type_tag}] "))
                 if t:
                     runs.append(_doc_run(f"{t} ", bold=True))
                 runs.append(_doc_run(title, bold=True))
                 if place and place != title and place not in title:
                     runs.append(_doc_run(f"（{place}）"))
 
-                # Append one-tap navigation & Xiaohongshu real-photo search links cleanly
+                # Append one-tap navigation & verified real Xiaohongshu post link (never a search URL)
                 nav_query = place or title
+                sp = stop_meta_lookup.get((idx, stop_idx)) or {}
                 if nav_query:
                     nav = build_stop_nav_links(
                         title or nav_query,
@@ -905,11 +958,29 @@ def build_rich_doc_spec(
                     )
                     nav_link_count += 1
                     runs.append(_doc_run("  "))
-                    runs.append(_doc_run(f"📍{nav['primary_label']}", bold=True, link_url=nav["primary_url"]))
+                    runs.append(_doc_run(nav["primary_label"], bold=True, link_url=nav["primary_url"]))
                     if itype not in ("station", "train", "airport", "flight"):
-                        xhs_url = build_xiaohongshu_search_url(nav_query, city=str(item.get("city") or dest))
-                        runs.append(_doc_run(" · "))
-                        runs.append(_doc_run("📕小红书实拍", link_url=xhs_url))
+                        raw_xhs = str(
+                            item.get("xhs_url")
+                            or item.get("xhs_note_url")
+                            or item.get("xiaohongshu_url")
+                            or sp.get("xhs_url")
+                            or ""
+                        ).strip()
+                        real_xhs_url = normalize_xhs_post_url(raw_xhs) if is_xiaohongshu_post_url(raw_xhs) else ""
+                        if not real_xhs_url:
+                            cached_post = resolve_stop_xhs_post(
+                                title or nav_query,
+                                place=place,
+                                city=str(item.get("city") or dest),
+                                allow_network=False,
+                            )
+                            if cached_post and is_xiaohongshu_post_url(cached_post.get("url", "")):
+                                real_xhs_url = normalize_xhs_post_url(cached_post["url"])
+                        if real_xhs_url:
+                            xhs_post_link_count += 1
+                            runs.append(_doc_run(" · "))
+                            runs.append(_doc_run("小红书实拍", link_url=real_xhs_url))
 
                 if style == "p":
                     _add_block(_doc_text_block(runs))
@@ -917,13 +988,12 @@ def build_rich_doc_spec(
                     _add_block(_doc_bullet_block(runs))
 
                 if note:
-                    _add_block(_doc_text_block([_doc_run(f"    💬 {note}", italic=True)]))
+                    _add_block(_doc_text_block([_doc_run(f"    {note}", italic=True)]))
 
                 # Embed cached real attraction/food photo when not already using full photo posters
                 if day_map and day_map.get("kind") == "poster":
                     continue
-                sp = stop_photo_lookup.get((idx, stop_idx))
-                if sp and sp.get("photo_local_path"):
+                if sp.get("photo_local_path") and Path(sp["photo_local_path"]).is_file():
                     ops.append(
                         {
                             "kind": "image",
@@ -939,21 +1009,21 @@ def build_rich_doc_spec(
                     [
                         _doc_text_block(
                             [
-                                _doc_run("☔ 雨天 / 闭馆室内 Plan B：", bold=True),
+                                _doc_run("雨天 / 闭馆室内备选：", bold=True),
                                 _doc_run(str(day["plan_b"])),
                             ]
                         )
                     ],
                     background_color=2,
                     border_color=2,
-                    emoji_id="umbrella",
+                    emoji_id="",
                 )
 
     # 3. Key Booking / Ticket-Release / Departure Reminders
     reminders = trip.get("reminders") or []
     if reminders:
         _add_block(_doc_divider_block())
-        _add_heading("⏰ 抢票、预约与出发提醒", level=2)
+        _add_heading("抢票、预约与出发提醒", level=2)
         rem_blocks: list[dict[str, Any]] = []
         for r in reminders:
             ts = str(r.get("start_time", ""))[:16].replace("T", " ")
@@ -962,12 +1032,12 @@ def build_rich_doc_spec(
             if desc_first:
                 runs.append(_doc_run(f"：{desc_first}"))
             rem_blocks.append(_doc_bullet_block(runs))
-        _add_callout(rem_blocks, background_color=1, border_color=1, emoji_id="alarm_clock")
+        _add_callout(rem_blocks, background_color=1, border_color=1, emoji_id="")
 
     # 4. Transparent Price Comparison Summary
     if comp["items"]:
         _add_block(_doc_divider_block())
-        _add_heading("💰 跨平台比价与预算摘要", level=2)
+        _add_heading("跨平台比价与预算摘要", level=2)
         summary_children: list[dict[str, Any]] = []
         hotel = comp.get("lowest_hotel")
         if hotel:
@@ -998,9 +1068,9 @@ def build_rich_doc_spec(
                 )
             )
         for w in comp["warnings"]:
-            summary_children.append(_doc_text_block([_doc_run("⚠️ 提示：", bold=True), _doc_run(w)]))
+            summary_children.append(_doc_text_block([_doc_run("提示：", bold=True), _doc_run(w)]))
         if summary_children:
-            _add_callout(summary_children, background_color=4, border_color=4, emoji_id="moneybag")
+            _add_callout(summary_children, background_color=4, border_color=4, emoji_id="")
 
         for it in comp["items"]:
             _add_block(
@@ -1020,7 +1090,7 @@ def build_rich_doc_spec(
     checklist = trip.get("packing_checklist") or {}
     if checklist:
         _add_block(_doc_divider_block())
-        _add_heading("🧳 行前打包与证件清单（手机可直接勾选）", level=2)
+        _add_heading("行前打包与证件清单（手机可直接勾选）", level=2)
         for group, items in checklist.items():
             _add_heading(str(group), level=3)
             for it in items:
@@ -1029,6 +1099,28 @@ def build_rich_doc_spec(
                     continue
                 _add_block(_doc_todo_block([_doc_run(label)], done=bool(it.get("done"))))
 
+    # Capture normalized plain-text lines written by WayGo before the user-notes section
+    # so pull_user_edits_from_doc() can detect any inline edits the user made anywhere in the doc.
+    written_text_lines = sorted(
+        {
+            txt
+            for op in ops
+            if op["kind"] == "block" and op["block"].get("block_type") in (2, 12, 13, 15)
+            for txt in [_extract_block_plain_text(op["block"])]
+            if txt
+        }
+    )
+
+    # 6. Dedicated User Notes Section (Always Preserved Across Refreshes!)
+    _add_block(_doc_divider_block())
+    _add_heading(_USER_NOTES_HEADING, level=2)
+    _add_block(_doc_text_block([_doc_run(_USER_NOTES_HINT, italic=True)]))
+    user_notes = ((trip.get("feishu_sync") or {}).get("user_doc_notes") or [])
+    for note in user_notes:
+        text = str(note or "").strip()
+        if text:
+            _add_block(_doc_bullet_block([_doc_run(text)]))
+
     flat_block_count = sum(
         len(op.get("children") or []) if op["kind"] == "callout" else 1
         for op in ops
@@ -1036,15 +1128,168 @@ def build_rich_doc_spec(
     return {
         "format": "mobile_rich_handbook",
         "ops": ops,
+        "written_text_lines": written_text_lines,
         "stats": {
             "block_count": flat_block_count,
             "callout_count": callout_count,
             "todo_count": todo_count,
             "nav_link_count": nav_link_count,
+            "xhs_post_link_count": xhs_post_link_count,
             "embedded_map_count": embedded_map_count,
             "headings": headings,
         },
     }
+
+
+_USER_NOTES_HEADING = "我的随手记（修改行程时自动保留）"
+_USER_NOTES_HINT = "可在此自由记录改动想法、备忘或打卡心得；下次 WayGo 更新行程时，你在上方勾选的打包清单状态和这里的笔记都会自动保留。"
+_LEGACY_USER_NOTES_HINTS = {
+    _USER_NOTES_HINT,
+    "💬 可在此自由记录改动想法、备忘或打卡心得；下次 WayGo 更新行程时，你在上方勾选的打包清单状态和这里的笔记都会自动保留。",
+}
+_BLOCK_TEXT_FIELD_BY_TYPE: dict[int, str] = {
+    2: "text",
+    3: "heading1",
+    4: "heading2",
+    5: "heading3",
+    6: "heading4",
+    7: "heading5",
+    8: "heading6",
+    9: "heading7",
+    10: "heading8",
+    11: "heading9",
+    12: "bullet",
+    13: "ordered",
+    15: "quote",
+    17: "todo",
+}
+
+
+def _extract_block_plain_text(block: dict[str, Any]) -> str:
+    """Extract normalized plain text from a Feishu Docx v1 block dict."""
+    if not isinstance(block, dict):
+        return ""
+    btype = block.get("block_type")
+    field = _BLOCK_TEXT_FIELD_BY_TYPE.get(btype) if isinstance(btype, int) else None
+    container = block.get(field) if field else None
+    if not isinstance(container, dict):
+        return ""
+    parts: list[str] = []
+    for el in container.get("elements") or []:
+        if not isinstance(el, dict):
+            continue
+        tr = el.get("text_run")
+        if isinstance(tr, dict) and tr.get("content"):
+            parts.append(str(tr["content"]))
+    return "".join(parts).strip()
+
+
+def pull_user_edits_from_doc(
+    client: FeishuClient,
+    doc_id: str,
+    trip: dict[str, Any],
+) -> dict[str, Any]:
+    """Pull user edits (Todo checkboxes, custom notes, inline additions) from Feishu Doc before refreshing.
+
+    Ensures user changes made on mobile/desktop Feishu are persisted back into local `trip.json`
+    and never wiped when WayGo updates the itinerary:
+    1. All `todo` (block_type=17) checked/unchecked states sync bidirectionally into `trip["packing_checklist"]`.
+       Brand-new Todo items added by the user are appended under `"我的补充清单"`.
+    2. All lines under `📝 我的随手记` sync verbatim into `trip["feishu_sync"]["user_doc_notes"]`.
+    3. Any text/bullet lines the user edited or added elsewhere in the doc (compared against
+       `feishu_sync["last_written_doc_lines"]`) are safely captured into `user_doc_notes` with context.
+    """
+    summary: dict[str, Any] = {
+        "pulled": False,
+        "todos_updated": 0,
+        "todos_added": 0,
+        "notes_preserved": 0,
+        "inline_edits_captured": 0,
+    }
+    if not doc_id:
+        return summary
+
+    try:
+        blocks = client.list_doc_children(doc_id)
+    except FeishuError as exc:
+        summary["warning"] = f"未能回读飞书文档已有勾选/笔记（将继续更新）：{exc}"
+        return summary
+
+    summary["pulled"] = True
+    sync_state = trip.setdefault("feishu_sync", {})
+    checklist = trip.setdefault("packing_checklist", {})
+
+    # Build lookup of existing packing checklist items by stripped label
+    item_lookup: dict[str, list[dict[str, Any]]] = {}
+    for group_items in checklist.values():
+        if not isinstance(group_items, list):
+            continue
+        for it in group_items:
+            if isinstance(it, dict):
+                lbl = str(it.get("item") or "").strip()
+                if lbl:
+                    item_lookup.setdefault(lbl, []).append(it)
+
+    seen_notes_section = False
+    section_notes: list[str] = []
+    inline_edits: list[str] = []
+    current_heading = ""
+    known_written = set(sync_state.get("last_written_doc_lines") or [])
+
+    for blk in blocks:
+        if not isinstance(blk, dict):
+            continue
+        btype = blk.get("block_type")
+        txt = _extract_block_plain_text(blk)
+
+        # Heading blocks (heading1..heading9 => block_type 3..11)
+        if isinstance(btype, int) and 3 <= btype <= 11:
+            if "我的随手记" in txt:
+                seen_notes_section = True
+            elif seen_notes_section and btype <= 4:
+                seen_notes_section = False
+            current_heading = txt
+            continue
+
+        # Native Todo blocks (block_type == 17)
+        if btype == 17:
+            if not txt:
+                continue
+            done_val = bool(((blk.get("todo") or {}).get("style") or {}).get("done"))
+            matched = item_lookup.get(txt)
+            if matched:
+                for it in matched:
+                    if bool(it.get("done")) != done_val:
+                        it["done"] = done_val
+                        summary["todos_updated"] += 1
+            else:
+                extra_bucket = checklist.setdefault("我的补充清单", [])
+                new_entry = {"item": txt, "done": done_val}
+                extra_bucket.append(new_entry)
+                item_lookup.setdefault(txt, []).append(new_entry)
+                summary["todos_added"] += 1
+            continue
+
+        # Text / bullet / ordered / quote blocks
+        if btype in (2, 12, 13, 15):
+            if not txt or txt in _LEGACY_USER_NOTES_HINTS:
+                continue
+            if seen_notes_section:
+                section_notes.append(txt)
+            elif known_written and txt not in known_written:
+                prefix = f"[{current_heading}] " if current_heading else ""
+                inline_edits.append(f"{prefix}{txt}")
+
+    existing_notes = list(sync_state.get("user_doc_notes") or [])
+    merged_notes = section_notes if seen_notes_section else existing_notes
+    for ed in inline_edits:
+        if ed not in merged_notes:
+            merged_notes.append(ed)
+            summary["inline_edits_captured"] += 1
+
+    sync_state["user_doc_notes"] = merged_notes
+    summary["notes_preserved"] = len(merged_notes)
+    return summary
 
 
 def _build_card_day_digest(trip: dict[str, Any], max_days: int = 5) -> list[str]:
@@ -1467,6 +1712,7 @@ def build_sync_plan(
             "callout_count": st["callout_count"],
             "todo_count": st["todo_count"],
             "nav_link_count": st["nav_link_count"],
+            "xhs_post_link_count": st["xhs_post_link_count"],
             "embedded_map_count": st["embedded_map_count"],
             "preview_headings": st["headings"],
         }
@@ -1643,12 +1889,39 @@ def sync_trip_to_feishu(
                 sync_state["bitable_tables"][tkey] = table_id
             inserted = client.add_bitable_records(app_token, table_id, tdef["records"])
             table_summary[tkey] = {"table_id": table_id, "inserted": inserted}
-        results["synced"]["bitable"] = {"app_token": app_token, "url": app_url, "tables": table_summary}
+
+        bt_perm_res: dict[str, Any] = {"granted": bool(sync_state.get("bitable_permission_granted_for"))}
+        target_rid = str(feishu_cfg.get("chat_id") or "").strip()
+        target_rtype = str(feishu_cfg.get("receive_id_type") or "chat_id").strip()
+        if app_token and target_rid and sync_state.get("bitable_permission_granted_for") != target_rid:
+            try:
+                bt_perm_res = client.grant_doc_permission(app_token, "bitable", target_rid, target_rtype)
+                if bt_perm_res.get("granted"):
+                    sync_state["bitable_permission_granted_for"] = target_rid
+            except FeishuError as exc:
+                console = "https://open.larksuite.com" if "larksuite" in client.base_url else "https://open.feishu.cn"
+                bt_perm_res = {
+                    "granted": False,
+                    "warning": (
+                        f"未能自动授予多维表格编辑权限（需开通 docs:permission.member:create）："
+                        f"{console}/app/{app_id}/auth?q=docs:permission.member:create&op_from=openapi&token_type=tenant"
+                        f" （{exc}）"
+                    ),
+                }
+        results["synced"]["bitable"] = {
+            "app_token": app_token,
+            "url": app_url,
+            "tables": table_summary,
+            "permission": bt_perm_res,
+        }
 
     if "doc" in targets:
         doc_id = sync_state.get("doc_id", "")
         doc_url = sync_state.get("doc_url", "")
         existed = bool(doc_id)
+        pulled_edits: dict[str, Any] = {}
+        if existed:
+            pulled_edits = pull_user_edits_from_doc(client, doc_id, trip)
         if not doc_id:
             doc_id, doc_url = client.create_document(
                 f"WayGo手机行程手账｜{trip.get('title', trip['trip_id'])}",
@@ -1658,12 +1931,36 @@ def sync_trip_to_feishu(
             sync_state["doc_url"] = doc_url
         doc_spec = build_rich_doc_spec(trip, bitable_url=sync_state.get("bitable_url", ""))
         write_res = client.write_rich_doc(doc_id, doc_spec, replace_existing=existed)
-        results["synced"]["doc"] = {
+        sync_state["last_written_doc_lines"] = doc_spec.get("written_text_lines") or []
+
+        doc_perm_res: dict[str, Any] = {"granted": bool(sync_state.get("doc_permission_granted_for"))}
+        target_rid = str(feishu_cfg.get("chat_id") or "").strip()
+        target_rtype = str(feishu_cfg.get("receive_id_type") or "chat_id").strip()
+        if doc_id and target_rid and sync_state.get("doc_permission_granted_for") != target_rid:
+            try:
+                doc_perm_res = client.grant_doc_permission(doc_id, "docx", target_rid, target_rtype)
+                if doc_perm_res.get("granted"):
+                    sync_state["doc_permission_granted_for"] = target_rid
+            except FeishuError as exc:
+                console = "https://open.larksuite.com" if "larksuite" in client.base_url else "https://open.feishu.cn"
+                doc_perm_res = {
+                    "granted": False,
+                    "warning": (
+                        f"未能自动授予云文档编辑权限（需开通 docs:permission.member:create）："
+                        f"{console}/app/{app_id}/auth?q=docs:permission.member:create&op_from=openapi&token_type=tenant"
+                        f" （{exc}）"
+                    ),
+                }
+        doc_out: dict[str, Any] = {
             "doc_id": doc_id,
             "doc_url": doc_url,
             "format": doc_spec["format"],
             **write_res,
+            "permission": doc_perm_res,
         }
+        if pulled_edits:
+            doc_out["user_edits_synced"] = pulled_edits
+        results["synced"]["doc"] = doc_out
 
     uploaded_map_keys: list[dict[str, Any]] = []
     all_map_entries = [e for e in _collect_route_map_images(trip) if Path(e["png_path"]).is_file()]
