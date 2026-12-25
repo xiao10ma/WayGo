@@ -35,7 +35,7 @@ from lib.itinerary import patch_itinerary
 from lib.pricing import compare_offpeak_windows, compare_quotes, current_quotes, diff_price_snapshots, previous_prices, render_comparison_markdown
 from lib.quick import QUICK_FIELDS, quick_search
 from lib.rail import rail_configured, train_quotes
-from lib.rail12306 import merge_quotes_into_trip, query_12306_trains
+from lib.rail12306 import RAIL_ACCESS_FIELDS, merge_quotes_into_trip, query_12306_trains
 from lib.reminders import generate_packing_checklist, generate_reminders
 from lib.routemap import geocode_place, render_route_map, render_trip_route_map, transfer_route
 from lib.storage import (
@@ -401,11 +401,7 @@ TOOLS: list[dict[str, Any]] = [
                 "to_quotes": {"type": "boolean", "default": False},
                 "quote_train_codes": {"type": "array", "items": {"type": "string"}},
                 "save_to_trip": {"type": "string", "description": "Optional trip_id to merge generated compare_quotes into"},
-                "origin_transfer_cny": {"type": "number", "default": 25.0},
-                "dest_transfer_cny": {"type": "number", "default": 20.0},
-                "origin_transfer_min": {"type": "integer", "default": 30},
-                "dest_transfer_min": {"type": "integer", "default": 25},
-                "buffer_min": {"type": "integer", "default": 35},
+                **RAIL_ACCESS_FIELDS,
             },
         },
     },
@@ -622,11 +618,7 @@ def dispatch_tool(name: str, args: dict[str, Any]) -> Any:
             seat_preference=args.get("seat_preference"),
             to_quotes=need_quotes,
             quote_train_codes=args.get("quote_train_codes"),
-            origin_transfer_cny=float(args.get("origin_transfer_cny", 25.0)),
-            dest_transfer_cny=float(args.get("dest_transfer_cny", 20.0)),
-            origin_transfer_min=int(args.get("origin_transfer_min", 30)),
-            dest_transfer_min=int(args.get("dest_transfer_min", 25)),
-            buffer_min=int(args.get("buffer_min", 35)),
+            **{key: args[key] for key in RAIL_ACCESS_FIELDS if key in args},
         )
         if save_to_trip and res.get("ok") and res.get("compare_quotes"):
             target_trip = trip if (trip and trip["trip_id"] == save_to_trip) else load_trip(save_to_trip)

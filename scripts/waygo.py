@@ -1075,11 +1075,11 @@ def build_parser() -> argparse.ArgumentParser:
     s_rail.add_argument("--train-codes", help="逗号分隔指定要转为比价方案的车次号，如 G12,D3201")
     s_rail.add_argument("--save-to-trip", help="将生成的比价方案合并保存到指定 trip_id")
     s_rail.add_argument("--save-quotes", action="store_true", help="配合 --trip 使用，直接合并保存到该行程")
-    s_rail.add_argument("--origin-transfer", type=float, default=25.0)
-    s_rail.add_argument("--dest-transfer", type=float, default=20.0)
-    s_rail.add_argument("--origin-transfer-min", type=int, default=30)
-    s_rail.add_argument("--dest-transfer-min", type=int, default=25)
-    s_rail.add_argument("--buffer-min", type=int, default=35)
+    s_rail.add_argument("--origin-transfer", type=float, help="已确认的出发站接驳费（元），免费填 0，未知留空")
+    s_rail.add_argument("--dest-transfer", type=float, help="已确认的到达站接驳费（元），免费填 0，未知留空")
+    s_rail.add_argument("--origin-transfer-min", type=int, help="到出发站的接驳分钟数")
+    s_rail.add_argument("--dest-transfer-min", type=int, help="离开到达站的接驳分钟数")
+    s_rail.add_argument("--buffer-min", type=int, help="预留进站及候车分钟数")
     s_rail.set_defaults(func=cmd_12306)
 
     # amap POI & multi-modal commute route

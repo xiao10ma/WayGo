@@ -11,6 +11,7 @@ from __future__ import annotations
 import datetime as dt
 import http.cookiejar
 import json
+import math
 import re
 import urllib.error
 import urllib.parse
@@ -65,6 +66,16 @@ YP_CODE_MAP: dict[str, str] = {
 }
 
 DEFAULT_SEAT_PREFERENCE = ("ze", "yw", "yz", "zy", "rw", "srrb", "rz", "tz", "swz", "gr", "wz")
+
+
+# Shared by MCP and HTTP. Omit unknown amounts and pass zero only for confirmed free rides.
+RAIL_ACCESS_FIELDS = {
+    "origin_transfer_cny": {"type": "number", "minimum": 0, "description": "Confirmed cost to departure station. Omit if unknown."},
+    "dest_transfer_cny": {"type": "number", "minimum": 0, "description": "Confirmed cost from arrival station. Omit if unknown."},
+    "origin_transfer_min": {"type": "integer", "minimum": 0},
+    "dest_transfer_min": {"type": "integer", "minimum": 0},
+    "buffer_min": {"type": "integer", "minimum": 0},
+}
 
 
 def resolve_station_code(name: str) -> tuple[str, str]:
@@ -281,40 +292,52 @@ def _fetch_raw_12306(from_code: str, to_code: str, depart_date: str, timeout: in
     raise RuntimeError(last_err)
 
 
+def _priced_trains(trains: list[dict[str, Any]]) -> list[dict[str, Any]]:
+    """A price from a sold-out seat cannot stand in for a seat with no price."""
+    priced = []
+    for train in trains:
+        if train.get("can_buy") is False or train.get("has_available") is False:
+            continue
+        seats = train.get("seats")
+        fare = train.get("preferred_price")
+        if seats:
+            seat = seats.get(train.get("preferred_seat"))
+            if not seat or not seat.get("available") or seat.get("price") != fare:
+                continue
+        elif fare is None:
+            # Older callers may pass a summary without a seat breakdown.
+            fare = train.get("lowest_price")
+        if type(fare) in (int, float) and 0 < fare < math.inf:
+            priced.append(train if train.get("preferred_price") is not None else {**train, "preferred_price": fare})
+    return priced
+
+
 def _train_to_quote(
     train: dict[str, Any],
     tag: str,
     deep_link: str,
-    origin_transfer_cny: float,
-    dest_transfer_cny: float,
-    origin_transfer_min: int,
-    dest_transfer_min: int,
-    buffer_min: int,
+    costs: dict[str, float],
+    times: dict[str, int],
 ) -> dict[str, Any]:
-    seat_label = train.get("preferred_seat_label") or "二等座"
-    fare = train.get("preferred_price")
-    if fare is None:
-        fare = train.get("lowest_price") or 0.0
+    seat_label = train.get("preferred_seat_label") or "席别待核"
     seat_key = train.get("preferred_seat") or ""
     avail = (train.get("seats") or {}).get(seat_key, {}).get("availability", "")
     avail_note = f"{seat_label}余票:{avail}" if avail else seat_label
     prefix = f"[{tag}] " if tag else ""
+    breakdown = dict(times)
+    if train.get("duration_min"):
+        breakdown["main_leg_min"] = train["duration_min"]
     return {
         "id": f"12306-{train['train_code'].lower()}-{train['depart_date']}",
         "label": f"{prefix}12306 {train['train_code']} ({train['from_station']}→{train['to_station']} {train['depart_time']}-{train['arrive_time']})",
         "platform": "12306",
         "mode": "train",
-        "base_fare": round(float(fare), 1),
-        "hidden_cash_costs": {
-            "origin_transfer": round(float(origin_transfer_cny), 1),
-            "dest_transfer": round(float(dest_transfer_cny), 1),
-        },
-        "time_breakdown": {
-            "origin_transfer_min": int(origin_transfer_min),
-            "buffer_min": int(buffer_min),
-            "main_leg_min": int(train.get("duration_min") or 0),
-            "dest_transfer_min": int(dest_transfer_min),
-        },
+        "source": "12306_live",
+        "from_stop": train["from_station"],
+        "to_stop": train["to_station"],
+        "base_fare": train["preferred_price"],
+        "hidden_cash_costs": dict(costs),
+        "time_breakdown": breakdown,
         "refund_policy": "开车前8天免费退",
         "notes": f"{avail_note}｜历时{train['duration']}",
         "url": deep_link,
@@ -325,14 +348,29 @@ def trains_to_quotes(
     trains: list[dict[str, Any]],
     deep_link: str = "",
     train_codes: list[str] | None = None,
-    origin_transfer_cny: float = 25.0,
-    dest_transfer_cny: float = 20.0,
-    origin_transfer_min: int = 30,
-    dest_transfer_min: int = 25,
-    buffer_min: int = 35,
+    origin_transfer_cny: float | None = None,
+    dest_transfer_cny: float | None = None,
+    origin_transfer_min: int | None = None,
+    dest_transfer_min: int | None = None,
+    buffer_min: int | None = None,
 ) -> list[dict[str, Any]]:
     """Convert selected or representative trains into transparent `compare_quotes` entries."""
-    if not trains:
+    costs = {}
+    for key, value in (("origin_transfer", origin_transfer_cny), ("dest_transfer", dest_transfer_cny)):
+        if value is not None:
+            if type(value) not in (int, float) or not 0 <= value < math.inf or round(value, 2) != value:
+                raise ValueError("接驳费须为非负人民币金额，保留至多两位小数。")
+            costs[key] = value
+    times = {}
+    for key, value in (("origin_transfer_min", origin_transfer_min), ("dest_transfer_min", dest_transfer_min),
+                       ("buffer_min", buffer_min)):
+        if value is not None:
+            if type(value) is not int or value < 0:
+                raise ValueError("接驳与候车时间须为非负整数分钟。")
+            times[key] = value
+
+    pool = _priced_trains(trains)
+    if not pool:
         return []
 
     picked: list[tuple[str, dict[str, Any]]] = []
@@ -340,24 +378,18 @@ def trains_to_quotes(
 
     if train_codes:
         wanted = {c.strip().upper() for c in train_codes if c.strip()}
-        for t in trains:
+        for t in pool:
             if t["train_code"].upper() in wanted and t["train_code"] not in seen:
                 seen.add(t["train_code"])
                 picked.append(("指定车次", t))
     else:
-        pool = [t for t in trains if t.get("has_available") and (t.get("preferred_price") or t.get("lowest_price"))]
-        if not pool:
-            pool = [t for t in trains if (t.get("preferred_price") or t.get("lowest_price"))]
-        if not pool:
-            pool = trains
-
-        fastest = min(pool, key=lambda x: (x["duration_min"] or 10**9, x.get("preferred_price") or 10**9))
+        fastest = min(pool, key=lambda x: (x["duration_min"] or 10**9, x["preferred_price"]))
         picked.append(("最快直达", fastest))
         seen.add(fastest["train_code"])
 
-        cheapest = min(pool, key=lambda x: (x.get("preferred_price") or x.get("lowest_price") or 10**9, x["duration_min"] or 10**9))
+        cheapest = min(pool, key=lambda x: (x["preferred_price"], x["duration_min"] or 10**9))
         if cheapest["train_code"] not in seen:
-            picked.append(("最省钱", cheapest))
+            picked.append(("票价最低", cheapest))
             seen.add(cheapest["train_code"])
 
         # Pick a daytime HSR/EMU balanced option if available and distinct
@@ -371,24 +403,12 @@ def trains_to_quotes(
         if daytime_hsr:
             balanced = min(
                 daytime_hsr,
-                key=lambda x: ((x.get("preferred_price") or 10**9) + (x["duration_min"] or 0) * 0.5),
+                key=lambda x: (x["preferred_price"] + (x["duration_min"] or 0) * 0.5),
             )
             picked.append(("黄金时段推荐", balanced))
             seen.add(balanced["train_code"])
 
-    return [
-        _train_to_quote(
-            t,
-            tag=tag,
-            deep_link=deep_link,
-            origin_transfer_cny=origin_transfer_cny,
-            dest_transfer_cny=dest_transfer_cny,
-            origin_transfer_min=origin_transfer_min,
-            dest_transfer_min=dest_transfer_min,
-            buffer_min=buffer_min,
-        )
-        for tag, t in picked
-    ]
+    return [_train_to_quote(t, tag, deep_link, costs, times) for tag, t in picked]
 
 
 def merge_quotes_into_trip(trip: dict[str, Any], new_quotes: list[dict[str, Any]]) -> list[dict[str, Any]]:
@@ -420,11 +440,11 @@ def query_12306_trains(
     seat_preference: list[str] | None = None,
     to_quotes: bool = False,
     quote_train_codes: list[str] | None = None,
-    origin_transfer_cny: float = 25.0,
-    dest_transfer_cny: float = 20.0,
-    origin_transfer_min: int = 30,
-    dest_transfer_min: int = 25,
-    buffer_min: int = 35,
+    origin_transfer_cny: float | None = None,
+    dest_transfer_cny: float | None = None,
+    origin_transfer_min: int | None = None,
+    dest_transfer_min: int | None = None,
+    buffer_min: int | None = None,
     timeout: int = 10,
 ) -> dict[str, Any]:
     """Query live 12306 direct trains with seat availability, exact fares, and optional compare quotes."""
@@ -514,9 +534,9 @@ def query_12306_trains(
         filtered.sort(key=lambda x: (x["depart_time"], x["duration_min"] or 10**9))
 
     fastest = min(filtered, key=lambda x: (x["duration_min"] or 10**9, x["depart_time"])) if filtered else None
-    priced = [t for t in filtered if (t.get("preferred_price") or t.get("lowest_price"))]
+    priced = _priced_trains(filtered)
     cheapest = (
-        min(priced, key=lambda x: (x.get("preferred_price") or x.get("lowest_price") or 10**9, x["duration_min"] or 10**9))
+        min(priced, key=lambda x: (x["preferred_price"], x["duration_min"] or 10**9))
         if priced
         else None
     )
@@ -557,7 +577,7 @@ def query_12306_trains(
                     "arrive_time": cheapest["arrive_time"],
                     "duration": cheapest["duration"],
                     "preferred_seat": cheapest["preferred_seat_label"],
-                    "preferred_price": cheapest["preferred_price"] or cheapest["lowest_price"],
+                    "preferred_price": cheapest["preferred_price"],
                 }
                 if cheapest
                 else None

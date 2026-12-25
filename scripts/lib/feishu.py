@@ -1082,8 +1082,8 @@ def build_rich_doc_spec(
                     [
                         _doc_run(f"{it['label']}（{it['platform'] or '-'} / {it['mode']}）：", bold=True),
                         _doc_run(
-                            f"裸价 ¥{it['base_fare']:.0f} + 隐性现金 ¥{it['hidden_cash_total']:.0f}"
-                            + (f" - 优惠 ¥{it['discount_total']:.0f}" if it["discount_total"] else "")
+                            f"裸价 ¥{it['base_fare']:.2f} ｜ 隐性现金 {it['hidden_cash_display']}"
+                            + (f" ｜ 优惠 ¥{it['discount_total']:.2f}" if it["discount_total"] else "")
                             + f" ｜ 落地总额 {it['cash_display']} ｜ 门到门 {it['door_to_door_display']}"
                         ),
                     ]
@@ -1467,7 +1467,7 @@ def build_doc_lines(trip: dict[str, Any], planning_style: str | None = None) -> 
         for it in comp["items"]:
             lines.append(
                 f"- {it['label']} ({it['platform'] or '-'} / {it['mode']})："
-                f"裸价 ¥{it['base_fare']:.0f} + 隐性现金 ¥{it['hidden_cash_total']:.0f} - 优惠 ¥{it['discount_total']:.0f} "
+                f"裸价 ¥{it['base_fare']:.2f} ｜ 隐性现金 {it['hidden_cash_display']} ｜ 优惠 ¥{it['discount_total']:.2f} "
                 f"｜ 落地总额 {it['cash_display']} ｜ 门到门耗时 {it['door_to_door_display']}"
             )
         for w in comp["warnings"]:
@@ -1550,8 +1550,8 @@ def build_bitable_payload(trip: dict[str, Any]) -> dict[str, Any]:
                         "平台": it["platform"],
                         "方式": it["mode"],
                         "票面裸价": it["base_fare"],
-                        "硬性隐性现金": it["hidden_cash_total"],
-                        **({"真实落地总现金": it["true_cash_total"]} if it["true_cash_total"] is not None else {}),
+                        **({"硬性隐性现金": it["hidden_cash_total"], "真实落地总现金": it["true_cash_total"]}
+                           if it["true_cash_total"] is not None else {}),
                         "门到门耗时": it["door_to_door_display"],
                         "退改与备注": " / ".join(x for x in (
                             it["refund_policy"], it["notes"], it["cash_display"] if it["true_cash_total"] is None else ""

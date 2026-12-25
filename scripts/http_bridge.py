@@ -37,7 +37,7 @@ from lib.guides import GUIDE_FIELDS, travel_guides
 from lib.itinerary import patch_itinerary
 from lib.pricing import compare_offpeak_windows, compare_quotes, diff_price_snapshots, previous_prices, render_comparison_markdown
 from lib.quick import QUICK_FIELDS, SOURCES, quick_search
-from lib.rail12306 import merge_quotes_into_trip, query_12306_trains
+from lib.rail12306 import RAIL_ACCESS_FIELDS, merge_quotes_into_trip, query_12306_trains
 from lib.reminders import generate_packing_checklist, generate_reminders
 from lib.storage import capability_status, load_config, load_trip, now_iso, save_trip
 from lib.weather import fetch_weather
@@ -227,6 +227,7 @@ def build_openapi_spec(server_url: str = "https://your-waygo-host.example.com", 
                                         "limit": {"type": "integer", "default": 15},
                                         "to_quotes": {"type": "boolean", "default": False},
                                         "quote_train_codes": {"type": "array", "items": {"type": "string"}},
+                                        **RAIL_ACCESS_FIELDS,
                                         "save_to_trip": {"type": "string"},
                                     },
                                 }
@@ -495,11 +496,7 @@ def handle_api_post(path: str, payload: dict[str, Any], *, search_only: bool = F
             seat_preference=payload.get("seat_preference"),
             to_quotes=need_quotes,
             quote_train_codes=payload.get("quote_train_codes"),
-            origin_transfer_cny=float(payload.get("origin_transfer_cny", 25.0)),
-            dest_transfer_cny=float(payload.get("dest_transfer_cny", 20.0)),
-            origin_transfer_min=int(payload.get("origin_transfer_min", 30)),
-            dest_transfer_min=int(payload.get("dest_transfer_min", 25)),
-            buffer_min=int(payload.get("buffer_min", 35)),
+            **{key: payload[key] for key in RAIL_ACCESS_FIELDS if key in payload},
         )
         if save_to_trip and res.get("ok") and res.get("compare_quotes"):
             target_trip = trip if (trip and trip["trip_id"] == save_to_trip) else load_trip(save_to_trip)

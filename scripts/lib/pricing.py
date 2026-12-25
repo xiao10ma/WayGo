@@ -10,6 +10,7 @@ Design rule:
 from __future__ import annotations
 
 import math
+import re
 from typing import Any
 
 from .storage import load_trip, save_trip
@@ -170,6 +171,8 @@ def evaluate_quote(quote: dict[str, Any], transfers: dict[str, Any] | None = Non
         "currency": quote.get("currency", "CNY"),
         "base_fare": round(base_fare, 2),
         "hidden_cash_total": hidden_total,
+        "hidden_cash_display": (f"¥{hidden_total:.2f}" if true_cash_total is not None else
+                                f"已知 ¥{hidden_total:.2f}，待补" if hidden_total else "待补"),
         "hidden_cash_breakdown": hidden_breakdown,
         "discount_total": discount_total,
         "discount_breakdown": discount_breakdown,
@@ -197,10 +200,26 @@ def format_duration(minutes: int) -> str:
     return f"{rem}m"
 
 
+def _needs_rail_refresh(quote: dict[str, Any]) -> bool:
+    """Old automatic quotes did not record whether access amounts were defaults."""
+    if quote.get("source") in ("12306_live", "12306-mcp/get-tickets"):
+        fare = quote.get("base_fare")
+        return type(fare) not in (int, float) or not 0 < fare < math.inf
+    if quote.get("source") or quote.get("platform") != "12306" or quote.get("mode") != "train":
+        return False
+    match = re.fullmatch(r"12306-([a-z0-9]+)-\d{4}-\d{2}-\d{2}", str(quote.get("id")))
+    return bool(match and f"12306 {match[1]} (" in str(quote.get("label")).lower())
+
+
 def compare_quotes(quotes: list[dict[str, Any]], transfers: dict[str, Any] | None = None) -> dict[str, Any]:
     """Evaluate and rank quotes transparently by true landed cash and door-to-door time."""
     if transfers is not None and not isinstance(transfers, dict):
         raise ValueError("请按实际车站名或机场代码提供接驳数据。")
+    verified = [q for q in quotes if not _needs_rail_refresh(q)]
+    if len(verified) != len(quotes):
+        result = compare_quotes(verified, transfers)
+        result["warnings"].append("部分 12306 报价缺票价或来自旧版自动比价，已跳过。请重新查票并核对接驳。")
+        return result
     stays = [q for q in quotes if q.get("mode") == "hotel"]
     if stays and len(stays) != len(quotes):
         transport = compare_quotes([q for q in quotes if q.get("mode") != "hotel"], transfers)
@@ -356,19 +375,18 @@ def render_comparison_markdown(result: dict[str, Any]) -> str:
     """Format a compare_quotes() result as a clean Markdown table."""
     items = result.get("items", [])
     if not items:
-        return "暂无可比价方案。"
+        return "\n".join(["暂无可比价方案。", *result.get("warnings", [])])
 
     lines = [
         "| 方案 | 平台 | 方式 | 票面裸价 | 硬性隐性现金 | 优惠 | **真实落地总现金** | **门到门总耗时** | 退改/备注 |",
         "|---|---|---|---:|---:|---:|---:|---:|---|",
     ]
     for it in items:
-        hidden_note = f"+¥{it['hidden_cash_total']:.0f}" if it["hidden_cash_total"] else "¥0"
-        disc_note = f"-¥{it['discount_total']:.0f}" if it["discount_total"] else "¥0"
+        disc_note = f"-¥{it['discount_total']:.2f}" if it["discount_total"] else "¥0"
         remark = " / ".join(x for x in (it.get("refund_policy"), it.get("notes")) if x) or "-"
         lines.append(
             f"| {it['label']} | {it['platform'] or '-'} | {it['mode']} | "
-            f"¥{it['base_fare']:.2f} | {hidden_note} | {disc_note} | "
+            f"¥{it['base_fare']:.2f} | {it['hidden_cash_display']} | {disc_note} | "
             f"**{it['cash_display']}** | **{it['door_to_door_display']}** | {remark} |"
         )
     if result.get("warnings"):

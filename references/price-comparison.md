@@ -47,7 +47,7 @@ WayGo 按需调用 [Wego 官方公开 MCP](https://agents.wego.com/mcp/)。查�
 
 用 `waygo_transfer_route` 或 `python3 scripts/waygo.py transfer --city 上海 --origin 人民广场 --destination 上海虹桥站` 查询市内距离与分钟数。只传用户选定的地点，优先使用公共地标。高德不可用时会尝试免密钥地图服务。路线估时不包含实时拥堵、安检和候车，驾车结果的 `cash` 留空。
 
-把 `waygo_train_quotes` 和 `waygo_flight_quotes` 返回的 `quotes` 合并传入 `waygo_compare_quotes`，或者用 `trip_id` 读取已保存的报价。可选参数 `transfers` 按实际的 `from_stop` 和 `to_stop` 填写，示例数字仅供测试。
+将 `waygo_12306_query` 返回的 `compare_quotes`、`waygo_train_quotes` 或 `waygo_flight_quotes` 返回的 `quotes` 传入 `waygo_compare_quotes`，或者用 `trip_id` 读取已保存的报价。12306 未返回票价或所选席别不可购时，仍可查看车次信息，该席别不参与比价。可选参数 `transfers` 按实际的 `from_stop` 和 `to_stop` 填写，示例数字仅供测试。
 
 ```json
 {
@@ -59,6 +59,8 @@ WayGo 按需调用 [Wego 官方公开 MCP](https://agents.wego.com/mcp/)。查�
 ```
 
 命令行使用 `compare --trip <trip_id> --transfers '<JSON>'`。接驳参数仅用于本次试算，不改动已保存的报价。两端费用都确认后，自动票价才参与最低落地价比较；免费接驳需显式填 0。缺少费用时 `true_cash_total` 为 `null`。两端用时、出发缓冲和在途时间都齐全后才比较门到门耗时。交通和住宿分别排名，混合比价时 `lowest_hotel` 是全程住宿最低报价。
+
+旧版自动生成的 12306 报价没有记录接驳费用是否由用户确认。遇到这类报价时保留存档，跳过排名，重新查票后再比价。
 
 ### 可选的 12306 实时车票查询
 
