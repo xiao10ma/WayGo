@@ -666,7 +666,17 @@ class WayGoTestSuite(unittest.TestCase):
                 "items": [
                     {"time": "13:00", "type": "station", "title": "临海站", "lat": 28.875, "lng": 121.028},
                     {"time": "13:30", "type": "hotel", "title": "紫阳街酒店", "place": "紫阳街", "lat": 28.847, "lng": 121.122},
-                    {"time": "15:00", "type": "spot", "title": "台州府城墙", "place": "揽胜门", "note": "17:00停止入园", "lat": 28.852, "lng": 121.115},
+                    {
+                        "time": "15:00",
+                        "type": "spot",
+                        "title": "台州府城墙",
+                        "place": "揽胜门",
+                        "note": "17:00停止入园",
+                        "lat": 28.852,
+                        "lng": 121.115,
+                        "xhs_url": "https://www.xiaohongshu.com/explore/68fa00880000000003018d8f",
+                        "xhs_title": "台州府城墙日落机位实拍",
+                    },
                 ],
             }
         ]
@@ -700,9 +710,12 @@ class WayGoTestSuite(unittest.TestCase):
         self.assertGreaterEqual(spec["stats"]["nav_link_count"], 4)  # hotel anchor + 3 stops
 
         # Verify links in Docx runs are properly percent-encoded for Feishu Docx v1 API
+        # and Xiaohongshu links use REAL post URLs (never `/search_result`)
         spec_json = json.dumps(spec, ensure_ascii=False)
         self.assertIn("https%3A%2F%2Furi.amap.com%2F", spec_json)
-        self.assertIn("https%3A%2F%2Fwww.xiaohongshu.com%2Fsearch_result", spec_json)
+        self.assertIn("https%3A%2F%2Fwww.xiaohongshu.com%2Fexplore%2F68fa00880000000003018d8f", spec_json)
+        self.assertNotIn("xiaohongshu.com%2Fsearch_result", spec_json)
+        self.assertEqual(spec["stats"]["xhs_post_link_count"], 1)
         self.assertIn("https%3A%2F%2Ffeishu.cn%2Fbase%2Fapp_demo", spec_json)
         # Verify native Todo blocks preserve done states
         todo_blocks = [op["block"] for op in spec["ops"] if op["kind"] == "block" and op["block"].get("block_type") == 17]
@@ -1259,11 +1272,26 @@ class WayGoTestSuite(unittest.TestCase):
         self.assertIn("不吃香菜", prof_after["dietary_restrictions"])
 
     def test_photos_and_mobile_journal_posters(self) -> None:
-        # 1. Clean query extraction & Xiaohongshu real-photo search URL
+        # 1. Clean query extraction & strict real Xiaohongshu post URL validation
         qs = photos.extract_photo_queries("返回古城吃斯丹姜母鸭（总店）", place="泉州斯丹姜母鸭", city="泉州")
         self.assertTrue(any("姜母鸭" in q for q in qs))
-        xhs = photos.build_xiaohongshu_search_url("泉州开元寺", city="泉州")
-        self.assertIn("xiaohongshu.com/search_result", xhs)
+        xhs_search = photos.build_xiaohongshu_search_url("泉州开元寺", city="泉州")
+        self.assertIn("xiaohongshu.com/search_result", xhs_search)
+        self.assertFalse(photos.is_xiaohongshu_post_url(xhs_search))
+        self.assertTrue(photos.is_xiaohongshu_post_url("https://www.xiaohongshu.com/explore/68ef1a6b0000000004029fc2"))
+        self.assertTrue(photos.is_xiaohongshu_post_url("https://www.xiaohongshu.com/discovery/item/68ef1a6b0000000004029fc2"))
+        self.assertTrue(photos.is_xiaohongshu_post_url("https://xhslink.com/a/abc123"))
+        self.assertEqual(
+            photos.normalize_xhs_post_url("https://www.xiaohongshu.com/discovery/item/68ef1a6b0000000004029fc2"),
+            "https://www.xiaohongshu.com/explore/68ef1a6b0000000004029fc2",
+        )
+
+        # Verify mobile journal template uses bespoke SVG icons with zero emoji
+        tpl_text = journal.JOURNAL_TEMPLATE_PATH.read_text(encoding="utf-8")
+        self.assertIn("const ICON_PATHS", tpl_text)
+        self.assertIn("<svg class=\"ic\"", tpl_text)
+        for banned_emoji in ("✨", "🧭", "🗺️", "📅", "👥", "💰", "🏨", "📌", "☔", "📕", "🧳", "⏰", "🚄"):
+            self.assertNotIn(banned_emoji, tpl_text)
 
         # 2. Build per-day vertical mobile journal posters with mocked real photo fetch
         trip = create_trip(
@@ -1284,7 +1312,16 @@ class WayGoTestSuite(unittest.TestCase):
                 "plan_b": "非遗馆 + 老茶馆听南音",
                 "items": [
                     {"time": "16:42", "type": "station", "title": "泉州南站", "lat": 24.81, "lng": 118.59},
-                    {"time": "18:00", "type": "spot", "title": "泉州开元寺", "place": "泉州开元寺", "note": "看东西双塔", "lat": 24.914, "lng": 118.582},
+                    {
+                        "time": "18:00",
+                        "type": "spot",
+                        "title": "泉州开元寺",
+                        "place": "泉州开元寺",
+                        "note": "看东西双塔",
+                        "lat": 24.914,
+                        "lng": 118.582,
+                        "xhs_url": "https://www.xiaohongshu.com/explore/68ef1a6b0000000004029fc2",
+                    },
                     {"time": "19:30", "type": "food", "title": "斯丹姜母鸭", "place": "泉州斯丹姜母鸭", "note": "麻油老姜慢炖", "lat": 24.908, "lng": 118.587},
                 ],
             },
@@ -1313,6 +1350,7 @@ class WayGoTestSuite(unittest.TestCase):
         }
         with (
             mock.patch.object(photos, "resolve_stop_photo", return_value=fake_photo),
+            mock.patch.object(photos, "_fetch_xhs_posts_from_public_search", return_value=([], False)),
             mock.patch.object(journal, "capture_vertical_poster_png", return_value=(False, "test_mock")),
         ):
             j_res = journal.render_trip_journal(
@@ -1324,17 +1362,20 @@ class WayGoTestSuite(unittest.TestCase):
         self.assertTrue(j_res["ok"])
         self.assertEqual(j_res["day_count"], 2)
         self.assertGreaterEqual(j_res["photos_attached"], 3)
+        self.assertEqual(j_res["xhs_posts_attached"], 1)
         self.assertNotIn("ics_path", j_res)
         self.assertNotIn("html_path", j_res)
         poster_html = Path(j_res["posters"][0]["html_path"]).read_text(encoding="utf-8")
         self.assertIn("data:image/jpeg;base64,/9j/4AAQ", poster_html)
-        self.assertIn("xiaohongshu.com/search_result", poster_html)
+        self.assertIn("xiaohongshu.com/explore/68ef1a6b0000000004029fc2", poster_html)
+        self.assertNotIn("xiaohongshu.com/search_result", poster_html)
         self.assertIn("uri.amap.com/marker", poster_html)
         self.assertTrue(Path(j_res["posters"][0]["png_path"]).read_bytes().startswith(b"\x89PNG\r\n\x1a\n"))
 
         # 3. Single-day re-render (--day 2) preserves Day 1 poster metadata in trip["journal"]["posters"]
         with (
             mock.patch.object(photos, "resolve_stop_photo", return_value=fake_photo),
+            mock.patch.object(photos, "_fetch_xhs_posts_from_public_search", return_value=([], False)),
             mock.patch.object(journal, "capture_vertical_poster_png", return_value=(False, "test_mock")),
         ):
             j_day2 = journal.render_trip_journal(

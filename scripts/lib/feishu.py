@@ -21,7 +21,7 @@ from pathlib import Path
 from typing import Any
 
 from .deeplinks import build_stop_nav_links
-from .photos import build_xiaohongshu_search_url
+from .photos import is_xiaohongshu_post_url, normalize_xhs_post_url, resolve_stop_xhs_post
 from .pricing import compare_quotes
 from .storage import format_item_time, resolve_planning_style
 
@@ -620,14 +620,14 @@ class FeishuClient:
 # Rich Docx Block Helpers & Mobile Travel Handbook Builder
 # ---------------------------------------------------------------------------
 
-_STOP_ICONS: dict[str, str] = {
-    "station": "🚄",
-    "train": "🚄",
-    "airport": "✈️",
-    "flight": "✈️",
-    "hotel": "🏨",
-    "food": "🍜",
-    "spot": "📍",
+_STOP_TYPE_TAGS: dict[str, str] = {
+    "station": "铁路",
+    "train": "高铁",
+    "airport": "机场",
+    "flight": "航班",
+    "hotel": "住宿",
+    "food": "食味",
+    "spot": "漫游",
 }
 
 _COMPANION_LABELS: dict[str, str] = {
@@ -786,6 +786,7 @@ def build_rich_doc_spec(
     callout_count = 0
     todo_count = 0
     nav_link_count = 0
+    xhs_post_link_count = 0
     embedded_map_count = 0
 
     def _add_block(blk: dict[str, Any]) -> None:
@@ -830,7 +831,7 @@ def build_rich_doc_spec(
     overview_blocks: list[dict[str, Any]] = [
         _doc_text_block(
             [
-                _doc_run(f"🗺️ {trip.get('title', trip['trip_id'])}", bold=True),
+                _doc_run(f"{trip.get('title', trip['trip_id'])}", bold=True),
                 _doc_run(f"（{'境内' if scope == 'domestic' else '境外'} · 共 {day_cnt} 天）"),
             ]
         ),
@@ -859,9 +860,9 @@ def build_rich_doc_spec(
         overview_blocks.append(
             _doc_text_block(
                 [
-                    _doc_run("🏨 住宿锚点：", bold=True),
+                    _doc_run("住宿锚点：", bold=True),
                     _doc_run(hotel_anchor + "  "),
-                    _doc_run(f"📍 {hotel_nav['primary_label']}", bold=True, link_url=hotel_nav["primary_url"]),
+                    _doc_run(hotel_nav["primary_label"], bold=True, link_url=hotel_nav["primary_url"]),
                 ]
             )
         )
@@ -870,7 +871,7 @@ def build_rich_doc_spec(
         overview_blocks.append(
             _doc_text_block(
                 [
-                    _doc_run("📊 协作明细表：", bold=True),
+                    _doc_run("协作明细表：", bold=True),
                     _doc_run("比价与每日行程多维表格", bold=True, link_url=bt_url),
                 ]
             )
@@ -879,15 +880,15 @@ def build_rich_doc_spec(
         _doc_text_block(
             [
                 _doc_run(
-                    "✨ 旅途愉快：点右下角目录按天快切 · 每站附「小红书实拍」与「地图导航」· 底部打包清单支持手机直接打勾",
+                    "使用提示：右下角目录可按天快切 · 每站附地图一键导航与小红书真实笔记 · 底部打包清单支持直接勾选",
                     italic=True,
                 )
             ]
         )
     )
-    _add_callout(overview_blocks, background_color=2, border_color=2, emoji_id="sunny")
+    _add_callout(overview_blocks, background_color=2, border_color=2, emoji_id="")
 
-    # 2. Day-by-Day Itinerary with Embedded Posters/Maps, Real Stop Photos, XHS & Nav Links
+    # 2. Day-by-Day Itinerary with Embedded Posters/Maps, Real Stop Photos, XHS Real Posts & Nav Links
     map_entries = _collect_route_map_images(trip, prefer_posters=True)
     map_by_day: dict[int, dict[str, Any]] = {}
     for entry in map_entries:
@@ -895,15 +896,14 @@ def build_rich_doc_spec(
         if d_idx not in map_by_day:
             map_by_day[d_idx] = entry
 
-    stop_photo_lookup: dict[tuple[int, int], dict[str, Any]] = {}
+    stop_meta_lookup: dict[tuple[int, int], dict[str, Any]] = {}
     for sp in journal.get("stop_photos") or []:
-        if sp.get("photo_local_path") and Path(sp["photo_local_path"]).is_file():
-            stop_photo_lookup[(int(sp.get("day_index") or 1), int(sp.get("seq") or 0))] = sp
+        stop_meta_lookup[(int(sp.get("day_index") or 1), int(sp.get("seq") or 0))] = sp
 
     itinerary = trip.get("itinerary") or []
     if itinerary:
         _add_block(_doc_divider_block())
-        _add_heading("🗓️ 每日漫游手账（附实拍与导航）", level=2)
+        _add_heading("每日漫游手账（导航与实拍笔记）", level=2)
 
         for idx, day in enumerate(itinerary, start=1):
             date_str = day.get("date", "")
@@ -930,21 +930,22 @@ def build_rich_doc_spec(
                 place = str(item.get("place") or "").strip()
                 note = str(item.get("note") or "").strip()
                 itype = str(item.get("type") or "spot")
-                icon = _STOP_ICONS.get(itype, "📌")
+                type_tag = _STOP_TYPE_TAGS.get(itype, "站点")
 
                 runs: list[dict[str, Any]] = []
                 if style == "p":
-                    runs.append(_doc_run(f"{stop_idx}. {icon} "))
+                    runs.append(_doc_run(f"{stop_idx}. [{type_tag}] "))
                 else:
-                    runs.append(_doc_run(f"{icon} "))
+                    runs.append(_doc_run(f"[{type_tag}] "))
                 if t:
                     runs.append(_doc_run(f"{t} ", bold=True))
                 runs.append(_doc_run(title, bold=True))
                 if place and place != title and place not in title:
                     runs.append(_doc_run(f"（{place}）"))
 
-                # Append one-tap navigation & Xiaohongshu real-photo search links cleanly
+                # Append one-tap navigation & verified real Xiaohongshu post link (never a search URL)
                 nav_query = place or title
+                sp = stop_meta_lookup.get((idx, stop_idx)) or {}
                 if nav_query:
                     nav = build_stop_nav_links(
                         title or nav_query,
@@ -957,11 +958,29 @@ def build_rich_doc_spec(
                     )
                     nav_link_count += 1
                     runs.append(_doc_run("  "))
-                    runs.append(_doc_run(f"📍{nav['primary_label']}", bold=True, link_url=nav["primary_url"]))
+                    runs.append(_doc_run(nav["primary_label"], bold=True, link_url=nav["primary_url"]))
                     if itype not in ("station", "train", "airport", "flight"):
-                        xhs_url = build_xiaohongshu_search_url(nav_query, city=str(item.get("city") or dest))
-                        runs.append(_doc_run(" · "))
-                        runs.append(_doc_run("📕小红书实拍", link_url=xhs_url))
+                        raw_xhs = str(
+                            item.get("xhs_url")
+                            or item.get("xhs_note_url")
+                            or item.get("xiaohongshu_url")
+                            or sp.get("xhs_url")
+                            or ""
+                        ).strip()
+                        real_xhs_url = normalize_xhs_post_url(raw_xhs) if is_xiaohongshu_post_url(raw_xhs) else ""
+                        if not real_xhs_url:
+                            cached_post = resolve_stop_xhs_post(
+                                title or nav_query,
+                                place=place,
+                                city=str(item.get("city") or dest),
+                                allow_network=False,
+                            )
+                            if cached_post and is_xiaohongshu_post_url(cached_post.get("url", "")):
+                                real_xhs_url = normalize_xhs_post_url(cached_post["url"])
+                        if real_xhs_url:
+                            xhs_post_link_count += 1
+                            runs.append(_doc_run(" · "))
+                            runs.append(_doc_run("小红书实拍", link_url=real_xhs_url))
 
                 if style == "p":
                     _add_block(_doc_text_block(runs))
@@ -969,13 +988,12 @@ def build_rich_doc_spec(
                     _add_block(_doc_bullet_block(runs))
 
                 if note:
-                    _add_block(_doc_text_block([_doc_run(f"    💬 {note}", italic=True)]))
+                    _add_block(_doc_text_block([_doc_run(f"    {note}", italic=True)]))
 
                 # Embed cached real attraction/food photo when not already using full photo posters
                 if day_map and day_map.get("kind") == "poster":
                     continue
-                sp = stop_photo_lookup.get((idx, stop_idx))
-                if sp and sp.get("photo_local_path"):
+                if sp.get("photo_local_path") and Path(sp["photo_local_path"]).is_file():
                     ops.append(
                         {
                             "kind": "image",
@@ -991,21 +1009,21 @@ def build_rich_doc_spec(
                     [
                         _doc_text_block(
                             [
-                                _doc_run("☔ 雨天 / 闭馆室内 Plan B：", bold=True),
+                                _doc_run("雨天 / 闭馆室内备选：", bold=True),
                                 _doc_run(str(day["plan_b"])),
                             ]
                         )
                     ],
                     background_color=2,
                     border_color=2,
-                    emoji_id="umbrella",
+                    emoji_id="",
                 )
 
     # 3. Key Booking / Ticket-Release / Departure Reminders
     reminders = trip.get("reminders") or []
     if reminders:
         _add_block(_doc_divider_block())
-        _add_heading("⏰ 抢票、预约与出发提醒", level=2)
+        _add_heading("抢票、预约与出发提醒", level=2)
         rem_blocks: list[dict[str, Any]] = []
         for r in reminders:
             ts = str(r.get("start_time", ""))[:16].replace("T", " ")
@@ -1014,12 +1032,12 @@ def build_rich_doc_spec(
             if desc_first:
                 runs.append(_doc_run(f"：{desc_first}"))
             rem_blocks.append(_doc_bullet_block(runs))
-        _add_callout(rem_blocks, background_color=1, border_color=1, emoji_id="alarm_clock")
+        _add_callout(rem_blocks, background_color=1, border_color=1, emoji_id="")
 
     # 4. Transparent Price Comparison Summary
     if comp["items"]:
         _add_block(_doc_divider_block())
-        _add_heading("💰 跨平台比价与预算摘要", level=2)
+        _add_heading("跨平台比价与预算摘要", level=2)
         summary_children: list[dict[str, Any]] = []
         if cheapest:
             summary_children.append(
@@ -1044,9 +1062,9 @@ def build_rich_doc_spec(
                 )
             )
         for w in comp["warnings"]:
-            summary_children.append(_doc_text_block([_doc_run("⚠️ 提示：", bold=True), _doc_run(w)]))
+            summary_children.append(_doc_text_block([_doc_run("提示：", bold=True), _doc_run(w)]))
         if summary_children:
-            _add_callout(summary_children, background_color=4, border_color=4, emoji_id="moneybag")
+            _add_callout(summary_children, background_color=4, border_color=4, emoji_id="")
 
         for it in comp["items"]:
             _add_block(
@@ -1066,7 +1084,7 @@ def build_rich_doc_spec(
     checklist = trip.get("packing_checklist") or {}
     if checklist:
         _add_block(_doc_divider_block())
-        _add_heading("🧳 行前打包与证件清单（手机可直接勾选）", level=2)
+        _add_heading("行前打包与证件清单（手机可直接勾选）", level=2)
         for group, items in checklist.items():
             _add_heading(str(group), level=3)
             for it in items:
@@ -1110,14 +1128,19 @@ def build_rich_doc_spec(
             "callout_count": callout_count,
             "todo_count": todo_count,
             "nav_link_count": nav_link_count,
+            "xhs_post_link_count": xhs_post_link_count,
             "embedded_map_count": embedded_map_count,
             "headings": headings,
         },
     }
 
 
-_USER_NOTES_HEADING = "📝 我的随手记（修改行程时自动保留）"
-_USER_NOTES_HINT = "💬 可在此自由记录改动想法、备忘或打卡心得；下次 WayGo 更新行程时，你在上方勾选的打包清单状态和这里的笔记都会自动保留。"
+_USER_NOTES_HEADING = "我的随手记（修改行程时自动保留）"
+_USER_NOTES_HINT = "可在此自由记录改动想法、备忘或打卡心得；下次 WayGo 更新行程时，你在上方勾选的打包清单状态和这里的笔记都会自动保留。"
+_LEGACY_USER_NOTES_HINTS = {
+    _USER_NOTES_HINT,
+    "💬 可在此自由记录改动想法、备忘或打卡心得；下次 WayGo 更新行程时，你在上方勾选的打包清单状态和这里的笔记都会自动保留。",
+}
 _BLOCK_TEXT_FIELD_BY_TYPE: dict[int, str] = {
     2: "text",
     3: "heading1",
@@ -1243,7 +1266,7 @@ def pull_user_edits_from_doc(
 
         # Text / bullet / ordered / quote blocks
         if btype in (2, 12, 13, 15):
-            if not txt or txt == _USER_NOTES_HINT:
+            if not txt or txt in _LEGACY_USER_NOTES_HINTS:
                 continue
             if seen_notes_section:
                 section_notes.append(txt)
@@ -1675,6 +1698,7 @@ def build_sync_plan(
             "callout_count": st["callout_count"],
             "todo_count": st["todo_count"],
             "nav_link_count": st["nav_link_count"],
+            "xhs_post_link_count": st["xhs_post_link_count"],
             "embedded_map_count": st["embedded_map_count"],
             "preview_headings": st["headings"],
         }

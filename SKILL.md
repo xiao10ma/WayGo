@@ -105,9 +105,10 @@ python3 scripts/waygo.py profile show
   4. **双层错峰 + 同伴画像 + J/P 排程风格**：落实日期大错峰与景点/餐厅微观错峰（反常规动线、热门店线上取号时间）；按 `solo / couple / parents / kids / friends / commando` 调整步行强度与午休缓冲，并按 `j / flexible / p` 区分时间呈现颗粒度（动线地图与飞书云文档同步联动，且不改写原始行程数据）。
   5. **增量微调与一键切雨天 Plan B**：行程导入后会为每个站点自动生成稳定 `item_id`，支持随时增量改单站、增删站点、跨天调序或一键切雨天 Plan B（自动保留车站/酒店锚点且可恢复 Plan A），无需整份重写：
      `python3 scripts/waygo.py trip patch-itinerary --trip <trip_id> --op add_item|update_item|remove_item|move_item|replace_day|switch_plan_b --day <N> ...`
-  6. **生成暖色「手机漫游手账」竖屏实拍海报与按天动线地图**：
-     - 行程定稿后，优先调用 `journal` 生成**带景点与美食实拍图、每日顺路地图、接驳耗时、便签风雨天 Plan B** 的暖色竖屏手机漫游手账海报（每天一张 430px @ 2x 高清 PNG，已绑个人飞书私聊时自动按天直发，手机长按可存相册，并可自动内嵌进飞书云文档）：
+  6. **生成精简杂志风「手机漫游手账」竖屏实拍海报与按天动线地图**：
+     - 行程定稿后，优先调用 `journal` 生成**定制 SVG 图标（零 emoji）、带景点与美食实拍图、每日顺路地图、接驳耗时、雨天备选**的精简杂志风竖屏手机漫游手账海报（每天一张 430px @ 2x 高清 PNG，已绑个人飞书私聊时自动按天直发，手机长按可存相册，并可自动内嵌进飞书云文档）：
        `python3 scripts/waygo.py journal --trip <trip_id>`
+     - **小红书实拍必须放真实帖子链接**：导入或更新行程站点时，优先把检索到的**真实小红书笔记链接**（`https://www.xiaohongshu.com/explore/<note_id>` 或 `https://xhslink.com/...`）写入站点的 `xhs_url` 字段（可选配 `xhs_title`）；云文档仅对有效真实帖子生成「小红书实拍」链接，绝不用 `/search_result` 搜索链接冒充实拍。
      - **增量防刷屏原则**：首次生成会全量发送每日海报；后续若微调了某一天行程，**默认只重绘并向飞书发送有变动的那一天**（也可显式指定 `--day N`，或加 `--all-days` 强制全量重发）。
      - 如需纯横屏动线地图（如阶段 3 草案确认片区阶段），仍可调用 `python3 scripts/waygo.py map --trip <trip_id>`（按每天一张独立生成、自动同日折返检测；已绑个人飞书私聊时同样自动发图，加 `--no-feishu` 可跳过）。
      - 若接收对象是同行群聊（`chat_id`），仍须先获用户确认再加 `--send-feishu --confirm` 发送。

@@ -46,19 +46,24 @@ _POSTER_HEIGHT_RE = re.compile(r'data-poster-height="(\d+)"')
 
 def _estimate_poster_height(day: dict[str, Any]) -> int:
     """Accurate fallback height estimate (CSS px at 430px width) when DOM measurement is skipped."""
-    h = 540  # hero + day banner + map card + footer
+    h = 470  # masthead + unified cover + metadata strip + map card + footer
     stops = day.get("stops") or []
+    transit_types = {"station", "train", "airport", "flight"}
     for s in stops:
-        h += 145
-        if s.get("photo_src") or s.get("photo_url"):
-            h += 155
+        has_photo = bool(s.get("photo_src") or s.get("photo_url"))
+        if s.get("type") in transit_types and not has_photo:
+            h += 76
+        else:
+            h += 108
+            if has_photo:
+                h += 144
         if s.get("note"):
-            note_lines = max(1, (len(str(s["note"])) + 19) // 20)
-            h += 24 + note_lines * 19
-        h += 26  # connector
+            note_lines = max(1, (len(str(s["note"])) + 20) // 21)
+            h += 10 + note_lines * 18
+        h += 24  # connector
     if day.get("plan_b"):
-        h += 120
-    return max(920, min(6400, h))
+        h += 96
+    return max(860, min(6400, h))
 
 
 def _measure_poster_height(browser: str, html_path: Path, fallback_height: int) -> int:
@@ -192,11 +197,16 @@ def _build_journal_payload(
             item["nav"] = nav
             day_stops.append(item)
 
-        # Prefer a scenic landmark (`spot`) for the hero cover over a food close-up
+        # Prefer a scenic landmark (`spot`) from this day for the cover; otherwise fall back to trip scenic cover
         day_cover = next(
             (s["photo_src"] for s in day_stops if s.get("photo_src") and s.get("type") == "spot"),
-            next((s["photo_src"] for s in day_stops if s.get("photo_src") and s.get("type") == "food"), ""),
+            "",
         )
+        if not day_cover:
+            day_cover = photo_summary.get("cover_photo_src", "") or next(
+                (s["photo_src"] for s in day_stops if s.get("photo_src") and s.get("type") == "food"),
+                "",
+            )
 
         day_date = str(itin_day.get("date") or (day_stops[0].get("day_date") if day_stops else ""))
         day_theme = str(itin_day.get("theme") or (day_stops[0].get("day_theme") if day_stops else ""))
@@ -316,7 +326,7 @@ def render_trip_journal(
     stop_photos: list[dict[str, Any]] = []
     for day in payload["days"]:
         for s in day["stops"]:
-            if s.get("photo_local_path") or s.get("photo_url"):
+            if s.get("photo_local_path") or s.get("photo_url") or s.get("xhs_url"):
                 stop_photos.append(
                     {
                         "day_index": day["day_index"],
@@ -326,6 +336,8 @@ def render_trip_journal(
                         "photo_url": s.get("photo_url", ""),
                         "photo_local_path": s.get("photo_local_path", ""),
                         "xhs_url": s.get("xhs_url", ""),
+                        "xhs_title": s.get("xhs_title", ""),
+                        "xhs_is_post": bool(s.get("xhs_is_post")),
                     }
                 )
 
@@ -348,6 +360,7 @@ def render_trip_journal(
         "posters": merged_posters,
         "stop_photos": stop_photos,
         "photos_attached": photo_summary.get("photos_attached", 0),
+        "xhs_posts_attached": photo_summary.get("xhs_posts_attached", 0),
         "updated_at": now_iso(),
     }
 
@@ -356,6 +369,7 @@ def render_trip_journal(
         "trip_id": trip["trip_id"],
         "day_count": len(posters),
         "photos_attached": photo_summary.get("photos_attached", 0),
+        "xhs_posts_attached": photo_summary.get("xhs_posts_attached", 0),
         "posters": posters,
         "poster_png_paths": [p["png_path"] for p in posters if p.get("png_path")],
         "warnings": warnings,

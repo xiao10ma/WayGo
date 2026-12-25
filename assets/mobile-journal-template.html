@@ -6,26 +6,26 @@
 <title>WayGo 漫游手账</title>
 <style>
   :root {
-    --paper: #fbf6ee;
-    --paper-deep: #f4eadc;
-    --card: #fffdf9;
-    --ink: #342721;
-    --ink-soft: #66544a;
-    --muted: #938074;
-    --line: #eee1d2;
-    --terracotta: #de7356;
-    --terracotta-soft: #fdf0eb;
-    --sage: #449483;
-    --sage-soft: #e7f4f0;
-    --honey: #d8902e;
-    --honey-soft: #fdf3df;
-    --twilight: #507391;
-    --twilight-soft: #e8eff5;
-    --plum: #8d6b8e;
-    --shadow-card: 0 8px 24px rgba(105, 65, 38, 0.075);
-    --shadow-hero: 0 14px 34px rgba(176, 94, 58, 0.16);
-    --radius-lg: 22px;
-    --radius-md: 16px;
+    --paper: #f6f3ee;
+    --surface: #ffffff;
+    --surface-tint: #f1ece4;
+    --ink: #1c1917;
+    --ink-soft: #57534e;
+    --muted: #8c857b;
+    --line: #e5dfd6;
+    --line-strong: #d6cec2;
+    --accent: #c2593f;
+    --accent-soft: #f9ede9;
+    --pine: #2f6f5e;
+    --pine-soft: #eaf3f0;
+    --ochre: #9f722d;
+    --ochre-soft: #f7f0e2;
+    --slate: #466073;
+    --slate-soft: #ecf1f4;
+    --radius-lg: 16px;
+    --radius-md: 12px;
+    --font-serif: "Songti SC", "STSong", "Noto Serif CJK SC", "Source Han Serif SC", Georgia, serif;
+    --font-sans: -apple-system, BlinkMacSystemFont, "PingFang SC", "Hiragino Sans GB", "Noto Sans CJK SC", "Microsoft YaHei", sans-serif;
   }
 
   * { box-sizing: border-box; margin: 0; padding: 0; -webkit-tap-highlight-color: transparent; }
@@ -36,10 +36,8 @@
   }
 
   body {
-    font-family: -apple-system, BlinkMacSystemFont, "PingFang SC", "Hiragino Sans GB", "Noto Sans CJK SC", "Microsoft YaHei", sans-serif;
+    font-family: var(--font-sans);
     background-color: var(--paper);
-    background-image: radial-gradient(rgba(168, 126, 92, 0.13) 1px, transparent 1px);
-    background-size: 18px 18px;
     color: var(--ink);
     min-height: 100vh;
     line-height: 1.55;
@@ -49,10 +47,9 @@
   .app-shell {
     max-width: 520px;
     margin: 0 auto;
-    padding: 14px 14px 44px;
+    padding: 16px 16px 36px;
   }
 
-  /* Poster mode locks clean 430px vertical mobile journal canvas */
   body.poster-mode {
     background-color: var(--paper);
     overflow: hidden;
@@ -61,7 +58,7 @@
   body.poster-mode .app-shell {
     width: 100%;
     max-width: 430px;
-    padding: 14px 14px 20px;
+    padding: 16px 16px 20px;
   }
   body.poster-mode .tabs-wrap,
   body.poster-mode .nav-actions,
@@ -69,382 +66,386 @@
     display: none !important;
   }
 
-  /* Warm Editorial Hero Cover (with optional real destination photo backdrop!) */
-  .hero-card {
+  /* Inline SVG icon baseline */
+  .ic {
+    display: inline-block;
+    vertical-align: -0.16em;
+    flex-shrink: 0;
+  }
+
+  /* ---- 1. Editorial Masthead + Unified Cover ---- */
+  .masthead {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    padding-bottom: 10px;
+    margin-bottom: 10px;
+    border-bottom: 1px solid var(--line);
+  }
+  .masthead-brand {
+    display: inline-flex;
+    align-items: center;
+    gap: 6px;
+    font-size: 11px;
+    font-weight: 700;
+    letter-spacing: 0.12em;
+    color: var(--ink);
+    text-transform: uppercase;
+  }
+  .masthead-brand .ic { color: var(--accent); }
+  .masthead-issue {
+    font-size: 11px;
+    font-weight: 600;
+    letter-spacing: 0.06em;
+    color: var(--muted);
+    font-variant-numeric: tabular-nums;
+  }
+
+  .cover-card {
     position: relative;
     overflow: hidden;
-    border-radius: 26px;
-    padding: 20px 20px 18px;
-    background: linear-gradient(135deg, #f3a17c 0%, #e47d5e 46%, #d96f55 100%);
+    border-radius: var(--radius-lg);
+    min-height: 164px;
+    padding: 18px 18px 16px;
+    display: flex;
+    flex-direction: column;
+    justify-content: flex-end;
+    background: linear-gradient(150deg, #3c342f 0%, #27221f 100%);
     background-size: cover;
     background-position: center;
-    color: #fffaf4;
-    box-shadow: var(--shadow-hero);
+    color: #faf8f5;
   }
-  .hero-card.has-photo::before {
+  .cover-card.has-photo::before {
     content: "";
     position: absolute;
     inset: 0;
-    width: auto;
-    height: auto;
-    border-radius: 0;
-    top: 0;
-    right: 0;
-    background: linear-gradient(160deg, rgba(58, 30, 20, 0.28) 0%, rgba(148, 66, 42, 0.48) 54%, rgba(40, 22, 16, 0.72) 100%);
+    background: linear-gradient(
+      180deg,
+      rgba(22, 18, 15, 0.14) 0%,
+      rgba(22, 18, 15, 0.34) 44%,
+      rgba(22, 18, 15, 0.80) 100%
+    );
     pointer-events: none;
   }
-  .hero-card::before {
-    content: "";
-    position: absolute;
-    width: 190px;
-    height: 190px;
-    border-radius: 50%;
-    background: radial-gradient(circle, rgba(255, 240, 214, 0.34) 0%, rgba(255, 240, 214, 0) 72%);
-    top: -64px;
-    right: -40px;
-    pointer-events: none;
-  }
-  .hero-card::after {
-    content: "";
-    position: absolute;
-    width: 150px;
-    height: 150px;
-    border-radius: 50%;
-    background: radial-gradient(circle, rgba(255, 224, 184, 0.22) 0%, rgba(255, 224, 184, 0) 72%);
-    bottom: -60px;
-    left: -30px;
-    pointer-events: none;
-  }
-  .hero-top {
+  .cover-content {
     position: relative;
     z-index: 2;
-    display: flex;
-    align-items: center;
-    justify-content: space-between;
-    gap: 8px;
-    margin-bottom: 10px;
   }
-  .brand-stamp {
+  .cover-route {
     display: inline-flex;
     align-items: center;
     gap: 6px;
-    background: rgba(255, 250, 244, 0.22);
-    border: 1px solid rgba(255, 250, 244, 0.34);
-    backdrop-filter: blur(6px);
-    padding: 4px 11px;
-    border-radius: 999px;
-    font-size: 11px;
-    font-weight: 700;
-    letter-spacing: 0.04em;
-  }
-  .day-counter-pill {
-    font-size: 11px;
-    font-weight: 700;
-    background: rgba(58, 35, 25, 0.22);
-    padding: 4px 10px;
-    border-radius: 999px;
-  }
-  .hero-title {
-    position: relative;
-    z-index: 2;
-    font-size: 23px;
-    font-weight: 800;
-    letter-spacing: 0.01em;
-    line-height: 1.28;
+    font-size: 11.5px;
+    font-weight: 600;
+    letter-spacing: 0.05em;
+    color: rgba(250, 248, 245, 0.86);
     margin-bottom: 6px;
   }
-  .hero-subtitle {
-    position: relative;
-    z-index: 2;
-    font-size: 13px;
-    color: rgba(255, 249, 242, 0.92);
-    line-height: 1.5;
-    margin-bottom: 14px;
-  }
-
-  /* Boarding-pass / ticket stub bar */
-  .ticket-stub {
-    position: relative;
-    z-index: 2;
-    background: rgba(255, 252, 247, 0.95);
-    color: var(--ink);
-    border-radius: 16px;
-    padding: 11px 14px;
-    display: flex;
-    flex-direction: column;
-    gap: 7px;
-    box-shadow: 0 6px 16px rgba(96, 44, 24, 0.14);
-  }
-  .ticket-route {
-    display: flex;
-    align-items: center;
-    justify-content: space-between;
-    gap: 10px;
-  }
-  .ticket-city {
-    font-size: 15px;
-    font-weight: 800;
-    color: var(--ink);
-  }
-  .ticket-arrow {
-    flex: 1;
-    display: flex;
-    align-items: center;
-    justify-content: center;
-    gap: 6px;
-    color: var(--terracotta);
-    font-size: 11px;
-    font-weight: 700;
-  }
-  .ticket-dash {
-    flex: 1;
-    height: 0;
-    border-top: 1.5px dashed #e7c8b4;
-  }
-  .ticket-meta {
-    display: flex;
-    flex-wrap: wrap;
-    gap: 6px 10px;
-    font-size: 11.5px;
-    color: var(--ink-soft);
-    padding-top: 6px;
-    border-top: 1px dashed var(--line);
-  }
-  .ticket-meta-item {
+  .cover-route-sep {
+    opacity: 0.65;
     display: inline-flex;
     align-items: center;
-    gap: 4px;
-    font-weight: 600;
+  }
+  .cover-title {
+    font-family: var(--font-serif);
+    font-size: 20px;
+    font-weight: 700;
+    line-height: 1.32;
+    letter-spacing: 0.01em;
+    color: #ffffff;
   }
 
-  /* Poster Day Hero Variant */
-  .poster-day-banner {
-    margin-top: 12px;
-    background: linear-gradient(120deg, #fffaf2 0%, #fcefe1 100%);
-    border: 1px solid #efd8c2;
-    border-radius: 18px;
-    padding: 12px 14px;
+  /* Slim Editorial Metadata Strip (replaces bulky ticket-stub card) */
+  .meta-strip {
     display: flex;
+    flex-wrap: wrap;
     align-items: center;
-    justify-content: space-between;
-    gap: 10px;
-    box-shadow: var(--shadow-card);
+    gap: 6px 14px;
+    padding: 10px 2px 11px;
+    border-bottom: 1px solid var(--line);
+    font-size: 11.5px;
+    color: var(--ink-soft);
+    font-variant-numeric: tabular-nums;
   }
-  .poster-day-banner > div:first-child {
-    min-width: 0;
-    flex: 1;
-  }
-  .poster-day-tag {
+  .meta-item {
     display: inline-flex;
     align-items: center;
     gap: 5px;
-    font-size: 11px;
-    font-weight: 800;
-    color: #fff;
-    background: var(--terracotta);
-    padding: 3px 10px;
-    border-radius: 999px;
-    margin-bottom: 4px;
+    font-weight: 500;
   }
-  .poster-day-theme {
-    font-size: 15px;
-    font-weight: 800;
+  .meta-item .ic { color: var(--muted); }
+  .meta-actions {
+    width: 100%;
+    padding-top: 4px;
+    display: flex;
+    gap: 8px;
+    flex-wrap: wrap;
+  }
+  .pill-btn {
+    text-decoration: none;
+    border: 1px solid var(--line-strong);
+    background: var(--surface);
     color: var(--ink);
-    line-height: 1.38;
+    font-size: 11.5px;
+    font-weight: 600;
+    padding: 5px 11px;
+    border-radius: 999px;
+    cursor: pointer;
+    display: inline-flex;
+    align-items: center;
+    gap: 5px;
   }
+  .pill-btn .ic { color: var(--accent); }
 
-  /* Sticky Mobile Tabs */
+  /* ---- 2. Sticky Interactive Tabs ---- */
   .tabs-wrap {
     position: sticky;
     top: 0;
     z-index: 900;
-    margin: 12px -14px 12px;
-    padding: 8px 14px;
-    background: rgba(251, 246, 238, 0.92);
-    backdrop-filter: blur(10px);
-    border-bottom: 1px solid rgba(235, 220, 203, 0.7);
+    margin: 10px -16px 10px;
+    padding: 8px 16px;
+    background: rgba(246, 243, 238, 0.94);
+    backdrop-filter: blur(8px);
+    border-bottom: 1px solid var(--line);
   }
   .tabs-scroll {
     display: flex;
-    gap: 8px;
+    gap: 6px;
     overflow-x: auto;
     scrollbar-width: none;
   }
   .tabs-scroll::-webkit-scrollbar { display: none; }
   .tab-btn {
     flex-shrink: 0;
-    border: 1px solid #ead9c7;
-    background: var(--card);
+    border: 1px solid var(--line-strong);
+    background: var(--surface);
     color: var(--ink-soft);
     border-radius: 999px;
-    padding: 7px 14px;
-    font-size: 12.5px;
-    font-weight: 700;
+    padding: 6px 12px;
+    font-size: 12px;
+    font-weight: 600;
     cursor: pointer;
-    transition: all 0.18s ease;
     display: inline-flex;
     align-items: center;
     gap: 5px;
+    font-variant-numeric: tabular-nums;
   }
   .tab-btn.active {
     background: var(--ink);
     border-color: var(--ink);
-    color: #fffaf4;
-    box-shadow: 0 5px 14px rgba(52, 39, 33, 0.2);
+    color: #ffffff;
   }
   .tab-dot {
-    width: 7px;
-    height: 7px;
+    width: 6px;
+    height: 6px;
     border-radius: 50%;
     display: inline-block;
   }
 
-  /* Day Intro Header */
+  /* Interactive Day Intro */
   .day-intro {
-    margin: 12px 2px 10px;
+    margin: 10px 2px 10px;
     display: flex;
     flex-direction: column;
-    gap: 4px;
+    gap: 3px;
   }
   .day-intro-kicker {
     display: inline-flex;
     align-items: center;
-    gap: 7px;
-    font-size: 12px;
-    font-weight: 700;
-    color: var(--terracotta);
+    gap: 6px;
+    font-size: 11.5px;
+    font-weight: 600;
+    letter-spacing: 0.04em;
+    color: var(--accent);
+    font-variant-numeric: tabular-nums;
   }
   .day-intro-title {
+    font-family: var(--font-serif);
     font-size: 17px;
-    font-weight: 800;
+    font-weight: 700;
     color: var(--ink);
     line-height: 1.38;
   }
 
-  /* Framed Cozy Map Card */
+  /* ---- 3. Clean Framed Route Map ---- */
   .map-card {
     position: relative;
-    margin-top: 10px;
-    margin-bottom: 14px;
-    background: #f2ebe1;
-    border: 1px solid #e9dac8;
+    margin: 12px 0 14px;
+    background: #ece7df;
+    border: 1px solid var(--line);
     border-radius: var(--radius-lg);
     overflow: hidden;
-    box-shadow: var(--shadow-card);
-    height: 235px;
+    height: 204px;
   }
   body.poster-mode .map-card {
-    height: 220px;
-  }
-  #map {
-    width: 100%;
-    height: 100%;
+    height: 196px;
   }
   .leaflet-tile-pane {
-    filter: grayscale(0.2) sepia(0.11) brightness(1.02) contrast(1.03);
-  }
-  #route-overlay {
-    position: absolute;
-    top: 0;
-    left: 0;
-    pointer-events: none;
-    overflow: visible;
-  }
-  #fallback-svg {
-    width: 100%;
-    height: 100%;
-    display: none;
-    background: radial-gradient(circle at 24% 20%, #fffbf4 0%, #f3e8da 100%);
+    filter: saturate(0.72) contrast(1.02) brightness(1.01);
   }
   .map-badge {
     position: absolute;
-    right: 10px;
+    left: 10px;
     top: 10px;
     z-index: 600;
-    background: rgba(255, 252, 247, 0.94);
-    border: 1px solid #ecdac7;
+    background: rgba(255, 255, 255, 0.92);
+    border: 1px solid rgba(28, 25, 23, 0.08);
     border-radius: 999px;
     padding: 4px 10px;
     font-size: 11px;
-    font-weight: 700;
-    color: var(--ink-soft);
-    box-shadow: 0 4px 12px rgba(96, 62, 38, 0.1);
+    font-weight: 600;
+    color: var(--ink);
+    display: inline-flex;
+    align-items: center;
+    gap: 5px;
   }
+  .map-badge .ic { color: var(--accent); }
   .suburban-pill {
     position: absolute;
     right: 10px;
     bottom: 10px;
     z-index: 620;
-    background: rgba(255, 253, 249, 0.96);
-    border: 1.5px solid #bfd3e4;
-    border-radius: 12px;
-    padding: 5px 10px;
-    font-size: 11px;
-    font-weight: 700;
-    color: #324f68;
+    background: rgba(255, 255, 255, 0.94);
+    border: 1px solid rgba(70, 96, 115, 0.28);
+    border-radius: 10px;
+    padding: 4px 9px;
+    font-size: 10.5px;
+    font-weight: 600;
+    color: var(--slate);
     display: inline-flex;
     align-items: center;
-    gap: 6px;
-    box-shadow: 0 4px 14px rgba(64, 88, 112, 0.14);
+    gap: 5px;
+    font-variant-numeric: tabular-nums;
   }
   .suburban-pill-num {
-    background: var(--twilight);
+    background: var(--slate);
     color: #fff;
-    padding: 1px 6px;
-    border-radius: 999px;
+    width: 17px;
+    height: 17px;
+    border-radius: 50%;
     font-size: 10px;
+    font-weight: 700;
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
   }
   .map-pin {
-    width: 26px;
-    height: 26px;
+    width: 24px;
+    height: 24px;
     border-radius: 50%;
     color: #fff;
-    font-size: 12px;
-    font-weight: 800;
+    font-size: 11px;
+    font-weight: 700;
+    font-variant-numeric: tabular-nums;
     display: flex;
     align-items: center;
     justify-content: center;
-    border: 2.5px solid #fffdf9;
-    box-shadow: 0 4px 12px rgba(58, 39, 28, 0.28);
+    border: 2px solid #ffffff;
+    box-shadow: 0 2px 8px rgba(28, 25, 23, 0.26);
   }
   .map-label-chip {
-    background: rgba(255, 253, 249, 0.95);
+    background: rgba(255, 255, 255, 0.95);
     color: var(--ink);
-    border: 1px solid #ead8c5;
-    border-radius: 999px;
-    padding: 2px 8px;
+    border: 1px solid var(--line);
+    border-radius: 6px;
+    padding: 2px 7px;
     font-size: 10.5px;
-    font-weight: 700;
+    font-weight: 600;
     white-space: nowrap;
-    box-shadow: 0 3px 10px rgba(90, 56, 34, 0.14);
+    box-shadow: 0 2px 6px rgba(28, 25, 23, 0.1);
   }
+  .leaflet-tooltip {
+    background: transparent !important;
+    border: none !important;
+    box-shadow: none !important;
+    padding: 0 !important;
+  }
+  .leaflet-tooltip::before { display: none !important; }
 
-  /* Warm Stop Journal Cards (with real attraction & food photography!) */
+  /* ---- 4. Streamlined Editorial Stop Stack ---- */
   .stops-stack {
     display: flex;
     flex-direction: column;
     gap: 0;
   }
-  .stop-card {
-    background: var(--card);
-    border: 1px solid #efe2d3;
-    border-radius: 20px;
-    overflow: hidden;
-    box-shadow: var(--shadow-card);
-    transition: transform 0.15s ease, border-color 0.15s ease;
+
+  /* Compact Transit Strip (Station / Airport / Train without photo) */
+  .stop-card.is-transit {
+    background: var(--surface);
+    border: 1px solid var(--line);
+    border-radius: var(--radius-md);
+    padding: 10px 13px;
   }
-  .stop-card-body {
-    padding: 13px 14px;
+  .transit-row {
+    display: flex;
+    align-items: flex-start;
+    gap: 10px;
+  }
+  .transit-idx {
+    width: 22px;
+    height: 22px;
+    border-radius: 50%;
+    background: var(--slate);
+    color: #fff;
+    font-size: 11px;
+    font-weight: 700;
+    font-variant-numeric: tabular-nums;
+    display: flex;
+    align-items: center;
+    justify-content: center;
+    flex-shrink: 0;
+    margin-top: 1px;
+  }
+  .transit-main {
+    flex: 1;
+    min-width: 0;
+  }
+  .transit-top {
+    display: flex;
+    align-items: center;
+    gap: 6px;
+    flex-wrap: wrap;
+    margin-bottom: 2px;
+  }
+  .transit-time {
+    font-size: 11.5px;
+    font-weight: 700;
+    color: var(--slate);
+    font-variant-numeric: tabular-nums;
+  }
+  .transit-title {
+    font-size: 14px;
+    font-weight: 700;
+    color: var(--ink);
+    line-height: 1.36;
+  }
+  .transit-note {
+    margin-top: 3px;
+    font-size: 12px;
+    color: var(--ink-soft);
+    line-height: 1.46;
+  }
+
+  /* Editorial Highlight Card (Spot / Food / Hotel) */
+  .stop-card {
+    background: var(--surface);
+    border: 1px solid var(--line);
+    border-radius: var(--radius-lg);
+    overflow: hidden;
+    transition: border-color 0.15s ease;
+  }
+  .stop-card.active {
+    border-color: var(--accent);
   }
   .stop-photo-wrap {
     position: relative;
     width: 100%;
-    height: 162px;
+    height: 148px;
     overflow: hidden;
-    background: #f0e4d5;
+    background: #e9e2d8;
   }
   body.poster-mode .stop-photo-wrap {
-    height: 152px;
+    height: 142px;
   }
   .stop-photo {
     width: 100%;
@@ -455,32 +456,24 @@
   .stop-photo-scrim {
     position: absolute;
     inset: 0;
-    background: linear-gradient(180deg, rgba(35, 22, 16, 0.16) 0%, rgba(35, 22, 16, 0) 45%, rgba(35, 22, 16, 0.34) 100%);
+    background: linear-gradient(180deg, rgba(20, 17, 15, 0.24) 0%, rgba(20, 17, 15, 0) 42%, rgba(20, 17, 15, 0.14) 100%);
     pointer-events: none;
   }
-  .stop-photo-badge {
+  .stop-photo-index {
     position: absolute;
     left: 10px;
     top: 10px;
-    display: inline-flex;
-    align-items: center;
-    gap: 6px;
-    background: rgba(255, 252, 247, 0.92);
-    backdrop-filter: blur(6px);
-    padding: 3px 10px 3px 4px;
+    min-width: 26px;
+    height: 24px;
+    padding: 0 7px;
     border-radius: 999px;
+    background: rgba(28, 25, 23, 0.72);
+    backdrop-filter: blur(4px);
+    color: #ffffff;
     font-size: 11px;
-    font-weight: 800;
-    color: var(--ink);
-    box-shadow: 0 4px 12px rgba(45, 28, 18, 0.18);
-  }
-  .stop-photo-num {
-    width: 21px;
-    height: 21px;
-    border-radius: 50%;
-    color: #fff;
-    font-size: 11px;
-    font-weight: 800;
+    font-weight: 700;
+    letter-spacing: 0.04em;
+    font-variant-numeric: tabular-nums;
     display: inline-flex;
     align-items: center;
     justify-content: center;
@@ -489,97 +482,80 @@
     position: absolute;
     right: 10px;
     top: 10px;
-    background: rgba(42, 28, 22, 0.68);
-    backdrop-filter: blur(6px);
-    color: #fffaf4;
-    padding: 3px 9px;
+    background: rgba(255, 255, 255, 0.90);
+    backdrop-filter: blur(4px);
+    color: var(--ink);
+    padding: 2px 8px;
     border-radius: 999px;
-    font-size: 11px;
-    font-weight: 700;
+    font-size: 10.5px;
+    font-weight: 600;
     font-variant-numeric: tabular-nums;
   }
-  .nav-btn.xhs {
-    background: #fff0f2;
-    color: #d62c47;
-    border-color: #f8c6ce;
+
+  .stop-card-body {
+    padding: 12px 14px 13px;
   }
-  .stop-card.active {
-    border-color: var(--terracotta);
-    box-shadow: 0 10px 26px rgba(222, 115, 86, 0.18);
+  .stop-eyebrow {
+    display: flex;
+    align-items: center;
+    flex-wrap: wrap;
+    gap: 5px;
+    font-size: 11px;
+    font-weight: 600;
+    color: var(--muted);
+    margin-bottom: 4px;
   }
-  .stop-head {
+  .stop-eyebrow-tag {
+    display: inline-flex;
+    align-items: center;
+    gap: 4px;
+  }
+  .cat-spot { color: var(--pine); }
+  .cat-food { color: var(--accent); }
+  .cat-hotel { color: var(--ochre); }
+  .cat-station { color: var(--slate); }
+
+  .stop-no-photo-head {
     display: flex;
     align-items: flex-start;
     gap: 10px;
   }
-  .stop-num {
-    width: 26px;
-    height: 26px;
+  .stop-num-ring {
+    width: 22px;
+    height: 22px;
     border-radius: 50%;
-    color: #fff;
-    font-size: 12px;
-    font-weight: 800;
+    color: #ffffff;
+    font-size: 11px;
+    font-weight: 700;
+    font-variant-numeric: tabular-nums;
     display: flex;
     align-items: center;
     justify-content: center;
     flex-shrink: 0;
-    margin-top: 1px;
-    box-shadow: 0 3px 8px rgba(84, 52, 32, 0.18);
+    margin-top: 2px;
   }
   .stop-main {
     flex: 1;
     min-width: 0;
   }
-  .stop-meta-row {
-    display: flex;
-    align-items: center;
-    flex-wrap: wrap;
-    gap: 6px;
-    margin-bottom: 3px;
-  }
-  .stop-time-chip {
-    font-size: 11px;
-    font-weight: 800;
-    color: #8b5b3c;
-    background: #f8ece0;
-    padding: 1px 8px;
-    border-radius: 999px;
-    font-variant-numeric: tabular-nums;
-  }
-  .stop-type-chip {
-    font-size: 10.5px;
-    font-weight: 700;
-    padding: 1px 8px;
-    border-radius: 999px;
-  }
-  .type-station { background: var(--twilight-soft); color: #395975; }
-  .type-hotel { background: var(--honey-soft); color: #9a6016; }
-  .type-food { background: var(--terracotta-soft); color: #b94a30; }
-  .type-spot { background: var(--sage-soft); color: #2b7162; }
-
   .stop-title {
     font-size: 15px;
-    font-weight: 800;
+    font-weight: 700;
     color: var(--ink);
-    line-height: 1.38;
-  }
-  .stop-place {
-    font-size: 11.5px;
-    color: var(--muted);
-    margin-top: 2px;
+    line-height: 1.36;
   }
   .stop-note {
-    margin-top: 7px;
-    padding: 8px 10px;
-    background: #faf5ed;
-    border-left: 3px solid #e8cbb1;
-    border-radius: 0 10px 10px 0;
+    margin-top: 5px;
     font-size: 12.5px;
     color: var(--ink-soft);
-    line-height: 1.5;
+    line-height: 1.52;
   }
+
+  /* Interactive action links (hidden in poster mode) */
   .nav-actions {
     margin-top: 9px;
+    padding-top: 8px;
+    border-top: 1px solid var(--line);
     display: flex;
     align-items: center;
     gap: 8px;
@@ -591,152 +567,151 @@
     align-items: center;
     gap: 4px;
     font-size: 11.5px;
-    font-weight: 700;
-    padding: 5px 11px;
+    font-weight: 600;
+    padding: 4px 10px;
     border-radius: 999px;
-    background: #fff5ee;
-    color: #c2573a;
-    border: 1px solid #f2cfc0;
+    background: var(--surface-tint);
+    color: var(--ink);
+    border: 1px solid var(--line);
+  }
+  .nav-btn .ic { color: var(--accent); }
+  .nav-btn.xhs {
+    background: var(--accent-soft);
+    color: var(--accent);
+    border-color: rgba(194, 89, 63, 0.25);
   }
   .nav-btn.secondary {
-    background: #f6f2ec;
-    color: #6b5a50;
-    border-color: #e6dbce;
+    background: transparent;
+    color: var(--ink-soft);
   }
 
-  /* Transit connector between stop cards */
+  /* Minimalist Transit Connector (replaces dashed pill bubbles) */
   .leg-connector {
     display: flex;
     align-items: center;
     gap: 8px;
-    padding: 5px 0 5px 25px;
+    padding: 4px 0 4px 22px;
   }
   .leg-stem {
-    width: 0;
+    width: 1px;
     height: 18px;
-    border-left: 2px dashed #dec6b0;
+    background: var(--line-strong);
   }
-  .leg-chip {
+  .leg-text {
+    display: inline-flex;
+    align-items: center;
+    gap: 4px;
     font-size: 11px;
-    font-weight: 700;
-    color: #9b6a48;
-    background: rgba(255, 250, 243, 0.92);
-    border: 1px dashed #e6ccb5;
-    padding: 2px 10px;
-    border-radius: 999px;
+    font-weight: 500;
+    color: var(--muted);
+    font-variant-numeric: tabular-nums;
   }
+  .leg-text .ic { color: var(--muted); }
 
-  /* Sticky-note Rainy Plan B card */
+  /* Understated Rainy Plan B Inset (no yellow gradient or fake tape) */
   .planb-note {
-    position: relative;
     margin-top: 14px;
-    background: linear-gradient(135deg, #fff9ea 0%, #fdf1d5 100%);
-    border: 1px solid #eed6a4;
-    border-radius: 18px;
-    padding: 13px 15px;
-    box-shadow: 0 6px 18px rgba(173, 128, 42, 0.09);
-  }
-  .planb-tape {
-    position: absolute;
-    top: -8px;
-    left: 22px;
-    width: 58px;
-    height: 15px;
-    background: rgba(235, 190, 120, 0.52);
-    border-radius: 3px;
-    transform: rotate(-2deg);
+    background: var(--surface-tint);
+    border: 1px solid var(--line);
+    border-left: 3px solid var(--slate);
+    border-radius: 10px;
+    padding: 11px 13px;
   }
   .planb-title {
-    font-size: 12.5px;
-    font-weight: 800;
-    color: #8f5c16;
+    font-size: 12px;
+    font-weight: 700;
+    color: var(--slate);
     margin-bottom: 4px;
     display: flex;
     align-items: center;
     gap: 6px;
   }
   .planb-body {
-    font-size: 12.5px;
-    color: #634922;
-    line-height: 1.5;
+    font-size: 12px;
+    color: var(--ink-soft);
+    line-height: 1.52;
   }
 
-  /* Packing Checklist & Budget/Reminders Panels */
+  /* Checklist & Toolkit Panels (Interactive Mode) */
   .section-card {
-    background: var(--card);
-    border: 1px solid #efe2d3;
-    border-radius: 18px;
+    background: var(--surface);
+    border: 1px solid var(--line);
+    border-radius: var(--radius-lg);
     padding: 14px 15px;
     margin-bottom: 12px;
-    box-shadow: var(--shadow-card);
   }
   .section-title {
-    font-size: 14.5px;
-    font-weight: 800;
+    font-size: 14px;
+    font-weight: 700;
     color: var(--ink);
     margin-bottom: 10px;
     display: flex;
     align-items: center;
     justify-content: space-between;
+    gap: 8px;
   }
+  .section-title-left {
+    display: inline-flex;
+    align-items: center;
+    gap: 6px;
+  }
+  .section-title-left .ic { color: var(--accent); }
   .progress-bar-bg {
-    height: 7px;
-    background: #f1e5d7;
+    height: 5px;
+    background: var(--surface-tint);
     border-radius: 999px;
     overflow: hidden;
     margin-bottom: 12px;
   }
   .progress-bar-fill {
     height: 100%;
-    background: linear-gradient(90deg, var(--sage) 0%, #66b8a5 100%);
+    background: var(--pine);
     border-radius: 999px;
     transition: width 0.25s ease;
   }
   .check-group-title {
-    font-size: 12px;
-    font-weight: 800;
-    color: var(--terracotta);
-    margin: 10px 0 6px;
+    font-size: 11.5px;
+    font-weight: 700;
+    letter-spacing: 0.04em;
+    color: var(--muted);
+    margin: 10px 0 5px;
   }
   .check-item {
     display: flex;
     align-items: center;
     gap: 10px;
-    padding: 9px 10px;
-    border-radius: 12px;
+    padding: 8px 6px;
+    border-radius: 8px;
     cursor: pointer;
-    font-size: 13.5px;
+    font-size: 13px;
     color: var(--ink);
-    border: 1px solid transparent;
   }
-  .check-item:active { background: #faf2e8; }
   .check-item.done {
     color: var(--muted);
     text-decoration: line-through;
   }
   .check-box {
-    width: 20px;
-    height: 20px;
-    border-radius: 6px;
-    border: 2px solid #d7bfa8;
+    width: 18px;
+    height: 18px;
+    border-radius: 5px;
+    border: 1.5px solid var(--line-strong);
     display: inline-flex;
     align-items: center;
     justify-content: center;
     flex-shrink: 0;
-    font-size: 12px;
     color: #fff;
     background: #fff;
   }
   .check-item.done .check-box {
-    background: var(--sage);
-    border-color: var(--sage);
+    background: var(--pine);
+    border-color: var(--pine);
   }
 
   .quote-item {
     padding: 10px 12px;
-    border-radius: 14px;
-    background: #faf5ed;
-    border: 1px solid #eee0cf;
+    border-radius: 10px;
+    background: var(--paper);
+    border: 1px solid var(--line);
     margin-bottom: 8px;
   }
   .quote-item:last-child { margin-bottom: 0; }
@@ -747,16 +722,16 @@
     gap: 8px;
     margin-bottom: 4px;
   }
-  .quote-name { font-size: 13.5px; font-weight: 800; color: var(--ink); }
-  .quote-price { font-size: 15px; font-weight: 800; color: var(--terracotta); }
+  .quote-name { font-size: 13px; font-weight: 700; color: var(--ink); }
+  .quote-price { font-size: 14.5px; font-weight: 700; color: var(--accent); font-variant-numeric: tabular-nums; }
   .quote-detail { font-size: 11.5px; color: var(--ink-soft); }
   .win-badge {
     font-size: 10px;
-    font-weight: 800;
-    padding: 2px 7px;
+    font-weight: 700;
+    padding: 1px 6px;
     border-radius: 999px;
-    background: var(--sage-soft);
-    color: #256e5f;
+    background: var(--pine-soft);
+    color: var(--pine);
     margin-left: 5px;
   }
 
@@ -764,29 +739,46 @@
     display: flex;
     gap: 10px;
     padding: 9px 0;
-    border-bottom: 1px dashed var(--line);
+    border-bottom: 1px solid var(--line);
   }
   .rem-item:last-child { border-bottom: none; padding-bottom: 0; }
   .rem-time {
     font-size: 11px;
-    font-weight: 800;
-    color: var(--terracotta);
-    background: var(--terracotta-soft);
+    font-weight: 700;
+    color: var(--accent);
+    background: var(--accent-soft);
     padding: 3px 8px;
-    border-radius: 8px;
+    border-radius: 6px;
     white-space: nowrap;
     height: fit-content;
     font-variant-numeric: tabular-nums;
   }
-  .rem-title { font-size: 13px; font-weight: 800; color: var(--ink); }
+  .rem-title { font-size: 13px; font-weight: 700; color: var(--ink); }
   .rem-desc { font-size: 11.5px; color: var(--ink-soft); margin-top: 2px; }
-
-  .journal-footer {
-    margin-top: 18px;
-    text-align: center;
+  .rem-add-btn {
+    margin-top: 5px;
+    border: 1px solid var(--line-strong);
+    background: var(--surface);
+    color: var(--ink-soft);
     font-size: 11px;
+    font-weight: 600;
+    padding: 3px 9px;
+    border-radius: 999px;
+    cursor: pointer;
+  }
+
+  /* Minimal Colophon Footer */
+  .journal-footer {
+    margin-top: 16px;
+    padding-top: 10px;
+    border-top: 1px solid var(--line);
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    font-size: 10.5px;
+    font-weight: 500;
+    letter-spacing: 0.06em;
     color: var(--muted);
-    letter-spacing: 0.04em;
   }
 
   .panel { display: none; }
@@ -795,17 +787,45 @@
 </head>
 <body>
 <div class="app-shell">
-  <section class="hero-card" id="hero-card"></section>
-  <div id="poster-banner-slot"></div>
+  <header id="hero-slot"></header>
   <nav class="tabs-wrap" id="tabs-wrap"><div class="tabs-scroll" id="tabs-scroll"></div></nav>
   <main id="main-panels"></main>
-  <footer class="journal-footer" id="journal-footer">WayGo 漫游手账 · 慢慢走，好好吃，祝旅途愉快 ✦</footer>
+  <footer class="journal-footer" id="journal-footer"></footer>
 </div>
 
 <script id="waygo-journal-data" type="application/json">__WAYGO_JOURNAL_DATA__</script>
 <script>
 (function () {
-  // Load Leaflet CSS + JS asynchronously from China-fast CDNs (never blocks initial journal render!)
+  // ---- Bespoke Editorial Inline SVG Icon System (Zero Emoji) ----
+  const ICON_PATHS = {
+    logo: '<circle cx="12" cy="12" r="9"/><path d="m15.8 8.2-2.2 5.4-5.4 2.2 2.2-5.4 5.4-2.2Z"/>',
+    train: '<rect x="5" y="3.5" width="14" height="13.5" rx="3"/><path d="M5 10.5h14"/><circle cx="8.5" cy="13.8" r="1" fill="currentColor" stroke="none"/><circle cx="15.5" cy="13.8" r="1" fill="currentColor" stroke="none"/><path d="m8 17-2 3.5m10-3.5 2 3.5M7.5 19.5h9"/>',
+    plane: '<path d="M17.8 19.2 16 11l3.5-3.5C21 6 21.5 4 21 3c-1-.5-3 0-4.5 1.5L13 8 4.8 6.2c-.5-.1-.9.1-1.1.5l-.3.5c-.2.5-.1 1 .3 1.3L9 12l-2 3H4l-1 1 3 2 2 3 1-1v-3l3-2 3.5 5.3c.3.4.8.5 1.3.3l.5-.2c.4-.3.6-.7.5-1.2Z"/>',
+    hotel: '<path d="M3 18v-8a2 2 0 0 1 2-2h14a2 2 0 0 1 2 2v8"/><path d="M3 14h18"/><path d="M6 11.5h4a1.5 1.5 0 0 1 1.5 1.5V14H6v-2.5Z"/><path d="M3 18v2m18-2v2"/>',
+    food: '<path d="M4 11h16a7 7 0 0 1-7 7h-2a7 7 0 0 1-7-7Z"/><path d="M8.5 18.5 7.5 20.5m8-2 1 2"/><path d="M9 7.5c0-1.1.8-1.6.8-2.7M12 7.5c0-1.1.8-1.6.8-2.7M15 7.5c0-1.1.8-1.6.8-2.7"/>',
+    spot: '<path d="M12 21s-6.5-5.6-6.5-11a6.5 6.5 0 1 1 13 0c0 5.4-6.5 11-6.5 11Z"/><circle cx="12" cy="10" r="2.3"/>',
+    calendar: '<rect x="3.5" y="4.5" width="17" height="16" rx="2.5"/><path d="M3.5 9.5h17M8 2.8v3.2M16 2.8v3.2"/>',
+    users: '<circle cx="9" cy="8.5" r="3"/><path d="M3.5 19c.6-3.2 2.8-5 5.5-5s4.9 1.8 5.5 5"/><circle cx="16.5" cy="9.5" r="2.2"/><path d="M16.5 14c1.9.3 3.4 1.6 4 4"/>',
+    wallet: '<path d="M4 7.5A2.5 2.5 0 0 1 6.5 5h11A2.5 2.5 0 0 1 20 7.5v9a2.5 2.5 0 0 1-2.5 2.5h-11A2.5 2.5 0 0 1 4 16.5v-9Z"/><path d="M15 12h5v3h-5a1.5 1.5 0 0 1 0-3Z"/>',
+    route: '<circle cx="6" cy="18" r="2.2"/><circle cx="18" cy="6" r="2.2"/><path d="M8.2 18h3.3a3.5 3.5 0 0 0 0-7h-1a3.5 3.5 0 0 1 0-7h5.3"/>',
+    walk: '<circle cx="13" cy="4.5" r="1.6"/><path d="m10 20 1.8-5.2 2.2 2v3.2"/><path d="M9.5 11.5 12 8.5l2.8 2.2 2.2.8"/><path d="m11.5 13-2.5 3.5"/>',
+    car: '<path d="M5 11.5 6.8 7a2 2 0 0 1 1.9-1.3h6.6a2 2 0 0 1 1.9 1.3l1.8 4.5"/><rect x="3.5" y="11.5" width="17" height="5.5" rx="1.8"/><circle cx="7.2" cy="14.3" r="1" fill="currentColor" stroke="none"/><circle cx="16.8" cy="14.3" r="1" fill="currentColor" stroke="none"/><path d="M5.5 17v1.8m13-1.8v1.8"/>',
+    umbrella: '<path d="M12 3v1.5M4 12a8 8 0 0 1 16 0H4Z"/><path d="M12 12v6.2a2 2 0 0 0 4 0"/>',
+    arrowRight: '<path d="M5 12h14m-5-5 5 5-5 5"/>',
+    navigation: '<path d="M3.5 11.5 20.5 4l-7.5 17-2.2-7-7.3-2.5Z"/>',
+    book: '<path d="M4.5 5.5A2.5 2.5 0 0 1 7 3h12.5v16.5H7A2.5 2.5 0 0 0 4.5 21V5.5Z"/><path d="M4.5 18.5A2.5 2.5 0 0 1 7 16h12.5"/>',
+    bag: '<rect x="5" y="7" width="14" height="13" rx="2.5"/><path d="M9 7V5a2 2 0 0 1 2-2h2a2 2 0 0 1 2 2v2"/>',
+    clock: '<circle cx="12" cy="12" r="8.5"/><path d="M12 7.5V12l3 2"/>',
+    check: '<path d="m5.5 12.5 4 4 9-9"/>',
+  };
+
+  function icon(name, size) {
+    const s = size || 14;
+    const body = ICON_PATHS[name] || ICON_PATHS.spot;
+    return `<svg class="ic" width="${s}" height="${s}" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">${body}</svg>`;
+  }
+
+  // Load Leaflet asynchronously from China-fast CDNs
   let leafletState = typeof window.L !== "undefined" ? "ready" : "idle";
   const leafletWaiters = [];
   function ensureLeaflet(cb) {
@@ -854,16 +874,17 @@
   }
 
   const DATA = JSON.parse(document.getElementById("waygo-journal-data").textContent || "{}");
-  const DAY_COLORS = ["#de7356", "#449483", "#d8902e", "#507391", "#8d6b8e", "#c95b72"];
+  const DAY_COLORS = ["#c2593f", "#2f6f5e", "#9f722d", "#466073", "#7b5c7d", "#a64d5d"];
   const TYPE_META = {
-    station: { label: "高铁 / 车站", cls: "type-station", color: "#507391" },
-    train:   { label: "高铁 / 火车", cls: "type-station", color: "#507391" },
-    airport: { label: "机场 / 航班", cls: "type-station", color: "#507391" },
-    flight:  { label: "航班",        cls: "type-station", color: "#507391" },
-    hotel:   { label: "住宿锚点",    cls: "type-hotel",   color: "#d8902e" },
-    food:    { label: "地道美食",    cls: "type-food",    color: "#de7356" },
-    spot:    { label: "打卡漫游",    cls: "type-spot",    color: "#449483" },
+    station: { label: "铁路", cls: "cat-station", icon: "train", color: "#466073" },
+    train:   { label: "高铁", cls: "cat-station", icon: "train", color: "#466073" },
+    airport: { label: "机场", cls: "cat-station", icon: "plane", color: "#466073" },
+    flight:  { label: "航班", cls: "cat-station", icon: "plane", color: "#466073" },
+    hotel:   { label: "住宿", cls: "cat-hotel",   icon: "hotel", color: "#9f722d" },
+    food:    { label: "食味", cls: "cat-food",    icon: "food",  color: "#c2593f" },
+    spot:    { label: "漫游", cls: "cat-spot",    icon: "spot",  color: "#2f6f5e" },
   };
+  const TRANSIT_TYPES = new Set(["station", "train", "airport", "flight"]);
 
   const posterMode = Boolean(DATA.poster_mode);
   const posterDayIdx = DATA.poster_day_index || 1;
@@ -877,56 +898,167 @@
       .replace(/"/g, "&quot;");
   }
 
+  function pad2(n) {
+    return String(n).padStart(2, "0");
+  }
+
   function stopColor(stop, dayIdx) {
     const t = stop.type || "spot";
     if (TYPE_META[t]) return TYPE_META[t].color;
     return DAY_COLORS[(dayIdx - 1) % DAY_COLORS.length];
   }
 
-  // ---- 1. Render Warm Editorial Hero ----
-  const heroEl = document.getElementById("hero-card");
+  function haversineKm(lat1, lng1, lat2, lng2) {
+    const R = 6371;
+    const toRad = d => d * Math.PI / 180;
+    const dLat = toRad(lat2 - lat1);
+    const dLng = toRad(lng2 - lng1);
+    const a = Math.sin(dLat / 2) ** 2 + Math.cos(toRad(lat1)) * Math.cos(toRad(lat2)) * Math.sin(dLng / 2) ** 2;
+    return 2 * R * Math.asin(Math.min(1, Math.sqrt(a)));
+  }
+
+  // ---- 1. Unified Editorial Masthead + Cover + Metadata Strip ----
+  const heroSlot = document.getElementById("hero-slot");
   const days = DATA.days || [];
   const totalDays = DATA.day_count || days.length || 1;
+  const posterDay = posterMode ? (days.find(d => d.day_index === posterDayIdx) || days[0] || null) : null;
+
   const dateRange = DATA.start_date && DATA.end_date
-    ? (DATA.start_date === DATA.end_date ? DATA.start_date : `${DATA.start_date} ~ ${DATA.end_date.slice(5)}`)
+    ? (DATA.start_date === DATA.end_date
+        ? DATA.start_date.replace(/-/g, ".")
+        : `${DATA.start_date.slice(5).replace("-", ".")} – ${DATA.end_date.slice(5).replace("-", ".")}`)
     : "";
 
-  const heroSubtitle = posterMode
-    ? `愿今天阳光正好、胃口常开，沿着顺路动线慢慢逛 ✨`
-    : (DATA.subtitle || `从 ${DATA.origin || "出发地"} 出发，去 ${DATA.destination || "远方"} 慢慢走 ${totalDays} 天 ✨`);
+  const issueLabel = posterMode && posterDay
+    ? `DAY ${pad2(posterDay.day_index)} / ${pad2(totalDays)}${posterDay.date ? ` · ${posterDay.date.replace(/-/g, ".")}` : ""}`
+    : `${totalDays} DAYS${DATA.start_date ? ` · ${DATA.start_date.slice(0, 7).replace("-", ".")}` : ""}`;
 
-  const metaBits = [];
-  if (dateRange) metaBits.push(`📅 ${dateRange}`);
-  if (DATA.companion_label) metaBits.push(`👥 ${DATA.companion_label}`);
-  if (DATA.budget_cny) metaBits.push(`💰 预算 ¥${Math.round(DATA.budget_cny)}`);
-  if (DATA.hotel_anchor) metaBits.push(`🏨 ${DATA.hotel_anchor}`);
+  const coverSrc = (posterDay && posterDay.cover_photo_src) || DATA.cover_photo_src || "";
+  const coverTitle = posterMode && posterDay && posterDay.theme
+    ? posterDay.theme
+    : (DATA.title || `${DATA.destination || "旅行"}漫游手账`);
 
-  const coverSrc = (posterMode && days.find(d => d.day_index === posterDayIdx)?.cover_photo_src) || DATA.cover_photo_src || "";
-  if (coverSrc) {
-    heroEl.classList.add("has-photo");
-    heroEl.style.backgroundImage = `url("${coverSrc}")`;
+  const metaItems = [];
+  if (dateRange) {
+    metaItems.push(`<span class="meta-item">${icon("calendar", 13)}<span>${esc(dateRange)}</span></span>`);
   }
-  heroEl.innerHTML = `
-    <div class="hero-top">
-      <span class="brand-stamp">✦ WAYGO 漫游手账</span>
-      <span class="day-counter-pill">${posterMode ? `Day ${posterDayIdx} / ${totalDays}` : `共 ${totalDays} 天`}</span>
+  if (DATA.companion_label) {
+    metaItems.push(`<span class="meta-item">${icon("users", 13)}<span>${esc(DATA.companion_label)}</span></span>`);
+  }
+  if (DATA.budget_cny) {
+    metaItems.push(`<span class="meta-item">${icon("wallet", 13)}<span>预算 ¥${Math.round(DATA.budget_cny)}</span></span>`);
+  }
+  if (DATA.hotel_anchor) {
+    metaItems.push(`<span class="meta-item">${icon("hotel", 13)}<span>${esc(DATA.hotel_anchor)}</span></span>`);
+  }
+
+  function icsEscape(str) {
+    return String(str || "")
+      .replace(/\\/g, "\\\\")
+      .replace(/\n/g, "\\n")
+      .replace(/,/g, "\\,")
+      .replace(/;/g, "\\;");
+  }
+
+  function isoToIcsUtc(iso) {
+    const d = new Date(iso);
+    if (isNaN(d.getTime())) return "";
+    return `${d.getUTCFullYear()}${pad2(d.getUTCMonth() + 1)}${pad2(d.getUTCDate())}T${pad2(d.getUTCHours())}${pad2(d.getUTCMinutes())}${pad2(d.getUTCSeconds())}Z`;
+  }
+
+  function buildIcsContent(events) {
+    const nowStamp = isoToIcsUtc(new Date().toISOString());
+    const lines = [
+      "BEGIN:VCALENDAR",
+      "VERSION:2.0",
+      "PRODID:-//WayGo//Mobile Travel Journal//ZH",
+      "CALSCALE:GREGORIAN",
+      "METHOD:PUBLISH",
+      `X-WR-CALNAME:${icsEscape(DATA.title || "WayGo 行程提醒")}`,
+    ];
+    events.forEach((ev, idx) => {
+      const dtStart = isoToIcsUtc(ev.start_time);
+      const dtEnd = isoToIcsUtc(ev.end_time) || dtStart;
+      if (!dtStart) return;
+      const alertMin = Number(ev.alert_before_min || 15);
+      lines.push(
+        "BEGIN:VEVENT",
+        `UID:waygo-${esc(DATA.trip_id || "trip")}-${ev.key || idx}@waygo`,
+        `DTSTAMP:${nowStamp}`,
+        `DTSTART:${dtStart}`,
+        `DTEND:${dtEnd}`,
+        `SUMMARY:${icsEscape(ev.title || "WayGo 行程提醒")}`,
+        `DESCRIPTION:${icsEscape(ev.description || "")}`,
+        "BEGIN:VALARM",
+        "ACTION:DISPLAY",
+        `TRIGGER:-PT${Math.max(1, alertMin)}M`,
+        `DESCRIPTION:${icsEscape(ev.title || "行程提醒")}`,
+        "END:VALARM",
+        "END:VEVENT"
+      );
+    });
+    lines.push("END:VCALENDAR");
+    return lines.join("\r\n") + "\r\n";
+  }
+
+  function downloadIcsEvents(events, filename) {
+    const content = buildIcsContent(events);
+    const blob = new Blob([content], { type: "text/calendar;charset=utf-8" });
+    const url = URL.createObjectURL(blob);
+    const a = document.createElement("a");
+    a.href = url;
+    a.download = filename || `${DATA.trip_id || "waygo"}-calendar.ics`;
+    document.body.appendChild(a);
+    a.click();
+    setTimeout(() => {
+      document.body.removeChild(a);
+      URL.revokeObjectURL(url);
+    }, 300);
+  }
+
+  const calEvents = DATA.calendar_events || DATA.reminders || [];
+  const calBarHtml = (!posterMode && calEvents.length > 0)
+    ? `<div class="meta-actions interactive-only">
+         ${DATA.ics_href
+           ? `<a class="pill-btn" href="${esc(DATA.ics_href)}" download="${esc((DATA.trip_id || "waygo") + "-reminders.ics")}">${icon("calendar", 13)}<span>导入手机日历（${calEvents.length}条）</span></a>`
+           : `<button class="pill-btn" type="button" id="hero-export-ics">${icon("calendar", 13)}<span>导入手机日历（${calEvents.length}条）</span></button>`}
+       </div>`
+    : "";
+
+  const routeEyebrow = DATA.origin && DATA.destination
+    ? `<span>${esc(DATA.origin)}</span><span class="cover-route-sep">${icon("arrowRight", 12)}</span><span>${esc(DATA.destination)}</span>`
+    : esc(DATA.destination || "旅途笔记");
+
+  heroSlot.innerHTML = `
+    <div class="masthead">
+      <span class="masthead-brand">${icon("logo", 14)}<span>WAYGO JOURNAL</span></span>
+      <span class="masthead-issue">${esc(issueLabel)}</span>
     </div>
-    <h1 class="hero-title">${esc(DATA.title || `${DATA.destination || "旅行"} 漫游手账`)}</h1>
-    <p class="hero-subtitle">${esc(heroSubtitle)}</p>
-    <div class="ticket-stub">
-      <div class="ticket-route">
-        <span class="ticket-city">${esc(DATA.origin || "出发")}</span>
-        <span class="ticket-arrow"><span class="ticket-dash"></span>✈︎ / 🚄<span class="ticket-dash"></span></span>
-        <span class="ticket-city">${esc(DATA.destination || "目的地")}</span>
+    <section class="cover-card ${coverSrc ? "has-photo" : ""}" id="cover-card">
+      <div class="cover-content">
+        <div class="cover-route">${routeEyebrow}</div>
+        <h1 class="cover-title">${esc(coverTitle)}</h1>
       </div>
-      ${metaBits.length ? `<div class="ticket-meta">${metaBits.map(m => `<span class="ticket-meta-item">${esc(m)}</span>`).join("")}</div>` : ""}
-    </div>
+    </section>
+    ${(metaItems.length || calBarHtml) ? `<div class="meta-strip">${metaItems.join("")}${calBarHtml}</div>` : ""}
   `;
+  if (coverSrc) {
+    document.getElementById("cover-card").style.backgroundImage = `url("${coverSrc}")`;
+  }
+
+  const heroIcsBtn = document.getElementById("hero-export-ics");
+  if (heroIcsBtn) {
+    heroIcsBtn.addEventListener("click", () => downloadIcsEvents(calEvents, `${DATA.trip_id || "waygo"}-reminders.ics`));
+  }
+
+  // Minimal colophon footer
+  const footerEl = document.getElementById("journal-footer");
+  const routeFoot = DATA.origin && DATA.destination ? `${DATA.origin} — ${DATA.destination}` : (DATA.destination || "");
+  footerEl.innerHTML = `<span>WAYGO TRAVEL JOURNAL</span><span>${esc(routeFoot)}</span>`;
 
   // ---- 2. Render Tabs & Panels ----
   const tabsScroll = document.getElementById("tabs-scroll");
   const mainPanels = document.getElementById("main-panels");
-  const posterBannerSlot = document.getElementById("poster-banner-slot");
 
   const hasChecklist = DATA.packing_checklist && Object.keys(DATA.packing_checklist).length > 0;
   const hasQuotes = (DATA.price_quotes || []).length > 0;
@@ -937,58 +1069,89 @@
   let leafletMap = null;
   let currentMarkerBySeq = {};
 
+  function legIconForText(text) {
+    const s = String(text || "");
+    if (s.includes("步行")) return icon("walk", 12);
+    if (s.includes("高铁") || s.includes("跨城") || s.includes("火车")) return icon("train", 12);
+    return icon("car", 12);
+  }
+
   function buildDayHtml(day) {
     const dColor = DAY_COLORS[(day.day_index - 1) % DAY_COLORS.length];
-    const dateShort = day.date ? day.date.slice(5) : "";
+    const dateShort = day.date ? day.date.slice(5).replace("-", ".") : "";
     const stops = day.stops || [];
 
     const cardsHtml = stops.map((s, idx) => {
       const tm = TYPE_META[s.type] || TYPE_META.spot;
       const col = stopColor(s, day.day_index);
+      const photoSrc = s.photo_src || s.photo_url || "";
+      const isCompactTransit = TRANSIT_TYPES.has(s.type) && !photoSrc;
+
       const showPlace = s.place && s.place !== s.name && !String(s.name || "").includes(s.place);
       const navBtns = [];
       if (s.nav && s.nav.primary_url) {
-        navBtns.push(`<a class="nav-btn" href="${esc(s.nav.primary_url)}" target="_blank" rel="noopener">📍 ${esc(s.nav.primary_label || "导航")}</a>`);
+        navBtns.push(`<a class="nav-btn" href="${esc(s.nav.primary_url)}" target="_blank" rel="noopener">${icon("navigation", 12)}<span>${esc(s.nav.primary_label || "导航")}</span></a>`);
       }
-      if (s.xhs_url) {
-        navBtns.push(`<a class="nav-btn xhs" href="${esc(s.xhs_url)}" target="_blank" rel="noopener">📕 小红书实拍</a>`);
+      if (s.xhs_url && s.xhs_is_post !== false) {
+        navBtns.push(`<a class="nav-btn xhs" href="${esc(s.xhs_url)}" target="_blank" rel="noopener">${icon("book", 12)}<span>小红书实拍</span></a>`);
       }
       if (s.nav && s.nav.baidu) {
-        navBtns.push(`<a class="nav-btn secondary" href="${esc(s.nav.baidu)}" target="_blank" rel="noopener">百度</a>`);
+        navBtns.push(`<a class="nav-btn secondary" href="${esc(s.nav.baidu)}" target="_blank" rel="noopener">百度地图</a>`);
       }
+
       const legHtml = (idx < stops.length - 1 && s.leg_to_next)
-        ? `<div class="leg-connector"><span class="leg-stem"></span><span class="leg-chip">↓ ${esc(s.leg_to_next)}</span></div>`
+        ? `<div class="leg-connector"><span class="leg-stem"></span><span class="leg-text">${legIconForText(s.leg_to_next)}<span>${esc(s.leg_to_next)}</span></span></div>`
         : (idx < stops.length - 1 ? `<div class="leg-connector"><span class="leg-stem"></span></div>` : "");
 
-      const photoSrc = s.photo_src || s.photo_url || "";
+      if (isCompactTransit) {
+        return `
+          <article class="stop-card is-transit" data-seq="${s.seq}" data-day="${day.day_index}">
+            <div class="transit-row">
+              <span class="transit-idx">${s.seq}</span>
+              <div class="transit-main">
+                <div class="transit-top">
+                  <span class="stop-eyebrow-tag ${tm.cls}">${icon(tm.icon, 13)}<span>${esc(tm.label)}</span></span>
+                  ${s.time ? `<span class="transit-time">${esc(s.time)}</span>` : ""}
+                </div>
+                <div class="transit-title">${esc(s.name)}</div>
+                ${s.note ? `<div class="transit-note">${esc(s.note)}</div>` : ""}
+                ${navBtns.length ? `<div class="nav-actions">${navBtns.join("")}</div>` : ""}
+              </div>
+            </div>
+          </article>
+          ${legHtml}
+        `;
+      }
+
+      const eyebrowHtml = `
+        <div class="stop-eyebrow">
+          <span class="stop-eyebrow-tag ${tm.cls}">${icon(tm.icon, 13)}<span>${esc(tm.label)}</span></span>
+          ${!photoSrc && s.time ? `<span>·</span><span>${esc(s.time)}</span>` : ""}
+          ${showPlace ? `<span>·</span><span>${esc(s.place)}</span>` : ""}
+        </div>
+      `;
+
       const photoHtml = photoSrc
         ? `<div class="stop-photo-wrap">
              <img class="stop-photo" src="${esc(photoSrc)}" alt="${esc(s.name)}" loading="eager" />
              <div class="stop-photo-scrim"></div>
-             <span class="stop-photo-badge">
-               <span class="stop-photo-num" style="background:${col}">${s.seq}</span>
-               <span>${esc(tm.label)}</span>
-             </span>
+             <span class="stop-photo-index">${pad2(s.seq)}</span>
              ${s.time ? `<span class="stop-photo-time">${esc(s.time)}</span>` : ""}
            </div>`
         : "";
 
-      const headHtml = photoSrc
+      const bodyInner = photoSrc
         ? `<div class="stop-main">
+             ${eyebrowHtml}
              <div class="stop-title">${esc(s.name)}</div>
-             ${showPlace ? `<div class="stop-place">📌 ${esc(s.place)}</div>` : ""}
              ${s.note ? `<div class="stop-note">${esc(s.note)}</div>` : ""}
              ${navBtns.length ? `<div class="nav-actions">${navBtns.join("")}</div>` : ""}
            </div>`
-        : `<div class="stop-head">
-             <span class="stop-num" style="background:${col}">${s.seq}</span>
+        : `<div class="stop-no-photo-head">
+             <span class="stop-num-ring" style="background:${col}">${s.seq}</span>
              <div class="stop-main">
-               <div class="stop-meta-row">
-                 ${s.time ? `<span class="stop-time-chip">${esc(s.time)}</span>` : ""}
-                 <span class="stop-type-chip ${tm.cls}">${esc(tm.label)}</span>
-               </div>
+               ${eyebrowHtml}
                <div class="stop-title">${esc(s.name)}</div>
-               ${showPlace ? `<div class="stop-place">📌 ${esc(s.place)}</div>` : ""}
                ${s.note ? `<div class="stop-note">${esc(s.note)}</div>` : ""}
                ${navBtns.length ? `<div class="nav-actions">${navBtns.join("")}</div>` : ""}
              </div>
@@ -997,7 +1160,7 @@
       return `
         <article class="stop-card" data-seq="${s.seq}" data-day="${day.day_index}">
           ${photoHtml}
-          <div class="stop-card-body">${headHtml}</div>
+          <div class="stop-card-body">${bodyInner}</div>
         </article>
         ${legHtml}
       `;
@@ -1005,8 +1168,7 @@
 
     const planBHtml = day.plan_b
       ? `<div class="planb-note">
-           <div class="planb-tape"></div>
-           <div class="planb-title">☔ 下雨 / 闭馆不扫兴 · 室内备选 Plan B</div>
+           <div class="planb-title">${icon("umbrella", 14)}<span>雨天 / 闭馆备选</span></div>
            <div class="planb-body">${esc(day.plan_b)}</div>
          </div>`
       : "";
@@ -1016,8 +1178,8 @@
       : `<div class="day-intro">
            <div class="day-intro-kicker">
              <span class="tab-dot" style="background:${dColor}"></span>
-             <span>Day ${day.day_index}${dateShort ? ` · ${esc(dateShort)}` : ""}</span>
-             <span>· 共 ${stops.length} 站</span>
+             <span>DAY ${pad2(day.day_index)}${dateShort ? ` · ${esc(dateShort)}` : ""}</span>
+             <span>· ${stops.length} 站</span>
            </div>
            ${day.theme ? `<h2 class="day-intro-title">${esc(day.theme)}</h2>` : ""}
          </div>`;
@@ -1025,9 +1187,9 @@
     return `
       ${introHtml}
       <div class="map-card" id="map-card-${day.day_index}">
-        <span class="map-badge">🗺️ Day ${day.day_index} 顺路动线</span>
+        <span class="map-badge">${icon("route", 13)}<span>今日动线 · ${stops.length} 站</span></span>
         <div id="map-slot-${day.day_index}" style="width:100%;height:100%"></div>
-        <svg id="svg-slot-${day.day_index}" viewBox="0 0 400 220" style="display:none;width:100%;height:100%;background:radial-gradient(circle at 24% 20%, #fffbf4 0%, #f3e8da 100%)"></svg>
+        <svg id="svg-slot-${day.day_index}" viewBox="0 0 400 196" style="display:none;width:100%;height:100%;background:#f2ede6"></svg>
         <div id="hub-slot-${day.day_index}"></div>
       </div>
       <div class="stops-stack">${cardsHtml}</div>
@@ -1050,20 +1212,20 @@
         if (isDone) done += 1;
         return `
           <div class="check-item ${isDone ? "done" : ""}" data-ckey="${esc(key)}">
-            <span class="check-box">${isDone ? "✓" : ""}</span>
+            <span class="check-box">${isDone ? icon("check", 12) : ""}</span>
             <span>${esc(it.item || "")}</span>
           </div>
         `;
       }).join("");
-      return `<div class="check-group-title">✦ ${esc(gName)}</div>${rows}`;
+      return `<div class="check-group-title">${esc(gName)}</div>${rows}`;
     }).join("");
 
     const pct = total ? Math.round((done / total) * 100) : 0;
     return `
       <div class="section-card">
         <div class="section-title">
-          <span>🧳 行前打包与证件清单</span>
-          <span id="cl-counter" style="font-size:12px;color:var(--sage)">${done} / ${total} 已就绪</span>
+          <span class="section-title-left">${icon("bag", 15)}<span>行前打包清单</span></span>
+          <span id="cl-counter" style="font-size:12px;color:var(--pine);font-variant-numeric:tabular-nums">${done} / ${total}</span>
         </div>
         <div class="progress-bar-bg"><div class="progress-bar-fill" id="cl-fill" style="width:${pct}%"></div></div>
         <div id="cl-list">${body}</div>
@@ -1080,13 +1242,17 @@
     if (reminders.length) {
       html += `
         <div class="section-card">
-          <div class="section-title"><span>⏰ 关键抢票、预约与出发节点</span></div>
-          ${reminders.map(r => `
+          <div class="section-title">
+            <span class="section-title-left">${icon("clock", 15)}<span>抢票与出发节点</span></span>
+            <button class="pill-btn" type="button" id="toolkit-export-all-ics">${icon("calendar", 12)}<span>全部导入</span></button>
+          </div>
+          ${reminders.map((r, idx) => `
             <div class="rem-item">
               <span class="rem-time">${esc((r.start_time || "").slice(5, 16).replace("T", " "))}</span>
               <div>
                 <div class="rem-title">${esc(r.title || "")}</div>
                 ${r.description ? `<div class="rem-desc">${esc(String(r.description).split("\n")[0])}</div>` : ""}
+                <button class="rem-add-btn" type="button" data-rem-idx="${idx}">加入日历</button>
               </div>
             </div>
           `).join("")}
@@ -1097,7 +1263,9 @@
     if (quotes.length) {
       html += `
         <div class="section-card">
-          <div class="section-title"><span>💰 交通与比价参考（真实落地总现金）</span></div>
+          <div class="section-title">
+            <span class="section-title-left">${icon("wallet", 15)}<span>比价参考（真实落地现金）</span></span>
+          </div>
           ${quotes.map(q => {
             const isCheapest = comp.lowest_id && q.id === comp.lowest_id;
             const isFastest = comp.fastest_id && q.id === comp.fastest_id;
@@ -1107,7 +1275,7 @@
                   <div class="quote-name">
                     ${esc(q.label)}
                     ${isCheapest ? `<span class="win-badge">最省钱</span>` : ""}
-                    ${isFastest ? `<span class="win-badge" style="background:var(--twilight-soft);color:#395975">最快</span>` : ""}
+                    ${isFastest ? `<span class="win-badge" style="background:var(--slate-soft);color:var(--slate)">最快</span>` : ""}
                   </div>
                   <div class="quote-price">¥${Math.round(q.true_cash_total || q.base_fare || 0)}</div>
                 </div>
@@ -1126,16 +1294,16 @@
   function renderTabs() {
     const btns = days.map(d => {
       const col = DAY_COLORS[(d.day_index - 1) % DAY_COLORS.length];
-      const dShort = d.date ? ` ${d.date.slice(5)}` : "";
+      const dShort = d.date ? ` ${d.date.slice(5).replace("-", ".")}` : "";
       return `<button class="tab-btn ${activeTab === `day-${d.day_index}` ? "active" : ""}" data-tab="day-${d.day_index}">
         <span class="tab-dot" style="background:${col}"></span>Day ${d.day_index}${esc(dShort)}
       </button>`;
     });
     if (hasChecklist) {
-      btns.push(`<button class="tab-btn ${activeTab === "checklist" ? "active" : ""}" data-tab="checklist">🧳 打包清单</button>`);
+      btns.push(`<button class="tab-btn ${activeTab === "checklist" ? "active" : ""}" data-tab="checklist">${icon("bag", 12)}<span>打包清单</span></button>`);
     }
     if (hasToolkit) {
-      btns.push(`<button class="tab-btn ${activeTab === "toolkit" ? "active" : ""}" data-tab="toolkit">⏰ 提醒与比价</button>`);
+      btns.push(`<button class="tab-btn ${activeTab === "toolkit" ? "active" : ""}" data-tab="toolkit">${icon("clock", 12)}<span>提醒与比价</span></button>`);
     }
     tabsScroll.innerHTML = btns.join("");
     tabsScroll.querySelectorAll(".tab-btn").forEach(btn => {
@@ -1146,20 +1314,6 @@
   function renderPanels() {
     const sections = [];
     const targetDays = posterMode ? days.filter(d => d.day_index === posterDayIdx) : days;
-    if (posterMode && targetDays.length) {
-      const d = targetDays[0];
-      const dateStr = d.date ? d.date.slice(5) : "";
-      posterBannerSlot.innerHTML = `
-        <div class="poster-day-banner">
-          <div>
-            <span class="poster-day-tag">Day ${d.day_index}${dateStr ? ` · ${esc(dateStr)}` : ""}</span>
-            <div class="poster-day-theme">${esc(d.theme || `第 ${d.day_index} 天漫游路线`)}</div>
-          </div>
-          <div style="font-size:24px;flex-shrink:0">🧭</div>
-        </div>
-      `;
-    }
-
     targetDays.forEach(d => {
       sections.push(`<section class="panel ${activeTab === `day-${d.day_index}` ? "active" : ""}" id="panel-day-${d.day_index}">${buildDayHtml(d)}</section>`);
     });
@@ -1171,7 +1325,7 @@
     }
     mainPanels.innerHTML = sections.join("");
 
-    // Bind interactive checklist persistence
+    // Bind checklist state
     const clList = document.getElementById("cl-list");
     if (clList) {
       const storageKey = `waygo_cl_${DATA.trip_id || "default"}`;
@@ -1180,7 +1334,7 @@
         if (!row) return;
         row.classList.toggle("done");
         const isDone = row.classList.contains("done");
-        row.querySelector(".check-box").textContent = isDone ? "✓" : "";
+        row.querySelector(".check-box").innerHTML = isDone ? icon("check", 12) : "";
         let saved = {};
         try { saved = JSON.parse(localStorage.getItem(storageKey) || "{}"); } catch (_) {}
         saved[row.dataset.ckey] = isDone;
@@ -1190,12 +1344,23 @@
         const pct = allRows.length ? Math.round((doneCount / allRows.length) * 100) : 0;
         const counter = document.getElementById("cl-counter");
         const fill = document.getElementById("cl-fill");
-        if (counter) counter.textContent = `${doneCount} / ${allRows.length} 已就绪`;
+        if (counter) counter.textContent = `${doneCount} / ${allRows.length}`;
         if (fill) fill.style.width = `${pct}%`;
       });
     }
 
-    // Bind card -> map focus interaction
+    const allIcsBtn = document.getElementById("toolkit-export-all-ics");
+    if (allIcsBtn) {
+      allIcsBtn.addEventListener("click", () => downloadIcsEvents(calEvents, `${DATA.trip_id || "waygo"}-reminders.ics`));
+    }
+    mainPanels.querySelectorAll(".rem-add-btn").forEach(btn => {
+      btn.addEventListener("click", () => {
+        const idx = Number(btn.dataset.remIdx);
+        const rem = (DATA.reminders || [])[idx];
+        if (rem) downloadIcsEvents([rem], `${DATA.trip_id || "waygo"}-${rem.key || idx}.ics`);
+      });
+    });
+
     mainPanels.querySelectorAll(".stop-card").forEach(card => {
       card.addEventListener("click", (ev) => {
         if (ev.target.closest("a")) return;
@@ -1210,22 +1375,55 @@
     });
   }
 
-  // ---- 3. Render Warm Map for Active Day ----
-  function renderFallbackSvg(day, svgEl) {
-    const plotted = (day.stops || []).filter(s => s.map_lat != null && s.map_lng != null && !s.is_remote_origin && !s.is_suburban_hub);
-    const pts = plotted.length >= 2 ? plotted : (day.stops || []).filter(s => s.map_lat != null && s.map_lng != null);
+  // ---- 3. Per-Day Map (with per-day suburban hub isolation so city core stays zoomed in) ----
+  function splitDayCoreAndHubs(stops) {
+    const withCoords = (stops || []).filter(s => s.map_lat != null && s.map_lng != null && !s.is_remote_origin);
+    const nonTransit = withCoords.filter(s => !TRANSIT_TYPES.has(s.type));
+    const hubs = [];
+    const core = [];
+
+    if (nonTransit.length >= 2) {
+      const cLat = nonTransit.reduce((a, s) => a + s.map_lat, 0) / nonTransit.length;
+      const cLng = nonTransit.reduce((a, s) => a + s.map_lng, 0) / nonTransit.length;
+      const coreRadius = Math.max(...nonTransit.map(s => haversineKm(cLat, cLng, s.map_lat, s.map_lng)));
+      withCoords.forEach(s => {
+        if (s.is_suburban_hub) {
+          hubs.push(s);
+          return;
+        }
+        if (TRANSIT_TYPES.has(s.type)) {
+          const dist = haversineKm(cLat, cLng, s.map_lat, s.map_lng);
+          if (dist > Math.max(4.5, coreRadius * 2.5)) {
+            hubs.push(Object.assign({}, s, { hub_distance_km: Math.round(dist * 10) / 10 }));
+            return;
+          }
+        }
+        core.push(s);
+      });
+    } else {
+      withCoords.forEach(s => {
+        if (s.is_suburban_hub) hubs.push(s);
+        else core.push(s);
+      });
+    }
+
+    return { plotted: core.length ? core : withCoords, hubs };
+  }
+
+  function renderFallbackSvg(day, svgEl, plotted) {
+    const pts = plotted.length ? plotted : (day.stops || []).filter(s => s.map_lat != null && s.map_lng != null);
     svgEl.style.display = "block";
     if (!pts.length) {
-      svgEl.innerHTML = `<text x="200" y="115" text-anchor="middle" fill="#938074" font-size="13">行程站点坐标定位中</text>`;
+      svgEl.innerHTML = `<text x="200" y="102" text-anchor="middle" fill="#8c857b" font-size="12">行程站点定位中</text>`;
       return;
     }
     const minLat = Math.min(...pts.map(p => p.map_lat));
     const maxLat = Math.max(...pts.map(p => p.map_lat));
     const minLng = Math.min(...pts.map(p => p.map_lng));
     const maxLng = Math.max(...pts.map(p => p.map_lng));
-    const sLat = Math.max(0.008, maxLat - minLat);
-    const sLng = Math.max(0.008, maxLng - minLng);
-    const padX = 52, padY = 36, W = 400, H = 220;
+    const sLat = Math.max(0.006, maxLat - minLat);
+    const sLng = Math.max(0.006, maxLng - minLng);
+    const padX = 52, padY = 34, W = 400, H = 196;
 
     const coords = pts.map(p => ({
       x: padX + ((p.map_lng - minLng) / sLng) * (W - 2 * padX),
@@ -1240,16 +1438,16 @@
       const mx = (a.x + b.x) / 2, my = (a.y + b.y) / 2;
       const dx = b.x - a.x, dy = b.y - a.y;
       const cx = mx - dy * 0.14, cy = my + dx * 0.14;
-      segs.push(`<path d="M${a.x.toFixed(1)},${a.y.toFixed(1)} Q${cx.toFixed(1)},${cy.toFixed(1)} ${b.x.toFixed(1)},${b.y.toFixed(1)}" fill="none" stroke="${lineColor}" stroke-width="3" stroke-linecap="round" stroke-dasharray="6 5" opacity="0.82"/>`);
+      segs.push(`<path d="M${a.x.toFixed(1)},${a.y.toFixed(1)} Q${cx.toFixed(1)},${cy.toFixed(1)} ${b.x.toFixed(1)},${b.y.toFixed(1)}" fill="none" stroke="${lineColor}" stroke-width="2.5" stroke-linecap="round" stroke-dasharray="5 4" opacity="0.85"/>`);
     }
     const pins = coords.map(c => {
       const col = stopColor(c.stop, day.day_index);
       const label = esc(c.stop.short_name || c.stop.name || "");
       return `
         <g>
-          <circle cx="${c.x.toFixed(1)}" cy="${c.y.toFixed(1)}" r="12" fill="${col}" stroke="#fffdf9" stroke-width="2.5"/>
-          <text x="${c.x.toFixed(1)}" y="${(c.y + 4).toFixed(1)}" text-anchor="middle" fill="#fff" font-size="11" font-weight="800">${c.stop.seq}</text>
-          <text x="${c.x.toFixed(1)}" y="${(c.y - 16).toFixed(1)}" text-anchor="middle" fill="#3a2e28" font-size="10.5" font-weight="700">${label}</text>
+          <circle cx="${c.x.toFixed(1)}" cy="${c.y.toFixed(1)}" r="11" fill="${col}" stroke="#ffffff" stroke-width="2"/>
+          <text x="${c.x.toFixed(1)}" y="${(c.y + 3.8).toFixed(1)}" text-anchor="middle" fill="#fff" font-size="10.5" font-weight="700">${c.stop.seq}</text>
+          <text x="${c.x.toFixed(1)}" y="${(c.y - 15).toFixed(1)}" text-anchor="middle" fill="#1c1917" font-size="10" font-weight="600">${label}</text>
         </g>
       `;
     }).join("");
@@ -1270,19 +1468,20 @@
     }
     currentMarkerBySeq = {};
 
-    const stops = day.stops || [];
-    const suburbanHubs = stops.filter(s => s.is_suburban_hub);
-    if (hubSlot && suburbanHubs.length) {
-      const h = suburbanHubs[0];
-      hubSlot.innerHTML = `<div class="suburban-pill"><span class="suburban-pill-num">${h.seq}</span>${esc(h.short_name || h.name)} · 距核心区 ${esc(h.hub_distance_km || "")}km</div>`;
+    const { plotted, hubs } = splitDayCoreAndHubs(day.stops || []);
+    if (hubSlot) {
+      if (hubs.length) {
+        const h = hubs[0];
+        const distTxt = h.hub_distance_km ? ` · ${esc(h.hub_distance_km)}km` : "";
+        hubSlot.innerHTML = `<div class="suburban-pill"><span class="suburban-pill-num">${h.seq}</span><span>${esc(h.short_name || h.name)}${distTxt}</span></div>`;
+      } else {
+        hubSlot.innerHTML = "";
+      }
     }
-
-    const corePts = stops.filter(s => s.map_lat != null && s.map_lng != null && !s.is_remote_origin && !s.is_suburban_hub);
-    const plotted = corePts.length >= 1 ? corePts : stops.filter(s => s.map_lat != null && s.map_lng != null && !s.is_remote_origin);
 
     if (typeof window.L === "undefined" || !plotted.length) {
       mapSlot.style.display = "none";
-      renderFallbackSvg(day, svgSlot);
+      renderFallbackSvg(day, svgSlot, plotted);
       if (plotted.length && leafletState !== "failed") {
         ensureLeaflet((ok) => {
           if (ok && activeTab === `day-${dayIndex}`) {
@@ -1319,17 +1518,17 @@
         ? a.route_polyline
         : [[a.map_lat, a.map_lng], [b.map_lat, b.map_lng]];
       L.polyline(polyPts, {
-        color: "#fffdf9",
-        weight: 6.5,
-        opacity: 0.9,
+        color: "#ffffff",
+        weight: 5.5,
+        opacity: 0.92,
         lineCap: "round",
         lineJoin: "round",
       }).addTo(leafletMap);
       L.polyline(polyPts, {
         color: lineColor,
-        weight: 3.5,
+        weight: 3,
         opacity: 0.92,
-        dashArray: Array.isArray(a.route_polyline) && a.route_polyline.length >= 2 ? null : "7 6",
+        dashArray: Array.isArray(a.route_polyline) && a.route_polyline.length >= 2 ? null : "6 5",
         lineCap: "round",
         lineJoin: "round",
       }).addTo(leafletMap);
@@ -1340,16 +1539,18 @@
       const ll = [s.map_lat, s.map_lng];
       latLngs.push(ll);
       const col = stopColor(s, day.day_index);
-      const icon = L.divIcon({
+      const iconHtml = L.divIcon({
         className: "",
         html: `<div class="map-pin" style="background:${col}">${s.seq}</div>`,
-        iconSize: [26, 26],
-        iconAnchor: [13, 13],
+        iconSize: [24, 24],
+        iconAnchor: [12, 12],
       });
-      const marker = L.marker(ll, { icon }).addTo(leafletMap);
-      if (!posterMode || plotted.length <= 3) {
-        marker.bindTooltip(`<span class="map-label-chip">${esc(s.short_name || s.name)}</span>`, {
-          permanent: plotted.length <= 4,
+      const marker = L.marker(ll, { icon: iconHtml }).addTo(leafletMap);
+      if (plotted.length <= 3) {
+        const rawLbl = String(s.short_name || s.name || "");
+        const compactLbl = rawLbl.length > 9 ? rawLbl.slice(0, 8) + "…" : rawLbl;
+        marker.bindTooltip(`<span class="map-label-chip">${esc(compactLbl)}</span>`, {
+          permanent: true,
           direction: "top",
           offset: [0, -14],
           className: "",
@@ -1369,7 +1570,7 @@
     if (latLngs.length === 1) {
       leafletMap.setView(latLngs[0], 14);
     } else {
-      leafletMap.fitBounds(L.latLngBounds(latLngs), { padding: [36, 36], maxZoom: 15 });
+      leafletMap.fitBounds(L.latLngBounds(latLngs), { padding: [38, 38], maxZoom: 15 });
     }
   }
 
@@ -1392,7 +1593,7 @@
     const stampHeight = () => {
       const shell = document.querySelector(".app-shell");
       if (shell) {
-        const h = Math.ceil(shell.getBoundingClientRect().height) + 16;
+        const h = Math.ceil(shell.getBoundingClientRect().height) + 12;
         document.body.setAttribute("data-poster-height", String(h));
       }
     };
