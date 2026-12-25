@@ -393,9 +393,14 @@ class WayGoTestSuite(unittest.TestCase):
                 },
             ),
         ]
-        with mock.patch.object(feishu_auth, "_post_form", side_effect=responses):
-            started = feishu_auth.begin_qr_registration()
+        with (
+            mock.patch.object(feishu_auth, "_post_form", side_effect=responses),
+            mock.patch.object(feishu_auth, "open_qr_image", return_value=True) as m_open,
+        ):
+            started = feishu_auth.begin_qr_registration(open_window=True)
             self.assertTrue(started["ok"])
+            self.assertTrue(started["qr_window_opened"])
+            self.assertEqual(m_open.call_count, 1)
             self.assertEqual(started["user_code"], "ABCD-1234")
             self.assertIn("open.feishu.cn/page/launcher", started["verification_uri_complete"])
             self.assertIn("name=WayGo", started["verification_uri_complete"])

@@ -402,14 +402,18 @@ def cmd_feishu(args: argparse.Namespace) -> None:
 def cmd_feishu_auth(args: argparse.Namespace) -> None:
     if args.action == "begin":
         print_qr = bool(getattr(args, "print_qr", False))
+        open_win = bool(getattr(args, "open", False))
         res = begin_qr_registration(
             brand=args.brand,
             app_name=args.app_name,
             include_addons=bool(getattr(args, "with_scopes", False)),
             include_terminal_qr=print_qr,
+            open_window=open_win,
         )
         if res.get("ok") and print_qr and res.get("qr_terminal"):
             print(res["qr_terminal"], file=sys.stderr)
+            # Strip qr_terminal from stdout JSON so LLMs won't re-type and corrupt it
+            res = {k: v for k, v in res.items() if k != "qr_terminal"}
         _emit(res)
     elif args.action == "poll":
         _emit(
@@ -426,6 +430,7 @@ def cmd_feishu_auth(args: argparse.Namespace) -> None:
             app_name=args.app_name,
             include_addons=bool(getattr(args, "with_scopes", False)),
             include_terminal_qr=True,
+            open_window=bool(getattr(args, "open", False)),
         )
         if not started.get("ok"):
             _emit(started)
@@ -653,7 +658,8 @@ def build_parser() -> argparse.ArgumentParser:
     fa_begin.add_argument("--brand", choices=["feishu", "lark"], default="feishu")
     fa_begin.add_argument("--app-name", default="WayGo")
     fa_begin.add_argument("--with-scopes", action="store_true", help="在链接中附带完整 addons 权限参数（会增大二维码尺寸）")
-    fa_begin.add_argument("--print-qr", action="store_true", help="直接向终端 stderr 打印紧凑字符二维码")
+    fa_begin.add_argument("--open", action="store_true", help="自动在本地桌面弹窗打开高清二维码 PNG（macOS 预览等）")
+    fa_begin.add_argument("--print-qr", action="store_true", help="直接向终端 stderr 打印紧凑 19 行字符二维码")
     fa_begin.set_defaults(func=cmd_feishu_auth)
 
     fa_poll = fa_sub.add_parser("poll", help="检查或轮询扫码确认状态，成功后自动保存至本地 600 配置")
@@ -667,6 +673,7 @@ def build_parser() -> argparse.ArgumentParser:
     fa_qr.add_argument("--brand", choices=["feishu", "lark"], default="feishu")
     fa_qr.add_argument("--app-name", default="WayGo")
     fa_qr.add_argument("--with-scopes", action="store_true", help="在链接中附带完整 addons 权限参数")
+    fa_qr.add_argument("--open", action="store_true", help="同时在本地桌面弹窗打开高清二维码 PNG")
     fa_qr.add_argument("--timeout", type=int, default=300)
     fa_qr.set_defaults(func=cmd_feishu_auth)
 

@@ -20,6 +20,8 @@ import base64
 import gzip
 import json
 import os
+import subprocess
+import sys
 import time
 import urllib.error
 import urllib.parse
@@ -71,6 +73,26 @@ def _pending_file() -> Path:
 
 def _qr_png_file() -> Path:
     return get_waygo_home() / "feishu-qr.png"
+
+
+def open_qr_image(path: str | Path) -> bool:
+    """Best-effort open the QR PNG in the local OS viewer (e.g. macOS Preview)."""
+    if not path or os.environ.get("WAYGO_NO_OPEN") or os.environ.get("SSH_CONNECTION"):
+        return False
+    target = str(path)
+    try:
+        if sys.platform == "darwin":
+            res = subprocess.run(["open", target], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, timeout=5)
+            return res.returncode == 0
+        if sys.platform.startswith("linux") and (os.environ.get("DISPLAY") or os.environ.get("WAYLAND_DISPLAY")):
+            res = subprocess.run(["xdg-open", target], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, timeout=5)
+            return res.returncode == 0
+        if sys.platform == "win32" and hasattr(os, "startfile"):
+            os.startfile(target)  # type: ignore[attr-defined]
+            return True
+    except Exception:
+        return False
+    return False
 
 
 def encode_addons(addons: dict[str, Any]) -> str:
@@ -169,17 +191,16 @@ def begin_qr_registration(
     include_addons: bool = False,
     save_qr_image: bool = True,
     include_terminal_qr: bool = False,
+    open_window: bool = False,
 ) -> dict[str, Any]:
     """Start Feishu/Lark QR-code app registration (non-blocking).
 
     Generates a compact, crisp scannable PNG image (`~/.config/waygo/feishu-qr.png`,
-    typically QR Version 4 = 33x33 modules, ~287x287 px) and stores the temporary
+    typically QR Version 4 = 33x33 modules, 410x410 px) and stores the temporary
     device_code in `~/.config/waygo/.pending_feishu_auth.json` for polling.
 
-    Note: `include_terminal_qr` defaults to False for JSON/Agent outputs so LLMs
-    never try to re-type Unicode block characters (which corrupts QR patterns).
-    Direct terminal flows (`feishu-auth qr` / `wizard.py`) enable it to print
-    bit-exact directly to stderr/stdout.
+    When `open_window=True`, also opens the PNG in the local OS viewer (e.g. macOS
+    Preview) so users in terminal-only AI CLIs immediately see a sharp scannable QR.
     """
     brand_key = "lark" if brand == "lark" else "feishu"
     origin = ACCOUNTS_ORIGINS[brand_key]
@@ -221,13 +242,16 @@ def begin_qr_registration(
 
     qr_target_url = verify_url if len(verify_url) <= 450 else raw_verify_url
     qr_png_path = ""
+    qr_window_opened = False
     if save_qr_image:
-        png_path = save_png(qr_target_url, _qr_png_file(), scale=7, border=4, ecc="L")
+        png_path = save_png(qr_target_url, _qr_png_file(), scale=10, border=4, ecc="L")
         try:
             os.chmod(png_path, 0o600)
         except OSError:
             pass
         qr_png_path = str(png_path)
+        if open_window:
+            qr_window_opened = open_qr_image(png_path)
 
     _save_pending(
         {
@@ -248,13 +272,16 @@ def begin_qr_registration(
         "user_code": user_code,
         "verification_uri_complete": verify_url,
         "qr_png_path": qr_png_path,
+        "qr_window_opened": qr_window_opened,
         "expires_in_minutes": max(1, round(expires_in / 60)),
         "interval": interval,
         "next_step": (
-            f"请直接用 Markdown 图片语法将二维码展示给用户：![飞书扫码绑定]({qr_png_path}) ，"
-            "并附带 verification_uri_complete 备用链接；严禁手动转抄字符块二维码（会损坏无法扫描）。"
-            "若当前对话界面无法直接渲染本地图片，可在桌面打开该图片文件或直接请用户点击链接。"
-            "用户扫码确认后调用 `feishu-auth poll` 自动加密保存凭证。"
+            (
+                "已在桌面弹出高清二维码窗口，请提醒用户直接用手机飞书扫码确认"
+                if qr_window_opened
+                else f"请用 Markdown 图片语法展示二维码：![飞书扫码绑定]({qr_png_path}) ，并提示用户也可运行 `open {qr_png_path}` 或点击备用链接"
+            )
+            + "；严禁由模型手动转抄字符块二维码（会破坏定位角导致扫不出）。用户扫码确认后调用 `feishu-auth poll` 自动加密保存凭证。"
         ),
     }
     if include_terminal_qr:

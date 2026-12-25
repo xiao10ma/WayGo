@@ -22,15 +22,17 @@ WayGo 不引入 OpenClaw 或后台常驻守护进程，采用 **「飞书日历�
 ### 方式一：飞书官方扫码自动创建并绑定（推荐）
 直接通过飞书官方设备授权流程（与 `botmux` / 飞书官方 SDK 相同）完成应用创建、权限预填与凭证绑定，**自动生成可直接扫描的二维码（高清 PNG + 终端紧凑字符二维码），不需要手动打开开发者后台或复制密钥**：
 
-1. **在 AI 对话中发起扫码（非阻塞）**：
+1. **在 AI 对话中发起扫码（非阻塞，同时兼容 GUI 与纯文本 CLI）**：
    ```bash
-   python3 scripts/waygo.py feishu-auth begin
+   python3 scripts/waygo.py feishu-auth begin --open --print-qr
    ```
-   - 脚本默认生成紧凑的 **33×33 模块高清 PNG 二维码**（`qr_png_path`，约 287×287 px，秒扫不糊），同时返回 `verification_uri_complete` 与 `user_code` 备用链接。
-   - **展示规范（极其重要）**：
-     - 在支持图片的 Agent 界面中，**直接用 Markdown 图片语法展示本地 PNG**：`![飞书扫码绑定](<qr_png_path>)`（不要只给文件链接）。
+   - 脚本默认生成紧凑的 **33×33 模块高清 PNG 二维码**（`qr_png_path`，410×410 px，秒扫不糊）：
+     - `--open`：在 macOS/Linux/Windows 桌面环境下**自动弹窗打开二维码图片**，即使是在纯文本终端 Agent（不支持 Markdown 图片渲染的 CLI）里也能立刻用手机飞书扫码；
+     - `--print-qr`：同时由脚本向命令输出直接打印原样紧凑 19 行终端二维码（与 `botmux` 同尺寸，不经模型转抄）；
+     - 同时返回 `verification_uri_complete` 与 `user_code` 备用链接。
+   - **Agent 回复规范**：
+     - 告知用户二维码窗口已弹出（`qr_window_opened: true`），同时在回复中附 `![飞书扫码绑定](<qr_png_path>)`（支持图片的界面会直接内嵌显示）和备用链接。
      - **严禁把字符块二维码（`█▀▄ `）经由模型转抄进聊天回复**——LLM 逐字复述字符块会出现微差并直接破坏二维码定位角，导致手机扫不出来！
-     - 若宿主环境是纯文本终端且不支持图片渲染，请直接让用户运行 `python3 scripts/waygo.py feishu-auth qr`（由脚本直接原样输出紧凑终端二维码并自动等待确认），或直接点击备用链接。
 2. **用户手机飞书扫码确认后自动落盘**：
    ```bash
    python3 scripts/waygo.py feishu-auth poll
