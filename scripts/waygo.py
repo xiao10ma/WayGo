@@ -17,6 +17,7 @@ if str(SCRIPT_DIR) not in sys.path:
 
 from lib.deeplinks import generate_links
 from lib.feishu import FeishuError, build_trip_card, cleanup_feishu_calendar, sync_trip_to_feishu
+from lib.feishu_auth import begin_qr_registration, poll_qr_registration
 from lib.ledger import settle_expenses, tally_votes
 from lib.pricing import (
     compare_offpeak_windows,
@@ -39,6 +40,7 @@ from lib.storage import (
     update_profile,
 )
 from lib.weather import fetch_weather
+from lib.wizard import run_interactive_menu
 
 
 def _emit(data: Any, as_json: bool = True) -> None:
@@ -374,6 +376,34 @@ def cmd_feishu(args: argparse.Namespace) -> None:
         _emit(res)
 
 
+def cmd_feishu_auth(args: argparse.Namespace) -> None:
+    if args.action == "begin":
+        _emit(begin_qr_registration(brand=args.brand))
+    elif args.action == "poll":
+        _emit(
+            poll_qr_registration(
+                device_code=args.device_code or "",
+                brand=args.brand or "",
+                wait=args.wait,
+                timeout_sec=args.timeout,
+            )
+        )
+    elif args.action == "qr":
+        started = begin_qr_registration(brand=args.brand)
+        if not started.get("ok"):
+            _emit(started)
+            return
+        print(f"请打开飞书官方确认链接：{started['verification_uri_complete']}", file=sys.stderr)
+        if started.get("user_code"):
+            print(f"确认码：{started['user_code']}", file=sys.stderr)
+        print("等待飞书端确认授权中...", file=sys.stderr)
+        _emit(poll_qr_registration(wait=True, timeout_sec=args.timeout))
+
+
+def cmd_setup(args: argparse.Namespace) -> None:
+    raise SystemExit(run_interactive_menu(first_run=not args.menu_only))
+
+
 # ---------------------------------------------------------------------------
 # Argument Parser
 # ---------------------------------------------------------------------------
@@ -560,12 +590,39 @@ def build_parser() -> argparse.ArgumentParser:
             sub_p.add_argument("--confirm", action="store_true")
         sub_p.set_defaults(func=cmd_feishu)
 
+    # feishu-auth (official QR / one-click link registration)
+    s_fa = sub.add_parser("feishu-auth", help="飞书官方一键扫码/链接自动创建应用并绑定凭证")
+    fa_sub = s_fa.add_subparsers(dest="action", required=True)
+    fa_begin = fa_sub.add_parser("begin", help="发起扫码注册并返回确认链接（非阻塞，适合 Agent 对话）")
+    fa_begin.add_argument("--brand", choices=["feishu", "lark"], default="feishu")
+    fa_begin.set_defaults(func=cmd_feishu_auth)
+
+    fa_poll = fa_sub.add_parser("poll", help="检查或轮询扫码确认状态，成功后自动保存至本地 600 配置")
+    fa_poll.add_argument("--device-code")
+    fa_poll.add_argument("--brand", choices=["feishu", "lark"])
+    fa_poll.add_argument("--wait", action="store_true")
+    fa_poll.add_argument("--timeout", type=int, default=180)
+    fa_poll.set_defaults(func=cmd_feishu_auth)
+
+    fa_qr = fa_sub.add_parser("qr", help="一步式终端扫码注册并等待确认")
+    fa_qr.add_argument("--brand", choices=["feishu", "lark"], default="feishu")
+    fa_qr.add_argument("--timeout", type=int, default=300)
+    fa_qr.set_defaults(func=cmd_feishu_auth)
+
+    # setup (interactive terminal wizard)
+    s_setup = sub.add_parser("setup", help="打开交互式配置向导与控制菜单")
+    s_setup.add_argument("--menu-only", action="store_true")
+    s_setup.set_defaults(func=cmd_setup)
+
     return p
 
 
 def main(argv: list[str] | None = None) -> int:
+    raw_argv = sys.argv[1:] if argv is None else argv
+    if not raw_argv and sys.stdin.isatty():
+        return run_interactive_menu(first_run=False)
     parser = build_parser()
-    args = parser.parse_args(argv)
+    args = parser.parse_args(raw_argv)
     try:
         args.func(args)
         return 0

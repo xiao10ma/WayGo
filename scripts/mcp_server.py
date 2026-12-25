@@ -19,6 +19,7 @@ if str(SCRIPT_DIR) not in sys.path:
 from lib import __version__
 from lib.deeplinks import generate_links
 from lib.feishu import FeishuError, sync_trip_to_feishu
+from lib.feishu_auth import begin_qr_registration, poll_qr_registration
 from lib.ledger import settle_expenses, tally_votes
 from lib.pricing import compare_offpeak_windows, compare_quotes, diff_price_snapshots, render_comparison_markdown
 from lib.reminders import generate_packing_checklist, generate_reminders
@@ -206,6 +207,22 @@ TOOLS: list[dict[str, Any]] = [
         },
     },
     {
+        "name": "waygo_feishu_auth_begin",
+        "description": "Start official Feishu/Lark QR/one-click app registration. Returns a verification link and user code for the user to approve on their phone (zero manual developer console setup).",
+        "inputSchema": {
+            "type": "object",
+            "properties": {"brand": {"type": "string", "enum": ["feishu", "lark"], "default": "feishu"}},
+        },
+    },
+    {
+        "name": "waygo_feishu_auth_poll",
+        "description": "Check whether the user confirmed the Feishu QR/link registration and automatically save credentials to ~/.config/waygo/config.json (mode 0600, secrets never echoed).",
+        "inputSchema": {
+            "type": "object",
+            "properties": {"wait": {"type": "boolean", "default": False}, "timeout_sec": {"type": "integer", "default": 30}},
+        },
+    },
+    {
         "name": "waygo_feishu_sync",
         "description": "Preview (dry_run=true, default) or idempotently sync a saved trip to Feishu Calendar, Cloud Doc, Bitable, and Bot Card. Always preview first and set confirm=true only after user approval.",
         "inputSchema": {
@@ -317,6 +334,10 @@ def dispatch_tool(name: str, args: dict[str, Any]) -> Any:
             "price_diff": price_diff,
             "quick_actions": ["切换雨天 Plan B", "同步最新行程到飞书", "记录一笔行中花销"],
         }
+    if name == "waygo_feishu_auth_begin":
+        return begin_qr_registration(brand=args.get("brand", "feishu"))
+    if name == "waygo_feishu_auth_poll":
+        return poll_qr_registration(wait=bool(args.get("wait", False)), timeout_sec=int(args.get("timeout_sec", 30)))
     if name == "waygo_feishu_sync":
         trip = load_trip(args["trip_id"])
         cfg = load_config()

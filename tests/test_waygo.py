@@ -17,10 +17,11 @@ sys.path.insert(0, str(SCRIPTS_DIR))
 
 from lib.deeplinks import generate_links
 from lib.feishu import FeishuClient, build_sync_plan, cleanup_feishu_calendar, sync_trip_to_feishu
+from lib import feishu_auth
 from lib.ledger import settle_expenses, tally_votes
 from lib.pricing import compare_offpeak_windows, compare_quotes, diff_price_snapshots, render_comparison_markdown
 from lib.reminders import generate_packing_checklist, generate_reminders
-from lib.storage import add_trip_review, create_trip, load_profile, load_trip, save_trip, update_profile
+from lib.storage import add_trip_review, create_trip, load_config, load_profile, load_trip, save_trip, update_profile
 from lib.weather import evaluate_plan_b
 import http_bridge
 import mcp_server
@@ -311,6 +312,51 @@ class WayGoTestSuite(unittest.TestCase):
 
         r4 = subprocess.run(cli + ["feishu", "preview", "--trip", "hz-xm"], env=env, capture_output=True, text=True, check=True)
         self.assertTrue(json.loads(r4.stdout)["dry_run"])
+
+    def test_feishu_qr_registration_flow_and_secret_masking(self) -> None:
+        responses = [
+            (200, {"nonce": "v1:nonce", "supported_auth_methods": ["client_secret"]}),
+            (
+                200,
+                {
+                    "device_code": "v1:devcode",
+                    "user_code": "ABCD-1234",
+                    "verification_uri_complete": "https://open.feishu.cn/page/launcher?user_code=ABCD-1234",
+                    "expires_in": 600,
+                    "interval": 5,
+                },
+            ),
+            (400, {"error": "authorization_pending"}),
+            (
+                200,
+                {
+                    "client_id": "cli_a1b2c3d4e5",
+                    "client_secret": "super_secret_should_never_echo",
+                    "user_info": {"open_id": "ou_1234567890", "tenant_brand": "feishu"},
+                },
+            ),
+        ]
+        with mock.patch.object(feishu_auth, "_post_form", side_effect=responses):
+            started = feishu_auth.begin_qr_registration()
+            self.assertTrue(started["ok"])
+            self.assertEqual(started["user_code"], "ABCD-1234")
+            self.assertIn("open.feishu.cn/page/launcher", started["verification_uri_complete"])
+
+            pending = feishu_auth.poll_qr_registration(wait=False)
+            self.assertFalse(pending["ok"])
+            self.assertEqual(pending["status"], "pending")
+
+            done = feishu_auth.poll_qr_registration(wait=False)
+            self.assertTrue(done["ok"])
+            self.assertEqual(done["status"], "authorized")
+            # Ensure plaintext secret is NEVER returned in output
+            self.assertNotIn("super_secret_should_never_echo", json.dumps(done))
+
+            saved = load_config()
+            self.assertEqual(saved["feishu"]["app_id"], "cli_a1b2c3d4e5")
+            self.assertEqual(saved["feishu"]["app_secret"], "super_secret_should_never_echo")
+            self.assertEqual(saved["feishu"]["chat_id"], "ou_1234567890")
+            self.assertEqual(saved["feishu"]["receive_id_type"], "open_id")
 
 
 if __name__ == "__main__":

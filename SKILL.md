@@ -1,9 +1,9 @@
 ---
 name: waygo
 description: >-
-  End-to-end domestic China (and lightweight international) travel planning copilot.
+  End-to-end domestic and international travel planning copilot.
   Use when the user wants help deciding where/when to travel, checking and comparing
-  prices across Ctrip/Fliggy/Meituan/12306 (or Booking/Agoda/Trip.com/Google Flights)
+  prices across Ctrip/Fliggy/Meituan/12306/Booking/Agoda/Trip.com/Google Flights
   with true landed cash cost and off-peak advice, synthesizing Xiaohongshu/map guides
   into realistic day-by-day itineraries with rain Plan B and packing checklists,
   splitting group expenses, or syncing reminders/docs/bitables to Feishu.
@@ -13,7 +13,7 @@ description: >-
 
 WayGo 覆盖「灵感拍板 → 跨平台透明比价 → 社媒去噪与错峰排程 → 飞书三件套提醒与协同 → 行前/行中手动复查 → 行后复盘记忆」全流程。所有核心脚本均基于纯 Python 3 标准库，零外部依赖，个人档案与飞书/高德凭证保存在本地 `~/.config/waygo/`（不写入 Skill 目录）。
 
-## 通用前置检查
+## 通用前置检查与零命令行首次引导
 
 启动任何行程规划任务时，先运行一次状态与个人档案检查（避免重复询问已知信息）：
 
@@ -22,8 +22,12 @@ python3 scripts/waygo.py status
 python3 scripts/waygo.py profile show
 ```
 
-- 零 API Key 即可完整运行核心流程（含 Open-Meteo 免费天气、多平台直达深链、真实落地现金比价、打包清单、记账 AA 与个人档案）。
-- 若 `feishu_tier: true`，自动解锁飞书日历/云文档/多维表格/卡片同步；若未配置，则以本地 Markdown 输出，并提示用户可按需配置飞书。
+- **原则：不要让普通用户自己敲命令行！** 所有命令由 Agent 在后台代为执行，用户只需在对话里做选择或用自然语言回答。
+- **首次安装/初始化接力引导**（当用户刚通过一键安装指令装完 WayGo，或 `profile_initialized: false` 时）：
+  1. 用极简选择题帮用户设定常住出发城市、默认出行节奏与预算（均可跳过），后台调用 `profile set` 保存。
+  2. 询问是否接入飞书提醒：若用户选择接入，优先使用**飞书官方一键链接/扫码注册**（`python3 scripts/waygo.py feishu-auth begin` → 把链接发给用户点确认 → 用户确认后调用 `feishu-auth poll` 自动落盘本地 `600` 权限配置，全程绝不向用户索要或回显明文密钥）。
+  3. 初始化完成后，主动给出 3 个清晰起步选项供用户点选：① 推荐不知道去哪玩的 4 张灵感卡；② 规划已有目的地的查价与行程；③ 先保存配置下次再用。
+- 零 API Key 即可完整运行核心流程（含天气、多平台直达深链、真实落地现金比价、打包清单、记账 AA 与个人档案）；绑定飞书后自动解锁日历/云文档/多维表格/卡片同步。
 
 ---
 

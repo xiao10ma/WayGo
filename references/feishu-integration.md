@@ -17,8 +17,25 @@ WayGo 不引入 OpenClaw 或后台常驻守护进程，采用 **「飞书日历�
 
 ---
 
-## 二、飞书自建应用一次性配置（放本地 `~/.config/waygo/config.json`）
+## 二、飞书一键扫码绑定（推荐，免手动配置开发者后台）
 
+### 方式一：飞书官方一键链接/扫码自动创建并绑定（推荐）
+直接通过飞书官方设备授权注册流程完成应用创建与凭证绑定，**不需要手动复制 App Secret，也不经聊天记录传输密钥**：
+
+1. **发起授权（非阻塞，适合 Agent 对话）**：
+   ```bash
+   python3 scripts/waygo.py feishu-auth begin
+   ```
+   将返回的 `verification_uri_complete` 与 `user_code` 展示给用户，请用户在手机飞书或浏览器点开确认。
+2. **用户确认后自动落盘**：
+   ```bash
+   python3 scripts/waygo.py feishu-auth poll
+   ```
+   成功后自动把 `app_id`、`app_secret` 与扫码人的 `open_id` 写入权限为 `600` 的 `~/.config/waygo/config.json`（仅输出脱敏状态，绝不打印明文密钥）。
+   - 如果是在本地终端操作，也可以直接一步运行：`python3 scripts/waygo.py feishu-auth qr`（自动打印链接并轮询等待确认）。
+   - 国际版 Lark 租户会自动切换至 `larksuite.com`（也可显式指定 `--brand lark`）。
+
+### 方式二：手动配置已有飞书自建应用（备选）
 在[飞书开放平台](https://open.feishu.cn/app)创建企业自建应用并启用机器人能力，开通以下最小权限集合（按需勾选）：
 - **机器人卡片**：`im:message`、`im:message:send_as_bot`
 - **飞书日历**：`calendar:calendar`、`calendar:calendar.event:create`、`calendar:calendar.event:update`、`calendar:calendar.event:delete`

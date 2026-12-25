@@ -1,16 +1,32 @@
 #!/usr/bin/env bash
-# Install WayGo skill into Antigravity (~/.gemini/config/skills) and Claude Code (~/.claude/skills) via symlinks.
+# Install WayGo skill into Antigravity (~/.gemini/config/skills) and Claude Code (~/.claude/skills).
+# - In an interactive terminal, launches the guided setup wizard right after linking.
+# - When called by an AI Agent (non-TTY or --non-interactive / -y), finishes cleanly without blocking.
 set -euo pipefail
 
 SKILL_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 SKILL_NAME="waygo"
+NON_INTERACTIVE=0
+
+for arg in "$@"; do
+  case "$arg" in
+    --non-interactive|-y|--yes)
+      NON_INTERACTIVE=1
+      ;;
+  esac
+done
+
+if ! command -v python3 >/dev/null 2>&1; then
+  echo "Error: python3 (>= 3.10) is required to run WayGo." >&2
+  exit 1
+fi
 
 TARGETS=(
   "${HOME}/.gemini/config/skills"
   "${HOME}/.claude/skills"
 )
 
-echo "Installing WayGo skill from: ${SKILL_DIR}"
+echo "Installing WayGo from: ${SKILL_DIR}"
 chmod +x "${SKILL_DIR}/scripts/waygo.py" "${SKILL_DIR}/scripts/mcp_server.py" "${SKILL_DIR}/scripts/http_bridge.py"
 
 for dir in "${TARGETS[@]}"; do
@@ -23,4 +39,11 @@ for dir in "${TARGETS[@]}"; do
   echo "  -> Linked ${link_path} -> ${SKILL_DIR}"
 done
 
-echo "Done! Verify with: python3 \"${SKILL_DIR}/scripts/waygo.py\" status"
+echo "Installation verified:"
+python3 "${SKILL_DIR}/scripts/waygo.py" status
+
+if [ "${NON_INTERACTIVE}" -eq 0 ] && [ -t 0 ] && [ -t 1 ]; then
+  exec python3 "${SKILL_DIR}/scripts/waygo.py" setup
+else
+  echo "WayGo is installed and ready for your AI Agent."
+fi
