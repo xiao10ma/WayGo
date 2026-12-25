@@ -1,0 +1,407 @@
+#!/usr/bin/env python3
+"""WayGo OpenAPI HTTP Bridge (pure Python 3 stdlib).
+
+Exposes WayGo capabilities as a minimal JSON HTTP API + OpenAPI 3.0 spec so
+mobile personal agents (e.g., Coze 扣子 custom plugin, Ant LingGuang HTTP tool,
+OpenAI Actions / Dots / Muse) can call WayGo tools remotely.
+
+Security:
+- Defaults to 127.0.0.1 binding only.
+- Refuses to bind to a non-loopback address unless WAYGO_BRIDGE_TOKEN is set.
+- All /api/* endpoints require `Authorization: Bearer <token>` when token is set.
+"""
+
+from __future__ import annotations
+
+import argparse
+import hmac
+import json
+import os
+import sys
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+from pathlib import Path
+from typing import Any
+
+SCRIPT_DIR = Path(__file__).resolve().parent
+if str(SCRIPT_DIR) not in sys.path:
+    sys.path.insert(0, str(SCRIPT_DIR))
+
+from lib import __version__
+from lib.deeplinks import generate_links
+from lib.feishu import FeishuError, sync_trip_to_feishu
+from lib.ledger import settle_expenses, tally_votes
+from lib.pricing import compare_offpeak_windows, compare_quotes, diff_price_snapshots, render_comparison_markdown
+from lib.reminders import generate_packing_checklist, generate_reminders
+from lib.storage import capability_status, load_config, load_trip, now_iso, save_trip
+from lib.weather import fetch_weather
+
+
+def build_openapi_spec(server_url: str = "https://your-waygo-host.example.com") -> dict[str, Any]:
+    """Build an OpenAPI 3.0.3 schema ready to import into Coze (扣子) or OpenAI Actions."""
+    return {
+        "openapi": "3.0.3",
+        "info": {
+            "title": "WayGo Travel Planner Plugin API",
+            "version": __version__,
+            "description": "Cross-platform domestic & international travel planning plugin (deep links, true landed cash comparison, off-peak savings, Open-Meteo weather Plan B, checklist, AA bill splitting, and Feishu sync).",
+        },
+        "servers": [{"url": server_url}],
+        "components": {
+            "securitySchemes": {
+                "BearerAuth": {"type": "http", "scheme": "bearer"}
+            }
+        },
+        "security": [{"BearerAuth": []}],
+        "paths": {
+            "/api/links": {
+                "post": {
+                    "operationId": "generateTravelLinks",
+                    "summary": "Generate pre-filled price-check & guide deep links (12306, Ctrip, Fliggy, Meituan, Xiaohongshu, Booking, Agoda, Trip.com, Google Flights).",
+                    "requestBody": {
+                        "required": True,
+                        "content": {
+                            "application/json": {
+                                "schema": {
+                                    "type": "object",
+                                    "required": ["origin", "destination", "depart_date"],
+                                    "properties": {
+                                        "origin": {"type": "string"},
+                                        "destination": {"type": "string"},
+                                        "depart_date": {"type": "string", "description": "YYYY-MM-DD"},
+                                        "return_date": {"type": "string"},
+                                        "scope": {"type": "string", "enum": ["domestic", "international"], "default": "domestic"},
+                                        "adults": {"type": "integer", "default": 1},
+                                    },
+                                }
+                            }
+                        },
+                    },
+                    "responses": {"200": {"description": "Categorized platform URLs"}},
+                }
+            },
+            "/api/compare": {
+                "post": {
+                    "operationId": "compareTravelQuotes",
+                    "summary": "Calculate true landed cash cost (base fare + hard hidden cash costs - discounts) and separate door-to-door time.",
+                    "requestBody": {
+                        "required": True,
+                        "content": {
+                            "application/json": {
+                                "schema": {
+                                    "type": "object",
+                                    "required": ["quotes"],
+                                    "properties": {"quotes": {"type": "array", "items": {"type": "object"}}},
+                                }
+                            }
+                        },
+                    },
+                    "responses": {"200": {"description": "Ranked quotes and Markdown table"}},
+                }
+            },
+            "/api/offpeak": {
+                "post": {
+                    "operationId": "compareOffpeakWindows",
+                    "summary": "Compare costs across peak vs off-peak date windows.",
+                    "requestBody": {
+                        "required": True,
+                        "content": {
+                            "application/json": {
+                                "schema": {
+                                    "type": "object",
+                                    "required": ["windows"],
+                                    "properties": {"windows": {"type": "array", "items": {"type": "object"}}},
+                                }
+                            }
+                        },
+                    },
+                    "responses": {"200": {"description": "Off-peak savings analysis"}},
+                }
+            },
+            "/api/weather": {
+                "post": {
+                    "operationId": "checkTravelWeather",
+                    "summary": "Fetch Open-Meteo daily forecast and rain/temperature Plan B triggers.",
+                    "requestBody": {
+                        "required": True,
+                        "content": {
+                            "application/json": {
+                                "schema": {
+                                    "type": "object",
+                                    "required": ["city", "start_date", "end_date"],
+                                    "properties": {
+                                        "city": {"type": "string"},
+                                        "start_date": {"type": "string"},
+                                        "end_date": {"type": "string"},
+                                    },
+                                }
+                            }
+                        },
+                    },
+                    "responses": {"200": {"description": "Daily forecast and Plan B alerts"}},
+                }
+            },
+            "/api/checklist": {
+                "post": {
+                    "operationId": "generatePackingChecklist",
+                    "summary": "Generate tailored pre-trip packing and document checklist.",
+                    "requestBody": {
+                        "required": True,
+                        "content": {
+                            "application/json": {
+                                "schema": {
+                                    "type": "object",
+                                    "properties": {
+                                        "scope": {"type": "string", "enum": ["domestic", "international"]},
+                                        "companion": {"type": "string"},
+                                        "days": {"type": "integer"},
+                                        "tags": {"type": "array", "items": {"type": "string"}},
+                                        "weather_hints": {"type": "array", "items": {"type": "string"}},
+                                    },
+                                }
+                            }
+                        },
+                    },
+                    "responses": {"200": {"description": "Categorized checklist"}},
+                }
+            },
+            "/api/settle": {
+                "post": {
+                    "operationId": "settleGroupExpenses",
+                    "summary": "Compute budget usage and minimum-transfer AA bill splitting.",
+                    "requestBody": {
+                        "required": True,
+                        "content": {
+                            "application/json": {
+                                "schema": {
+                                    "type": "object",
+                                    "required": ["expenses"],
+                                    "properties": {
+                                        "expenses": {"type": "array", "items": {"type": "object"}},
+                                        "travelers": {"type": "array", "items": {"type": "string"}},
+                                        "budget_cny": {"type": "number"},
+                                    },
+                                }
+                            }
+                        },
+                    },
+                    "responses": {"200": {"description": "Settlement transfers"}},
+                }
+            },
+            "/api/monitor": {
+                "post": {
+                    "operationId": "monitorTripStatus",
+                    "summary": "Scheduled trigger endpoint for mobile personal agents (Coze/LingGuang/OpenAI). Checks weather Plan B alerts and optional price drops, returning should_notify and concise mobile push text.",
+                    "requestBody": {
+                        "required": True,
+                        "content": {
+                            "application/json": {
+                                "schema": {
+                                    "type": "object",
+                                    "required": ["trip_id"],
+                                    "properties": {
+                                        "trip_id": {"type": "string"},
+                                        "skip_weather": {"type": "boolean", "default": False},
+                                        "price_snapshot": {"type": "array", "items": {"type": "object"}},
+                                        "target_price": {"type": "number"},
+                                    },
+                                }
+                            }
+                        },
+                    },
+                    "responses": {"200": {"description": "Alert flag, summary, and quick actions"}},
+                }
+            },
+            "/api/feishu/sync": {
+                "post": {
+                    "operationId": "syncTripToFeishu",
+                    "summary": "Preview (confirm=false) or idempotently sync a saved trip to Feishu Calendar, Doc, Bitable, and Card.",
+                    "requestBody": {
+                        "required": True,
+                        "content": {
+                            "application/json": {
+                                "schema": {
+                                    "type": "object",
+                                    "required": ["trip_id"],
+                                    "properties": {
+                                        "trip_id": {"type": "string"},
+                                        "targets": {"type": "array", "items": {"type": "string"}},
+                                        "confirm": {"type": "boolean", "default": False},
+                                        "extra_note": {"type": "string"},
+                                    },
+                                }
+                            }
+                        },
+                    },
+                    "responses": {"200": {"description": "Dry-run preview or sync result"}},
+                }
+            },
+        },
+    }
+
+
+def handle_api_post(path: str, payload: dict[str, Any]) -> dict[str, Any]:
+    if path == "/api/links":
+        return generate_links(
+            origin=payload["origin"],
+            destination=payload["destination"],
+            depart_date=payload["depart_date"],
+            return_date=payload.get("return_date", ""),
+            scope=payload.get("scope", "domestic"),
+            adults=int(payload.get("adults", 1)),
+        )
+    if path == "/api/compare":
+        res = compare_quotes(payload["quotes"])
+        res["markdown"] = render_comparison_markdown(res)
+        return res
+    if path == "/api/offpeak":
+        return compare_offpeak_windows(payload["windows"])
+    if path == "/api/weather":
+        return fetch_weather(payload["city"], payload["start_date"], payload["end_date"])
+    if path == "/api/checklist":
+        return generate_packing_checklist(
+            scope=payload.get("scope", "domestic"),
+            companion=payload.get("companion", "solo"),
+            days=int(payload.get("days", 3)),
+            tags=payload.get("tags"),
+            weather_hints=payload.get("weather_hints"),
+        )
+    if path == "/api/vote":
+        return {"ranked": tally_votes(payload["candidates"])}
+    if path == "/api/settle":
+        return settle_expenses(
+            payload["expenses"],
+            travelers=payload.get("travelers"),
+            budget_cny=payload.get("budget_cny"),
+        )
+    if path == "/api/reminders":
+        trip = load_trip(payload["trip_id"])
+        rems = generate_reminders(trip)
+        if payload.get("save", False):
+            trip["reminders"] = rems
+            save_trip(trip)
+        return {"trip_id": trip["trip_id"], "reminders": rems}
+    if path == "/api/monitor":
+        trip = load_trip(payload["trip_id"])
+        alerts: list[str] = []
+        weather_res = None
+        if not payload.get("skip_weather", False):
+            weather_res = fetch_weather(trip["destination"], trip["start_date"], trip["end_date"])
+            if weather_res.get("ok") and weather_res.get("plan_b", {}).get("needs_plan_b"):
+                for al in weather_res["plan_b"]["alerts"]:
+                    alerts.append(f"天气预警 {al['date']}({al['weather']})：{'；'.join(al['reasons'])}")
+        price_diff = None
+        if payload.get("price_snapshot"):
+            snaps = trip.setdefault("price_snapshots", [])
+            prev = snaps[-1]["items"] if snaps else []
+            price_diff = diff_price_snapshots(prev, payload["price_snapshot"], target_price=payload.get("target_price"))
+            alerts.extend(price_diff["alerts"])
+            snaps.append({"recorded_at": now_iso(), "items": payload["price_snapshot"]})
+            save_trip(trip)
+        return {
+            "trip_id": trip["trip_id"],
+            "should_notify": len(alerts) > 0,
+            "notification_title": f"WayGo 行程动态｜{trip.get('title', trip['trip_id'])}",
+            "notification_summary": "\n".join(f"- {a}" for a in alerts) if alerts else "天气与票价平稳，无需调整。",
+            "alerts": alerts,
+            "weather": weather_res,
+            "price_diff": price_diff,
+            "quick_actions": ["切换雨天 Plan B", "同步最新行程到飞书", "记录一笔行中花销"],
+        }
+    if path == "/api/feishu/sync":
+        trip = load_trip(payload["trip_id"])
+        cfg = load_config()
+        targets = payload.get("targets") or ["calendar", "doc", "bitable", "card"]
+        confirm = bool(payload.get("confirm", False))
+        res = sync_trip_to_feishu(
+            trip,
+            cfg["feishu"],
+            targets=targets,
+            dry_run=not confirm,
+            extra_note=payload.get("extra_note", ""),
+        )
+        if confirm:
+            save_trip(trip)
+        return res
+    raise KeyError(f"Unknown endpoint: {path}")
+
+
+def make_handler(token: str, public_url: str) -> type[BaseHTTPRequestHandler]:
+    class WayGoHandler(BaseHTTPRequestHandler):
+        def _send_json(self, status: int, data: Any) -> None:
+            body = json.dumps(data, ensure_ascii=False, indent=2).encode("utf-8")
+            self.send_response(status)
+            self.send_header("Content-Type", "application/json; charset=utf-8")
+            self.send_header("Content-Length", str(len(body)))
+            self.end_headers()
+            self.wfile.write(body)
+
+        def _authorized(self) -> bool:
+            if not token:
+                return True
+            auth = self.headers.get("Authorization", "")
+            expected = f"Bearer {token}"
+            return hmac.compare_digest(auth, expected)
+
+        def do_GET(self) -> None:
+            if self.path == "/health":
+                self._send_json(200, {"ok": True, "version": __version__, "status": capability_status()})
+                return
+            if self.path == "/openapi.json":
+                self._send_json(200, build_openapi_spec(public_url))
+                return
+            self._send_json(404, {"ok": False, "error": "Not found"})
+
+        def do_POST(self) -> None:
+            if not self._authorized():
+                self._send_json(401, {"ok": False, "error": "Unauthorized"})
+                return
+            try:
+                length = int(self.headers.get("Content-Length", "0"))
+                raw = self.rfile.read(length) if length > 0 else b"{}"
+                payload = json.loads(raw.decode("utf-8"))
+                result = handle_api_post(self.path, payload)
+                self._send_json(200, result)
+            except KeyError as exc:
+                self._send_json(404, {"ok": False, "error": str(exc)})
+            except (ValueError, FileNotFoundError, FeishuError, json.JSONDecodeError) as exc:
+                self._send_json(400, {"ok": False, "error": str(exc)})
+
+        def log_message(self, fmt: str, *args: Any) -> None:
+            sys.stderr.write(f"[waygo-bridge] {self.address_string()} - {fmt % args}\n")
+
+    return WayGoHandler
+
+
+def main(argv: list[str] | None = None) -> int:
+    parser = argparse.ArgumentParser(description="WayGo OpenAPI HTTP Bridge for mobile personal agents")
+    parser.add_argument("--host", default="127.0.0.1")
+    parser.add_argument("--port", type=int, default=8765)
+    parser.add_argument("--public-url", default="", help="Public HTTPS base URL to embed in OpenAPI spec")
+    parser.add_argument("--dump-openapi", action="store_true", help="Print OpenAPI 3.0 JSON to stdout and exit")
+    args = parser.parse_args(argv)
+
+    public_url = args.public_url or f"http://{args.host}:{args.port}"
+    if args.dump_openapi:
+        print(json.dumps(build_openapi_spec(public_url), ensure_ascii=False, indent=2))
+        return 0
+
+    token = os.environ.get("WAYGO_BRIDGE_TOKEN", "")
+    if args.host not in ("127.0.0.1", "localhost", "::1") and not token:
+        sys.stderr.write(
+            "安全拒绝：绑定非本机地址时必须设置环境变量 WAYGO_BRIDGE_TOKEN（Bearer 鉴权令牌）。\n"
+        )
+        return 2
+
+    server = ThreadingHTTPServer((args.host, args.port), make_handler(token, public_url))
+    sys.stderr.write(f"WayGo HTTP Bridge listening on http://{args.host}:{args.port} (OpenAPI: /openapi.json)\n")
+    try:
+        server.serve_forever()
+    except KeyboardInterrupt:
+        pass
+    finally:
+        server.server_close()
+    return 0
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())

@@ -1,0 +1,18 @@
+# Python caches
+__pycache__/
+*.py[cod]
+*$py.class
+.pytest_cache/
+
+# OS & editor junk
+.DS_Store
+Thumbs.db
+.vscode/
+.idea/
+
+# Local secrets & user state (keep credentials outside repo)
+.env
+.env.*
+config.json
+profile.json
+waygo-openapi.json

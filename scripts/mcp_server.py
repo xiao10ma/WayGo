@@ -1,0 +1,406 @@
+#!/usr/bin/env python3
+"""WayGo stdio MCP Server (pure Python 3 stdlib, JSON-RPC 2.0).
+
+Allows MCP-capable desktop & mobile personal agents (e.g., Antigravity, Claude,
+Ant LingGuang 2.0 MCP, Coze MCP) to invoke WayGo tools directly without pip deps.
+"""
+
+from __future__ import annotations
+
+import json
+import sys
+from pathlib import Path
+from typing import Any
+
+SCRIPT_DIR = Path(__file__).resolve().parent
+if str(SCRIPT_DIR) not in sys.path:
+    sys.path.insert(0, str(SCRIPT_DIR))
+
+from lib import __version__
+from lib.deeplinks import generate_links
+from lib.feishu import FeishuError, sync_trip_to_feishu
+from lib.ledger import settle_expenses, tally_votes
+from lib.pricing import compare_offpeak_windows, compare_quotes, diff_price_snapshots, render_comparison_markdown
+from lib.reminders import generate_packing_checklist, generate_reminders
+from lib.storage import (
+    capability_status,
+    create_trip,
+    list_trips,
+    load_config,
+    load_profile,
+    load_trip,
+    now_iso,
+    save_trip,
+    update_profile,
+)
+from lib.weather import fetch_weather
+
+PROTOCOL_VERSION = "2024-11-05"
+
+TOOLS: list[dict[str, Any]] = [
+    {
+        "name": "waygo_status",
+        "description": "Check WayGo local storage status, user profile readiness, and unlocked tiers (weather/amap/feishu).",
+        "inputSchema": {"type": "object", "properties": {}},
+    },
+    {
+        "name": "waygo_profile_get",
+        "description": "Read the user's local travel preference profile (home_city, visited_cities, pace, dietary restrictions, tags).",
+        "inputSchema": {"type": "object", "properties": {}},
+    },
+    {
+        "name": "waygo_profile_update",
+        "description": "Update user travel preference fields in ~/.config/waygo/profile.json.",
+        "inputSchema": {
+            "type": "object",
+            "properties": {
+                "home_city": {"type": "string"},
+                "default_budget_cny": {"type": "number"},
+                "default_pace": {"type": "string", "enum": ["relaxed", "balanced", "commando"]},
+                "default_companion": {
+                    "type": "string",
+                    "enum": ["solo", "couple", "parents", "kids", "friends", "commando"],
+                },
+                "dietary_restrictions": {"type": "array", "items": {"type": "string"}},
+                "visited_cities": {"type": "array", "items": {"type": "string"}},
+                "liked_tags": {"type": "array", "items": {"type": "string"}},
+                "avoided_tags": {"type": "array", "items": {"type": "string"}},
+            },
+        },
+    },
+    {
+        "name": "waygo_trip_create",
+        "description": "Create and persist a new domestic or international trip record.",
+        "inputSchema": {
+            "type": "object",
+            "required": ["origin", "destination", "start_date", "end_date"],
+            "properties": {
+                "title": {"type": "string"},
+                "origin": {"type": "string"},
+                "destination": {"type": "string"},
+                "start_date": {"type": "string", "description": "YYYY-MM-DD"},
+                "end_date": {"type": "string", "description": "YYYY-MM-DD"},
+                "scope": {"type": "string", "enum": ["domestic", "international"], "default": "domestic"},
+                "companion": {"type": "string", "default": "solo"},
+                "travelers": {"type": "array", "items": {"type": "string"}},
+                "budget_cny": {"type": "number"},
+                "trip_id": {"type": "string"},
+            },
+        },
+    },
+    {
+        "name": "waygo_trip_list",
+        "description": "List all locally saved trips.",
+        "inputSchema": {"type": "object", "properties": {}},
+    },
+    {
+        "name": "waygo_generate_links",
+        "description": "Generate pre-filled search & price-check URLs across 12306/Ctrip/Fliggy/Meituan/Xiaohongshu (or Trip.com/Booking/Agoda/Google Flights/Google Maps for international).",
+        "inputSchema": {
+            "type": "object",
+            "required": ["origin", "destination", "depart_date"],
+            "properties": {
+                "origin": {"type": "string"},
+                "destination": {"type": "string"},
+                "depart_date": {"type": "string"},
+                "return_date": {"type": "string"},
+                "scope": {"type": "string", "enum": ["domestic", "international"], "default": "domestic"},
+                "adults": {"type": "integer", "default": 1},
+            },
+        },
+    },
+    {
+        "name": "waygo_compare_quotes",
+        "description": "Compare transport/hotel quotes transparently by true landed cash cost (base fare + hard hidden cash costs - discounts) alongside independent door-to-door time.",
+        "inputSchema": {
+            "type": "object",
+            "required": ["quotes"],
+            "properties": {
+                "quotes": {"type": "array", "items": {"type": "object"}},
+                "include_markdown": {"type": "boolean", "default": True},
+            },
+        },
+    },
+    {
+        "name": "waygo_compare_offpeak",
+        "description": "Compare total travel costs across multiple candidate date windows to highlight off-peak savings.",
+        "inputSchema": {
+            "type": "object",
+            "required": ["windows"],
+            "properties": {"windows": {"type": "array", "items": {"type": "object"}}},
+        },
+    },
+    {
+        "name": "waygo_check_weather",
+        "description": "Fetch zero-API-key daily weather forecast from Open-Meteo and evaluate rain/temperature Plan B triggers.",
+        "inputSchema": {
+            "type": "object",
+            "required": ["city", "start_date", "end_date"],
+            "properties": {
+                "city": {"type": "string"},
+                "start_date": {"type": "string"},
+                "end_date": {"type": "string"},
+            },
+        },
+    },
+    {
+        "name": "waygo_generate_reminders",
+        "description": "Reverse-calculate 12306 ticket release, attraction booking, check-in, restaurant queue, and pre-trip Day-3 recheck reminders for a saved trip.",
+        "inputSchema": {
+            "type": "object",
+            "required": ["trip_id"],
+            "properties": {
+                "trip_id": {"type": "string"},
+                "save": {"type": "boolean", "default": True},
+            },
+        },
+    },
+    {
+        "name": "waygo_generate_checklist",
+        "description": "Generate a smart pre-trip packing and document checklist tailored by scope, companion profile, days, activity tags, and weather.",
+        "inputSchema": {
+            "type": "object",
+            "properties": {
+                "scope": {"type": "string", "enum": ["domestic", "international"], "default": "domestic"},
+                "companion": {"type": "string", "default": "solo"},
+                "days": {"type": "integer", "default": 3},
+                "tags": {"type": "array", "items": {"type": "string"}},
+                "weather_hints": {"type": "array", "items": {"type": "string"}},
+            },
+        },
+    },
+    {
+        "name": "waygo_tally_votes",
+        "description": "Tally group votes and flag vetoes for candidate attractions or restaurants.",
+        "inputSchema": {
+            "type": "object",
+            "required": ["candidates"],
+            "properties": {"candidates": {"type": "array", "items": {"type": "object"}}},
+        },
+    },
+    {
+        "name": "waygo_settle_expenses",
+        "description": "Summarize trip expenses against budget and calculate minimum-transfer AA bill settlement.",
+        "inputSchema": {
+            "type": "object",
+            "required": ["expenses"],
+            "properties": {
+                "expenses": {"type": "array", "items": {"type": "object"}},
+                "travelers": {"type": "array", "items": {"type": "string"}},
+                "budget_cny": {"type": "number"},
+            },
+        },
+    },
+    {
+        "name": "waygo_monitor_trip",
+        "description": "Designed for mobile personal agent scheduled triggers (Coze/LingGuang/OpenAI). Checks latest weather Plan B triggers and optional price snapshot drops, returning should_notify + concise mobile notification text + quick interactive actions.",
+        "inputSchema": {
+            "type": "object",
+            "required": ["trip_id"],
+            "properties": {
+                "trip_id": {"type": "string"},
+                "skip_weather": {"type": "boolean", "default": False},
+                "price_snapshot": {"type": "array", "items": {"type": "object"}},
+                "target_price": {"type": "number"},
+            },
+        },
+    },
+    {
+        "name": "waygo_feishu_sync",
+        "description": "Preview (dry_run=true, default) or idempotently sync a saved trip to Feishu Calendar, Cloud Doc, Bitable, and Bot Card. Always preview first and set confirm=true only after user approval.",
+        "inputSchema": {
+            "type": "object",
+            "required": ["trip_id"],
+            "properties": {
+                "trip_id": {"type": "string"},
+                "targets": {
+                    "type": "array",
+                    "items": {"type": "string", "enum": ["calendar", "doc", "bitable", "card"]},
+                },
+                "confirm": {"type": "boolean", "default": False},
+                "extra_note": {"type": "string"},
+            },
+        },
+    },
+]
+
+
+def dispatch_tool(name: str, args: dict[str, Any]) -> Any:
+    if name == "waygo_status":
+        st = capability_status()
+        st["saved_trips"] = len(list_trips())
+        return st
+    if name == "waygo_profile_get":
+        return load_profile()
+    if name == "waygo_profile_update":
+        return update_profile(args)
+    if name == "waygo_trip_create":
+        return create_trip(
+            title=args.get("title", ""),
+            origin=args["origin"],
+            destination=args["destination"],
+            start_date=args["start_date"],
+            end_date=args["end_date"],
+            scope=args.get("scope", "domestic"),
+            companion=args.get("companion", "solo"),
+            travelers=args.get("travelers"),
+            budget_cny=args.get("budget_cny"),
+            trip_id=args.get("trip_id"),
+        )
+    if name == "waygo_trip_list":
+        return {"trips": list_trips()}
+    if name == "waygo_generate_links":
+        return generate_links(
+            origin=args["origin"],
+            destination=args["destination"],
+            depart_date=args["depart_date"],
+            return_date=args.get("return_date", ""),
+            scope=args.get("scope", "domestic"),
+            adults=int(args.get("adults", 1)),
+        )
+    if name == "waygo_compare_quotes":
+        res = compare_quotes(args["quotes"])
+        if args.get("include_markdown", True):
+            res["markdown"] = render_comparison_markdown(res)
+        return res
+    if name == "waygo_compare_offpeak":
+        return compare_offpeak_windows(args["windows"])
+    if name == "waygo_check_weather":
+        return fetch_weather(args["city"], args["start_date"], args["end_date"])
+    if name == "waygo_generate_reminders":
+        trip = load_trip(args["trip_id"])
+        rems = generate_reminders(trip)
+        if args.get("save", True):
+            trip["reminders"] = rems
+            save_trip(trip)
+        return {"trip_id": trip["trip_id"], "count": len(rems), "reminders": rems}
+    if name == "waygo_generate_checklist":
+        return generate_packing_checklist(
+            scope=args.get("scope", "domestic"),
+            companion=args.get("companion", "solo"),
+            days=int(args.get("days", 3)),
+            tags=args.get("tags"),
+            weather_hints=args.get("weather_hints"),
+        )
+    if name == "waygo_tally_votes":
+        return {"ranked": tally_votes(args["candidates"])}
+    if name == "waygo_settle_expenses":
+        return settle_expenses(
+            args["expenses"],
+            travelers=args.get("travelers"),
+            budget_cny=args.get("budget_cny"),
+        )
+    if name == "waygo_monitor_trip":
+        trip = load_trip(args["trip_id"])
+        alerts: list[str] = []
+        weather_res = None
+        if not args.get("skip_weather", False):
+            weather_res = fetch_weather(trip["destination"], trip["start_date"], trip["end_date"])
+            if weather_res.get("ok") and weather_res.get("plan_b", {}).get("needs_plan_b"):
+                for al in weather_res["plan_b"]["alerts"]:
+                    alerts.append(f"天气预警 {al['date']}({al['weather']})：{'；'.join(al['reasons'])}")
+        price_diff = None
+        if args.get("price_snapshot"):
+            snaps = trip.setdefault("price_snapshots", [])
+            prev = snaps[-1]["items"] if snaps else []
+            price_diff = diff_price_snapshots(prev, args["price_snapshot"], target_price=args.get("target_price"))
+            alerts.extend(price_diff["alerts"])
+            snaps.append({"recorded_at": now_iso(), "items": args["price_snapshot"]})
+            save_trip(trip)
+        return {
+            "trip_id": trip["trip_id"],
+            "should_notify": len(alerts) > 0,
+            "notification_title": f"WayGo 行程动态｜{trip.get('title', trip['trip_id'])}",
+            "notification_summary": "\n".join(f"- {a}" for a in alerts) if alerts else "天气与票价平稳，无需调整。",
+            "alerts": alerts,
+            "weather": weather_res,
+            "price_diff": price_diff,
+            "quick_actions": ["切换雨天 Plan B", "同步最新行程到飞书", "记录一笔行中花销"],
+        }
+    if name == "waygo_feishu_sync":
+        trip = load_trip(args["trip_id"])
+        cfg = load_config()
+        targets = args.get("targets") or ["calendar", "doc", "bitable", "card"]
+        confirm = bool(args.get("confirm", False))
+        res = sync_trip_to_feishu(
+            trip,
+            cfg["feishu"],
+            targets=targets,
+            dry_run=not confirm,
+            extra_note=args.get("extra_note", ""),
+        )
+        if confirm:
+            save_trip(trip)
+        return res
+    raise ValueError(f"Unknown tool: {name}")
+
+
+def handle_rpc(msg: dict[str, Any]) -> dict[str, Any] | None:
+    method = msg.get("method", "")
+    req_id = msg.get("id")
+    params = msg.get("params") or {}
+
+    # Notifications have no id and expect no response
+    if req_id is None and method.startswith("notifications/"):
+        return None
+
+    try:
+        if method == "initialize":
+            result = {
+                "protocolVersion": PROTOCOL_VERSION,
+                "capabilities": {"tools": {}},
+                "serverInfo": {"name": "waygo-mcp", "version": __version__},
+            }
+        elif method == "ping":
+            result = {}
+        elif method == "tools/list":
+            result = {"tools": TOOLS}
+        elif method == "tools/call":
+            tool_name = params.get("name", "")
+            tool_args = params.get("arguments") or {}
+            payload = dispatch_tool(tool_name, tool_args)
+            result = {
+                "content": [{"type": "text", "text": json.dumps(payload, ensure_ascii=False, indent=2)}],
+                "isError": False,
+            }
+        else:
+            return {
+                "jsonrpc": "2.0",
+                "id": req_id,
+                "error": {"code": -32601, "message": f"Method not found: {method}"},
+            }
+        return {"jsonrpc": "2.0", "id": req_id, "result": result}
+    except (ValueError, KeyError, FileNotFoundError, FeishuError) as exc:
+        if method == "tools/call":
+            return {
+                "jsonrpc": "2.0",
+                "id": req_id,
+                "result": {
+                    "content": [{"type": "text", "text": json.dumps({"ok": False, "error": str(exc)}, ensure_ascii=False)}],
+                    "isError": True,
+                },
+            }
+        return {"jsonrpc": "2.0", "id": req_id, "error": {"code": -32602, "message": str(exc)}}
+
+
+def main() -> int:
+    for line in sys.stdin:
+        line = line.strip()
+        if not line:
+            continue
+        try:
+            msg = json.loads(line)
+        except json.JSONDecodeError as exc:
+            resp = {"jsonrpc": "2.0", "id": None, "error": {"code": -32700, "message": str(exc)}}
+            sys.stdout.write(json.dumps(resp, ensure_ascii=False) + "\n")
+            sys.stdout.flush()
+            continue
+        resp = handle_rpc(msg)
+        if resp is not None:
+            sys.stdout.write(json.dumps(resp, ensure_ascii=False) + "\n")
+            sys.stdout.flush()
+    return 0
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())

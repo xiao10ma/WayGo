@@ -1,0 +1,578 @@
+#!/usr/bin/env python3
+"""WayGo CLI — Pure Python 3 stdlib toolkit for the WayGo travel planning skill."""
+
+from __future__ import annotations
+
+import argparse
+import datetime as dt
+import json
+import sys
+from pathlib import Path
+from typing import Any
+
+# Allow running from any working directory
+SCRIPT_DIR = Path(__file__).resolve().parent
+if str(SCRIPT_DIR) not in sys.path:
+    sys.path.insert(0, str(SCRIPT_DIR))
+
+from lib.deeplinks import generate_links
+from lib.feishu import FeishuError, build_trip_card, cleanup_feishu_calendar, sync_trip_to_feishu
+from lib.ledger import settle_expenses, tally_votes
+from lib.pricing import (
+    compare_offpeak_windows,
+    compare_quotes,
+    diff_price_snapshots,
+    render_comparison_markdown,
+)
+from lib.reminders import generate_packing_checklist, generate_reminders
+from lib.storage import (
+    add_trip_review,
+    capability_status,
+    create_trip,
+    list_trips,
+    load_config,
+    load_profile,
+    load_trip,
+    now_iso,
+    save_config,
+    save_trip,
+    update_profile,
+)
+from lib.weather import fetch_weather
+
+
+def _emit(data: Any, as_json: bool = True) -> None:
+    if as_json:
+        print(json.dumps(data, ensure_ascii=False, indent=2))
+    else:
+        print(data)
+
+
+def _read_json_arg(file_path: str | None, inline_json: str | None) -> Any:
+    if file_path:
+        with open(file_path, "r", encoding="utf-8") as fh:
+            return json.load(fh)
+    if inline_json:
+        return json.loads(inline_json)
+    if not sys.stdin.isatty():
+        return json.load(sys.stdin)
+    raise ValueError("请提供 --file、--json 或通过 stdin 传入 JSON 数据。")
+
+
+def _split_csv(val: str | None) -> list[str] | None:
+    if val is None:
+        return None
+    return [x.strip() for x in val.split(",") if x.strip()]
+
+
+# ---------------------------------------------------------------------------
+# Subcommand handlers
+# ---------------------------------------------------------------------------
+
+def cmd_status(_args: argparse.Namespace) -> None:
+    status = capability_status()
+    profile = load_profile()
+    status["profile_initialized"] = bool(profile.get("home_city") or profile.get("updated_at"))
+    status["home_city"] = profile.get("home_city", "")
+    status["saved_trips"] = len(list_trips())
+    _emit(status)
+
+
+def cmd_profile(args: argparse.Namespace) -> None:
+    if args.action == "show":
+        _emit(load_profile())
+    elif args.action == "set":
+        patch = {
+            "home_city": args.home_city,
+            "default_budget_cny": args.budget,
+            "default_pace": args.pace,
+            "default_companion": args.companion,
+            "dietary_restrictions": _split_csv(args.dietary),
+            "airline_memberships": _split_csv(args.airlines),
+            "hotel_memberships": _split_csv(args.hotels),
+            "visited_cities": _split_csv(args.visited),
+            "liked_tags": _split_csv(args.liked),
+            "avoided_tags": _split_csv(args.avoided),
+        }
+        updated = update_profile(patch, append_lists=not args.replace_lists)
+        _emit(updated)
+    elif args.action == "review":
+        updated = add_trip_review(
+            trip_id=args.trip,
+            destination=args.destination,
+            actual_spend_cny=args.actual_spend,
+            rating=args.rating,
+            highlights=_split_csv(args.highlights) or [],
+            pitfalls=_split_csv(args.pitfalls) or [],
+            notes=args.notes or "",
+        )
+        _emit({"ok": True, "trip_reviews_count": len(updated["trip_reviews"]), "profile": updated})
+
+
+def cmd_config(args: argparse.Namespace) -> None:
+    if args.action == "show":
+        _emit(capability_status())
+    elif args.action == "set":
+        cfg = load_config()
+        if args.amap_key is not None:
+            cfg["amap_api_key"] = args.amap_key
+        if args.feishu_app_id is not None:
+            cfg["feishu"]["app_id"] = args.feishu_app_id
+        if args.feishu_app_secret is not None:
+            cfg["feishu"]["app_secret"] = args.feishu_app_secret
+        if args.feishu_calendar_id is not None:
+            cfg["feishu"]["calendar_id"] = args.feishu_calendar_id
+        if args.feishu_chat_id is not None:
+            cfg["feishu"]["chat_id"] = args.feishu_chat_id
+        if args.feishu_receive_id_type is not None:
+            cfg["feishu"]["receive_id_type"] = args.feishu_receive_id_type
+        if args.feishu_folder_token is not None:
+            cfg["feishu"]["folder_token"] = args.feishu_folder_token
+        path = save_config(cfg)
+        _emit({"ok": True, "saved_to": str(path), "status": capability_status()})
+
+
+def cmd_trip(args: argparse.Namespace) -> None:
+    if args.action == "create":
+        profile = load_profile()
+        origin = args.origin or profile.get("home_city") or ""
+        if not origin:
+            raise ValueError("请指定 --origin，或先在 profile 中设置 home_city。")
+        trip = create_trip(
+            title=args.title or f"{origin}→{args.destination}出行计划",
+            origin=origin,
+            destination=args.destination,
+            start_date=args.start,
+            end_date=args.end,
+            scope=args.scope,
+            companion=args.companion or profile.get("default_companion", "solo"),
+            travelers=_split_csv(args.travelers) or ["我"],
+            budget_cny=args.budget,
+            trip_id=args.trip_id,
+            currency=args.currency,
+        )
+        _emit(trip)
+    elif args.action == "list":
+        _emit(list_trips())
+    elif args.action == "show":
+        _emit(load_trip(args.trip))
+    elif args.action == "import-itinerary":
+        trip = load_trip(args.trip)
+        payload = _read_json_arg(args.file, args.json)
+        if isinstance(payload, dict) and "itinerary" in payload:
+            trip["itinerary"] = payload["itinerary"]
+        elif isinstance(payload, list):
+            trip["itinerary"] = payload
+        else:
+            raise ValueError("行程 JSON 需为数组或包含 'itinerary' 键的对象。")
+        save_trip(trip)
+        _emit({"ok": True, "trip_id": trip["trip_id"], "days": len(trip["itinerary"])})
+
+
+def cmd_links(args: argparse.Namespace) -> None:
+    if args.trip:
+        trip = load_trip(args.trip)
+        res = generate_links(
+            origin=trip["origin"],
+            destination=trip["destination"],
+            depart_date=trip["start_date"],
+            return_date=trip["end_date"],
+            scope=trip.get("scope", "domestic"),
+            adults=max(1, len(trip.get("travelers") or [1])),
+        )
+    else:
+        if not (args.origin and args.destination and args.depart):
+            raise ValueError("请指定 --trip，或同时提供 --origin、--destination 和 --depart。")
+        res = generate_links(
+            origin=args.origin,
+            destination=args.destination,
+            depart_date=args.depart,
+            return_date=args.return_date or "",
+            scope=args.scope,
+            adults=args.adults,
+        )
+    _emit(res)
+
+
+def cmd_compare(args: argparse.Namespace) -> None:
+    if args.file or args.json or not sys.stdin.isatty():
+        quotes = _read_json_arg(args.file, args.json)
+        if isinstance(quotes, dict) and "quotes" in quotes:
+            quotes = quotes["quotes"]
+        if args.trip:
+            trip = load_trip(args.trip)
+            trip["price_quotes"] = quotes
+            save_trip(trip)
+    elif args.trip:
+        trip = load_trip(args.trip)
+        quotes = trip.get("price_quotes") or []
+    else:
+        raise ValueError("请通过 --trip 或 --file/--json 提供待比价方案。")
+
+    res = compare_quotes(quotes)
+    if args.format == "markdown":
+        _emit(render_comparison_markdown(res), as_json=False)
+    else:
+        _emit(res)
+
+
+def cmd_offpeak(args: argparse.Namespace) -> None:
+    windows = _read_json_arg(args.file, args.json)
+    if isinstance(windows, dict) and "windows" in windows:
+        windows = windows["windows"]
+    _emit(compare_offpeak_windows(windows))
+
+
+def cmd_weather(args: argparse.Namespace) -> None:
+    if args.trip:
+        trip = load_trip(args.trip)
+        res = fetch_weather(trip["destination"], trip["start_date"], trip["end_date"])
+    else:
+        if not (args.city and args.start and args.end):
+            raise ValueError("请指定 --trip，或同时提供 --city、--start 和 --end。")
+        res = fetch_weather(args.city, args.start, args.end)
+    _emit(res)
+
+
+def cmd_reminders(args: argparse.Namespace) -> None:
+    trip = load_trip(args.trip)
+    rems = generate_reminders(trip, tz_offset=args.tz)
+    if args.save:
+        trip["reminders"] = rems
+        save_trip(trip)
+    _emit({"trip_id": trip["trip_id"], "count": len(rems), "saved": args.save, "reminders": rems})
+
+
+def cmd_checklist(args: argparse.Namespace) -> None:
+    if args.trip:
+        trip = load_trip(args.trip)
+        d0 = dt.date.fromisoformat(trip["start_date"])
+        d1 = dt.date.fromisoformat(trip["end_date"])
+        days = max(1, (d1 - d0).days + 1)
+        scope = trip.get("scope", "domestic")
+        companion = trip.get("companion", "solo")
+    else:
+        trip = None
+        days = args.days
+        scope = args.scope
+        companion = args.companion
+
+    cl = generate_packing_checklist(
+        scope=scope,
+        companion=companion,
+        days=days,
+        tags=_split_csv(args.tags) or [],
+        weather_hints=_split_csv(args.weather_hints) or [],
+    )
+    if trip and args.save:
+        trip["packing_checklist"] = cl
+        save_trip(trip)
+    _emit(cl)
+
+
+def cmd_vote(args: argparse.Namespace) -> None:
+    trip = load_trip(args.trip)
+    if args.file or args.json:
+        candidates = _read_json_arg(args.file, args.json)
+        trip["candidates"] = candidates
+        save_trip(trip)
+    ranked = tally_votes(trip.get("candidates") or [])
+    _emit({"trip_id": trip["trip_id"], "ranked": ranked})
+
+
+def cmd_expense(args: argparse.Namespace) -> None:
+    trip = load_trip(args.trip)
+    if args.action == "add":
+        item = {
+            "title": args.title,
+            "category": args.category,
+            "payer": args.payer,
+            "amount": args.amount,
+            "participants": _split_csv(args.participants) or trip.get("travelers") or [args.payer],
+            "note": args.note or "",
+            "recorded_at": now_iso(),
+        }
+        trip.setdefault("expenses", []).append(item)
+        save_trip(trip)
+        _emit({"ok": True, "added": item, "total_expenses": len(trip["expenses"])})
+    elif args.action == "settle":
+        res = settle_expenses(
+            trip.get("expenses") or [],
+            travelers=trip.get("travelers"),
+            budget_cny=trip.get("budget_cny"),
+        )
+        _emit(res)
+
+
+def cmd_monitor(args: argparse.Namespace) -> None:
+    """Manual on-demand re-check: weather + optional price snapshot diff."""
+    trip = load_trip(args.trip)
+    report: dict[str, Any] = {
+        "trip_id": trip["trip_id"],
+        "checked_at": now_iso(),
+        "weather": None,
+        "price_diff": None,
+        "alerts": [],
+    }
+
+    if not args.skip_weather:
+        w = fetch_weather(trip["destination"], trip["start_date"], trip["end_date"])
+        report["weather"] = w
+        if w.get("ok") and w.get("plan_b", {}).get("needs_plan_b"):
+            for al in w["plan_b"]["alerts"]:
+                report["alerts"].append(f"[天气预警 {al['date']}] {al['weather']}：{'；'.join(al['reasons'])}")
+
+    if args.snapshot_file or args.snapshot_json:
+        current_items = _read_json_arg(args.snapshot_file, args.snapshot_json)
+        snapshots = trip.setdefault("price_snapshots", [])
+        prev_items = snapshots[-1]["items"] if snapshots else []
+        diff = diff_price_snapshots(prev_items, current_items, target_price=args.target_price)
+        report["price_diff"] = diff
+        report["alerts"].extend(diff["alerts"])
+        snapshots.append({"recorded_at": now_iso(), "items": current_items})
+        save_trip(trip)
+
+    if args.push_feishu:
+        cfg = load_config()
+        extra = "\n".join(f"- {a}" for a in report["alerts"]) or "天气与价格均无异常波动。"
+        if args.confirm:
+            report["feishu_push"] = sync_trip_to_feishu(
+                trip, cfg["feishu"], targets=["card"], dry_run=False, extra_note=extra
+            )
+            save_trip(trip)
+        else:
+            report["feishu_push"] = {
+                "dry_run": True,
+                "hint": "添加 --confirm 后才会实际推送飞书卡片。",
+                "card": build_trip_card(trip, extra_note=extra),
+            }
+
+    _emit(report)
+
+
+def cmd_feishu(args: argparse.Namespace) -> None:
+    trip = load_trip(args.trip)
+    cfg = load_config()
+    targets = _split_csv(args.targets) or ["calendar", "doc", "bitable", "card"]
+
+    if args.action == "preview":
+        plan = sync_trip_to_feishu(trip, cfg["feishu"], targets=targets, dry_run=True, extra_note=args.note or "")
+        _emit(plan)
+    elif args.action == "sync":
+        if not args.confirm:
+            plan = sync_trip_to_feishu(trip, cfg["feishu"], targets=targets, dry_run=True, extra_note=args.note or "")
+            plan["notice"] = "安全保护：当前为 Dry-run 预览，确认无误后请加上 --confirm 执行实际写入。"
+            _emit(plan)
+            return
+        res = sync_trip_to_feishu(trip, cfg["feishu"], targets=targets, dry_run=False, extra_note=args.note or "")
+        save_trip(trip)
+        _emit(res)
+    elif args.action == "cleanup":
+        res = cleanup_feishu_calendar(trip, cfg["feishu"], dry_run=not args.confirm)
+        if args.confirm:
+            save_trip(trip)
+        _emit(res)
+
+
+# ---------------------------------------------------------------------------
+# Argument Parser
+# ---------------------------------------------------------------------------
+
+def build_parser() -> argparse.ArgumentParser:
+    p = argparse.ArgumentParser(prog="waygo.py", description="WayGo 出行规划 Skill 工具集（纯 Python 标准库）")
+    sub = p.add_subparsers(dest="command", required=True)
+
+    # status
+    s_status = sub.add_parser("status", help="查看本地配置、能力层级和行程数")
+    s_status.set_defaults(func=cmd_status)
+
+    # profile
+    s_prof = sub.add_parser("profile", help="管理个人旅行偏好档案与行后复盘")
+    prof_sub = s_prof.add_subparsers(dest="action", required=True)
+    p_show = prof_sub.add_parser("show")
+    p_show.set_defaults(func=cmd_profile)
+
+    p_set = prof_sub.add_parser("set")
+    p_set.add_argument("--home-city")
+    p_set.add_argument("--budget", type=float)
+    p_set.add_argument("--pace", choices=["relaxed", "balanced", "commando"])
+    p_set.add_argument("--companion", choices=["solo", "couple", "parents", "kids", "friends", "commando"])
+    p_set.add_argument("--dietary", help="逗号分隔饮食禁忌")
+    p_set.add_argument("--airlines", help="逗号分隔航司会员")
+    p_set.add_argument("--hotels", help="逗号分隔酒店会员")
+    p_set.add_argument("--visited", help="逗号分隔已去城市")
+    p_set.add_argument("--liked", help="逗号分隔偏好标签")
+    p_set.add_argument("--avoided", help="逗号分隔避雷标签")
+    p_set.add_argument("--replace-lists", action="store_true")
+    p_set.set_defaults(func=cmd_profile)
+
+    p_rev = prof_sub.add_parser("review")
+    p_rev.add_argument("--trip", required=True)
+    p_rev.add_argument("--destination", required=True)
+    p_rev.add_argument("--actual-spend", type=float)
+    p_rev.add_argument("--rating", type=int, default=5)
+    p_rev.add_argument("--highlights", help="逗号分隔高分宝藏标签")
+    p_rev.add_argument("--pitfalls", help="逗号分隔踩雷标签")
+    p_rev.add_argument("--notes")
+    p_rev.set_defaults(func=cmd_profile)
+
+    # config
+    s_cfg = sub.add_parser("config", help="管理本地外部集成配置（飞书/高德）")
+    cfg_sub = s_cfg.add_subparsers(dest="action", required=True)
+    c_show = cfg_sub.add_parser("show")
+    c_show.set_defaults(func=cmd_config)
+
+    c_set = cfg_sub.add_parser("set")
+    c_set.add_argument("--amap-key")
+    c_set.add_argument("--feishu-app-id")
+    c_set.add_argument("--feishu-app-secret")
+    c_set.add_argument("--feishu-calendar-id")
+    c_set.add_argument("--feishu-chat-id")
+    c_set.add_argument("--feishu-receive-id-type", choices=["chat_id", "open_id", "user_id", "email"])
+    c_set.add_argument("--feishu-folder-token")
+    c_set.set_defaults(func=cmd_config)
+
+    # trip
+    s_trip = sub.add_parser("trip", help="创建与查看行程状态")
+    trip_sub = s_trip.add_subparsers(dest="action", required=True)
+    t_create = trip_sub.add_parser("create")
+    t_create.add_argument("--title")
+    t_create.add_argument("--origin")
+    t_create.add_argument("--destination", required=True)
+    t_create.add_argument("--start", required=True, help="YYYY-MM-DD")
+    t_create.add_argument("--end", required=True, help="YYYY-MM-DD")
+    t_create.add_argument("--scope", choices=["domestic", "international"], default="domestic")
+    t_create.add_argument("--companion", choices=["solo", "couple", "parents", "kids", "friends", "commando"])
+    t_create.add_argument("--travelers", help="逗号分隔同行人姓名")
+    t_create.add_argument("--budget", type=float)
+    t_create.add_argument("--trip-id")
+    t_create.add_argument("--currency", default="CNY")
+    t_create.set_defaults(func=cmd_trip)
+
+    t_list = trip_sub.add_parser("list")
+    t_list.set_defaults(func=cmd_trip)
+
+    t_show = trip_sub.add_parser("show")
+    t_show.add_argument("--trip", required=True)
+    t_show.set_defaults(func=cmd_trip)
+
+    t_imp = trip_sub.add_parser("import-itinerary")
+    t_imp.add_argument("--trip", required=True)
+    t_imp.add_argument("--file")
+    t_imp.add_argument("--json")
+    t_imp.set_defaults(func=cmd_trip)
+
+    # links
+    s_links = sub.add_parser("links", help="生成各平台预填直达查价与攻略深链")
+    s_links.add_argument("--trip")
+    s_links.add_argument("--origin")
+    s_links.add_argument("--destination")
+    s_links.add_argument("--depart")
+    s_links.add_argument("--return", dest="return_date")
+    s_links.add_argument("--scope", choices=["domestic", "international"], default="domestic")
+    s_links.add_argument("--adults", type=int, default=1)
+    s_links.set_defaults(func=cmd_links)
+
+    # compare
+    s_cmp = sub.add_parser("compare", help="计算真实落地总现金并对比门到门耗时")
+    s_cmp.add_argument("--trip")
+    s_cmp.add_argument("--file")
+    s_cmp.add_argument("--json")
+    s_cmp.add_argument("--format", choices=["json", "markdown"], default="json")
+    s_cmp.set_defaults(func=cmd_compare)
+
+    # offpeak
+    s_off = sub.add_parser("offpeak", help="多日期窗口错峰省钱测算")
+    s_off.add_argument("--file")
+    s_off.add_argument("--json")
+    s_off.set_defaults(func=cmd_offpeak)
+
+    # weather
+    s_w = sub.add_parser("weather", help="Open-Meteo 零 Key 天气查询与 Plan B 评估")
+    s_w.add_argument("--trip")
+    s_w.add_argument("--city")
+    s_w.add_argument("--start")
+    s_w.add_argument("--end")
+    s_w.set_defaults(func=cmd_weather)
+
+    # reminders
+    s_rem = sub.add_parser("reminders", help="反推放票/抢票/值机/取号/行前复查节点")
+    s_rem.add_argument("--trip", required=True)
+    s_rem.add_argument("--tz", default="+08:00")
+    s_rem.add_argument("--save", action="store_true")
+    s_rem.set_defaults(func=cmd_reminders)
+
+    # checklist
+    s_cl = sub.add_parser("checklist", help="生成智能打包与办证清单")
+    s_cl.add_argument("--trip")
+    s_cl.add_argument("--scope", choices=["domestic", "international"], default="domestic")
+    s_cl.add_argument("--companion", default="solo")
+    s_cl.add_argument("--days", type=int, default=3)
+    s_cl.add_argument("--tags", help="逗号分隔玩法标签，如 beach,hiking,snow")
+    s_cl.add_argument("--weather-hints", help="逗号分隔气候提示")
+    s_cl.add_argument("--save", action="store_true")
+    s_cl.set_defaults(func=cmd_checklist)
+
+    # vote
+    s_vote = sub.add_parser("vote", help="汇总多人候选点投票结果")
+    s_vote.add_argument("--trip", required=True)
+    s_vote.add_argument("--file")
+    s_vote.add_argument("--json")
+    s_vote.set_defaults(func=cmd_vote)
+
+    # expense
+    s_exp = sub.add_parser("expense", help="行中预算记账与最少转账 AA 分账")
+    exp_sub = s_exp.add_subparsers(dest="action", required=True)
+    e_add = exp_sub.add_parser("add")
+    e_add.add_argument("--trip", required=True)
+    e_add.add_argument("--title", required=True)
+    e_add.add_argument("--category", default="food")
+    e_add.add_argument("--payer", required=True)
+    e_add.add_argument("--amount", type=float, required=True)
+    e_add.add_argument("--participants", help="逗号分隔参与分摊成员，默认全员")
+    e_add.add_argument("--note")
+    e_add.set_defaults(func=cmd_expense)
+
+    e_set = exp_sub.add_parser("settle")
+    e_set.add_argument("--trip", required=True)
+    e_set.set_defaults(func=cmd_expense)
+
+    # monitor
+    s_mon = sub.add_parser("monitor", help="手动触发天气复查与价格快照涨跌检测")
+    s_mon.add_argument("--trip", required=True)
+    s_mon.add_argument("--skip-weather", action="store_true")
+    s_mon.add_argument("--snapshot-file")
+    s_mon.add_argument("--snapshot-json")
+    s_mon.add_argument("--target-price", type=float)
+    s_mon.add_argument("--push-feishu", action="store_true")
+    s_mon.add_argument("--confirm", action="store_true")
+    s_mon.set_defaults(func=cmd_monitor)
+
+    # feishu
+    s_fs = sub.add_parser("feishu", help="飞书三件套 Dry-run 预览、幂等同步与清理")
+    fs_sub = s_fs.add_subparsers(dest="action", required=True)
+    for act in ("preview", "sync", "cleanup"):
+        sub_p = fs_sub.add_parser(act)
+        sub_p.add_argument("--trip", required=True)
+        sub_p.add_argument("--targets", help="逗号分隔：calendar,doc,bitable,card")
+        sub_p.add_argument("--note")
+        if act in ("sync", "cleanup"):
+            sub_p.add_argument("--confirm", action="store_true")
+        sub_p.set_defaults(func=cmd_feishu)
+
+    return p
+
+
+def main(argv: list[str] | None = None) -> int:
+    parser = build_parser()
+    args = parser.parse_args(argv)
+    try:
+        args.func(args)
+        return 0
+    except (ValueError, FileNotFoundError, FeishuError, json.JSONDecodeError) as exc:
+        print(json.dumps({"ok": False, "error": str(exc)}, ensure_ascii=False, indent=2), file=sys.stderr)
+        return 1
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())
