@@ -404,6 +404,8 @@ def extract_stops_from_trip(trip: dict[str, Any]) -> list[dict[str, Any]]:
             stops.append(
                 {
                     "day_index": d_idx,
+                    "day_date": date_str,
+                    "day_theme": theme,
                     "day_label": day_label,
                     "time": item.get("time", ""),
                     "type": item.get("type", "spot"),
@@ -520,6 +522,9 @@ def enrich_stops(
     route_cache_dirty = False
     for i in range(len(enriched) - 1):
         a, b = enriched[i], enriched[i + 1]
+        # Do not connect across different days with an inter-day leg arrow
+        if a.get("day_index") != b.get("day_index"):
+            continue
         if "lat" in a and "lng" in a and "lat" in b and "lng" in b:
             d_km = round(haversine_km(a["lat"], a["lng"], b["lat"], b["lng"]), 2)
             full_lbl, short_lbl = estimate_leg_display(d_km)
@@ -761,28 +766,24 @@ def capture_html_screenshot(html_path: Path, png_path: Path, width: int = 1280, 
         return False, f"浏览器截图异常：{exc}"
 
 
-def render_route_map(
+def _render_single_canvas(
     title: str,
     stops: list[dict[str, Any]],
-    origin: str = "",
-    destination: str = "",
-    start_date: str = "",
-    end_date: str = "",
-    scope: str = "domestic",
-    output_stem: str = "waygo-route-map",
-    output_dir: Path | None = None,
-    allow_network_geocode: bool = True,
-    render_png: bool = True,
+    *,
+    origin: str,
+    destination: str,
+    start_date: str,
+    end_date: str,
+    scope: str,
+    hotel_name: str,
+    output_stem: str,
+    out_dir: Path,
+    render_png: bool,
+    day_index: int | None = None,
+    day_date: str = "",
+    day_label: str = "",
 ) -> dict[str, Any]:
-    """Build interactive HTML route map + high-DPI PNG screenshot from ordered stops."""
-    enriched, warnings = enrich_stops(
-        stops,
-        destination=destination,
-        scope=scope,
-        allow_network_geocode=allow_network_geocode,
-    )
-
-    hotel_stop = next((s for s in enriched if s.get("type") == "hotel"), None)
+    """Render one standalone HTML + PNG route map canvas."""
     use_amap_tiles = scope == "domestic"
     map_data = {
         "title": title,
@@ -790,18 +791,20 @@ def render_route_map(
         "destination": destination,
         "start_date": start_date,
         "end_date": end_date,
+        "day_index": day_index,
+        "day_date": day_date,
+        "day_label": day_label,
         "scope": scope,
-        "hotel_name": hotel_stop["name"] if hotel_stop else "",
+        "hotel_name": hotel_name,
         "tile_url": (
             "https://wprd0{s}.is.autonavi.com/appmaptile?lang=zh_cn&size=1&scl=2&style=7&ltype=11&x={x}&y={y}&z={z}"
             if use_amap_tiles
             else "https://tile.openstreetmap.org/{z}/{x}/{y}.png"
         ),
         "tile_subdomains": "1234" if use_amap_tiles else "abc",
-        "stops": enriched,
+        "stops": stops,
     }
 
-    out_dir = output_dir or (get_waygo_home() / "trips")
     out_dir.mkdir(parents=True, exist_ok=True)
     html_path = out_dir / f"{output_stem}.html"
     png_path = out_dir / f"{output_stem}.png"
@@ -819,20 +822,156 @@ def render_route_map(
             png_engine = engine
             final_png_path = str(png_path)
         else:
-            _render_fallback_png(enriched, png_path)
+            _render_fallback_png(stops, png_path)
             png_engine = f"stdlib_fallback ({engine})"
             final_png_path = str(png_path)
 
-    located_count = sum(1 for s in enriched if "lat" in s and "lng" in s)
+    located_count = sum(1 for s in stops if "lat" in s and "lng" in s)
     return {
-        "ok": True,
+        "day_index": day_index,
+        "day_date": day_date,
+        "day_label": day_label or (f"Day {day_index}" if day_index else title),
         "title": title,
-        "stop_count": len(enriched),
+        "stop_count": len(stops),
         "located_count": located_count,
-        "has_hotel_anchor": hotel_stop is not None,
         "html_path": str(html_path),
         "png_path": final_png_path,
         "png_engine": png_engine,
+        "stops": [
+            {
+                "seq": s["seq"],
+                "day_index": s["day_index"],
+                "time": s.get("time", ""),
+                "type": s["type"],
+                "name": s["name"],
+                "lat": s.get("lat"),
+                "lng": s.get("lng"),
+                "leg_to_next": s.get("leg_to_next", ""),
+            }
+            for s in stops
+        ],
+    }
+
+
+def render_route_map(
+    title: str,
+    stops: list[dict[str, Any]],
+    origin: str = "",
+    destination: str = "",
+    start_date: str = "",
+    end_date: str = "",
+    scope: str = "domestic",
+    output_stem: str = "waygo-route-map",
+    output_dir: Path | None = None,
+    allow_network_geocode: bool = True,
+    render_png: bool = True,
+    split_by_day: bool = True,
+    day_filter: int | None = None,
+) -> dict[str, Any]:
+    """Build interactive HTML route map(s) + high-DPI PNG screenshot(s) from ordered stops.
+
+    By default (`split_by_day=True`), generates one clean dedicated map image per day
+    (Day 1 -> *-day1.png, Day 2 -> *-day2.png, ...) so multi-day routes never clutter
+    a single canvas. Pass `day_filter=N` to render only Day N, or `split_by_day=False`
+    to merge all days onto one overview map.
+    """
+    enriched, warnings = enrich_stops(
+        stops,
+        destination=destination,
+        scope=scope,
+        allow_network_geocode=allow_network_geocode,
+    )
+
+    hotel_stop = next((s for s in enriched if s.get("type") == "hotel"), None)
+    hotel_name = hotel_stop["name"] if hotel_stop else ""
+    out_dir = output_dir or (get_waygo_home() / "trips")
+
+    # Group stops by day_index while preserving order
+    day_groups: dict[int, list[dict[str, Any]]] = {}
+    for s in enriched:
+        d_idx = int(s.get("day_index") or 1)
+        day_groups.setdefault(d_idx, []).append(s)
+
+    if day_filter is not None:
+        if day_filter not in day_groups:
+            raise ValueError(f"行程中未找到 Day {day_filter}，可选天数：{sorted(day_groups.keys())}")
+        day_groups = {day_filter: day_groups[day_filter]}
+
+    day_maps: list[dict[str, Any]] = []
+    if split_by_day:
+        for d_idx in sorted(day_groups.keys()):
+            raw_day_stops = day_groups[d_idx]
+            day_stops: list[dict[str, Any]] = []
+            for local_seq, s in enumerate(raw_day_stops, start=1):
+                item = dict(s)
+                item["seq"] = local_seq
+                if local_seq == len(raw_day_stops):
+                    item.pop("dist_to_next_km", None)
+                    item.pop("leg_to_next", None)
+                    item.pop("leg_to_next_short", None)
+                    item.pop("route_polyline", None)
+                day_stops.append(item)
+
+            first = day_stops[0]
+            day_date = first.get("day_date", "")
+            day_theme = first.get("day_theme", "")
+            day_label = first.get("day_label") or f"Day {d_idx}"
+            if day_theme:
+                day_title = f"{destination or title} · {day_theme}"
+            else:
+                day_title = f"{title} · Day {d_idx}"
+
+            day_maps.append(
+                _render_single_canvas(
+                    title=day_title,
+                    stops=day_stops,
+                    origin=origin,
+                    destination=destination,
+                    start_date=start_date,
+                    end_date=end_date,
+                    scope=scope,
+                    hotel_name=hotel_name,
+                    output_stem=f"{output_stem}-day{d_idx}",
+                    out_dir=out_dir,
+                    render_png=render_png,
+                    day_index=d_idx,
+                    day_date=day_date,
+                    day_label=day_label,
+                )
+            )
+    else:
+        day_maps.append(
+            _render_single_canvas(
+                title=title,
+                stops=enriched,
+                origin=origin,
+                destination=destination,
+                start_date=start_date,
+                end_date=end_date,
+                scope=scope,
+                hotel_name=hotel_name,
+                output_stem=output_stem,
+                out_dir=out_dir,
+                render_png=render_png,
+            )
+        )
+
+    located_count = sum(1 for s in enriched if "lat" in s and "lng" in s)
+    primary = day_maps[0]
+    return {
+        "ok": True,
+        "title": title,
+        "per_day": split_by_day,
+        "day_count": len(day_maps),
+        "stop_count": len(enriched),
+        "located_count": located_count,
+        "has_hotel_anchor": hotel_stop is not None,
+        "days": day_maps,
+        "html_paths": [d["html_path"] for d in day_maps],
+        "png_paths": [d["png_path"] for d in day_maps if d.get("png_path")],
+        "html_path": primary["html_path"],
+        "png_path": primary["png_path"],
+        "png_engine": primary["png_engine"],
         "warnings": warnings,
         "stops": [
             {
@@ -855,8 +994,10 @@ def render_trip_route_map(
     override_stops: list[dict[str, Any]] | None = None,
     allow_network_geocode: bool = True,
     render_png: bool = True,
+    split_by_day: bool = True,
+    day_filter: int | None = None,
 ) -> dict[str, Any]:
-    """Render route map HTML & PNG for a saved WayGo trip."""
+    """Render per-day (default) or combined route map HTML & PNG for a saved WayGo trip."""
     stops = override_stops if override_stops is not None else extract_stops_from_trip(trip)
     if not stops:
         raise ValueError("该行程尚无可用动线站点，请先导入行程（trip import-itinerary）或通过 --file 传入站点清单。")
@@ -873,4 +1014,6 @@ def render_trip_route_map(
         output_dir=trip_path(trip["trip_id"]).parent,
         allow_network_geocode=allow_network_geocode,
         render_png=render_png,
+        split_by_day=split_by_day,
+        day_filter=day_filter,
     )

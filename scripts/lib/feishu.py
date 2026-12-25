@@ -271,7 +271,36 @@ class FeishuClient:
 # Payload Builders & Sync Orchestrator
 # ---------------------------------------------------------------------------
 
-def build_trip_card(trip: dict[str, Any], extra_note: str = "", image_key: str = "") -> dict[str, Any]:
+def _collect_route_map_images(trip: dict[str, Any]) -> list[dict[str, Any]]:
+    """Collect per-day (preferred) or legacy single route map PNG entries for a trip."""
+    rmap = trip.get("route_map") or {}
+    days = rmap.get("days")
+    if isinstance(days, list) and days:
+        out: list[dict[str, Any]] = []
+        for idx, d in enumerate(days, start=1):
+            p = d.get("png_path", "")
+            if p:
+                out.append(
+                    {
+                        "day_index": d.get("day_index") or idx,
+                        "day_label": d.get("day_label") or f"Day {d.get('day_index') or idx}",
+                        "png_path": p,
+                    }
+                )
+        if out:
+            return out
+    single = rmap.get("png_path", "")
+    if single:
+        return [{"day_index": 1, "day_label": "行程动线地图", "png_path": single}]
+    return []
+
+
+def build_trip_card(
+    trip: dict[str, Any],
+    extra_note: str = "",
+    image_key: str = "",
+    image_keys: list[dict[str, Any]] | None = None,
+) -> dict[str, Any]:
     """Build a Feishu interactive message card for trip overview or monitor alerts."""
     comparison = compare_quotes(trip.get("price_quotes") or [])
     cheapest = comparison.get("lowest_true_cash")
@@ -313,12 +342,21 @@ def build_trip_card(trip: dict[str, Any], extra_note: str = "", image_key: str =
     elements: list[dict[str, Any]] = [
         {"tag": "markdown", "content": "\n".join(summary_lines)},
     ]
-    if image_key:
+    key_entries = list(image_keys or [])
+    if not key_entries and image_key:
+        key_entries = [{"day_label": f"{trip.get('title', trip['trip_id'])} 动线可视化地图", "image_key": image_key}]
+    for entry in key_entries:
+        ikey = entry.get("image_key", "")
+        if not ikey:
+            continue
+        label = entry.get("day_label") or f"Day {entry.get('day_index', 1)} 动线地图"
+        if len(key_entries) > 1:
+            elements.append({"tag": "markdown", "content": f"**🗺️ {label}**"})
         elements.append(
             {
                 "tag": "img",
-                "img_key": image_key,
-                "alt": {"tag": "plain_text", "content": f"{trip.get('title', trip['trip_id'])} 动线可视化地图"},
+                "img_key": ikey,
+                "alt": {"tag": "plain_text", "content": label},
             }
         )
 
@@ -515,18 +553,30 @@ def build_sync_plan(trip: dict[str, Any], targets: list[str], extra_note: str = 
         }
 
     if "card" in targets:
+        map_entries = _collect_route_map_images(trip)
         plan["actions"]["card"] = {
             "op": "send_message",
-            "includes_route_map_image": bool((trip.get("route_map") or {}).get("png_path")),
+            "includes_route_map_image": bool(map_entries),
+            "route_map_count": len(map_entries),
             "card_preview": build_trip_card(trip, extra_note=extra_note),
         }
 
     if "map" in targets:
-        rmap = trip.get("route_map") or {}
+        map_entries = _collect_route_map_images(trip)
         plan["actions"]["map"] = {
-            "op": "upload_and_send_image",
-            "png_path": rmap.get("png_path", ""),
-            "ready": bool(rmap.get("png_path") and Path(rmap["png_path"]).is_file()),
+            "op": "upload_and_send_daily_images",
+            "count": len(map_entries),
+            "days": [
+                {
+                    "day_index": e["day_index"],
+                    "day_label": e["day_label"],
+                    "png_path": e["png_path"],
+                    "ready": Path(e["png_path"]).is_file(),
+                }
+                for e in map_entries
+            ],
+            "png_path": map_entries[0]["png_path"] if map_entries else "",
+            "ready": bool(map_entries) and all(Path(e["png_path"]).is_file() for e in map_entries),
         }
 
     return plan
@@ -614,12 +664,22 @@ def sync_trip_to_feishu(
             table_summary[tkey] = {"table_id": table_id, "inserted": inserted}
         results["synced"]["bitable"] = {"app_token": app_token, "url": app_url, "tables": table_summary}
 
-    uploaded_map_key = ""
-    rmap_png = (trip.get("route_map") or {}).get("png_path", "")
-    if ("map" in targets or "card" in targets) and rmap_png and Path(rmap_png).is_file():
+    uploaded_map_keys: list[dict[str, Any]] = []
+    map_entries = [e for e in _collect_route_map_images(trip) if Path(e["png_path"]).is_file()]
+    if ("map" in targets or "card" in targets) and map_entries:
         try:
-            uploaded_map_key = client.upload_image(rmap_png, image_type="message")
-            sync_state["map_image_key"] = uploaded_map_key
+            for entry in map_entries:
+                ikey = client.upload_image(entry["png_path"], image_type="message")
+                uploaded_map_keys.append(
+                    {
+                        "day_index": entry["day_index"],
+                        "day_label": entry["day_label"],
+                        "png_path": entry["png_path"],
+                        "image_key": ikey,
+                    }
+                )
+            sync_state["map_image_keys"] = uploaded_map_keys
+            sync_state["map_image_key"] = uploaded_map_keys[0]["image_key"]
         except FeishuError as exc:
             if "map" in targets:
                 raise
@@ -629,12 +689,24 @@ def sync_trip_to_feishu(
         chat_id = feishu_cfg.get("chat_id", "")
         if not chat_id:
             raise FeishuError("发送飞书地图图片需要配置 FEISHU_CHAT_ID（或个人 open_id）。")
-        if not uploaded_map_key:
+        if not uploaded_map_keys:
             raise FeishuError("尚未生成行程动线地图 PNG，请先运行 `waygo.py map --trip <trip_id>`。")
-        resp = client.send_image(chat_id, feishu_cfg.get("receive_id_type", "chat_id"), uploaded_map_key)
+        sent_maps = []
+        for entry in uploaded_map_keys:
+            resp = client.send_image(chat_id, feishu_cfg.get("receive_id_type", "chat_id"), entry["image_key"])
+            sent_maps.append(
+                {
+                    "day_index": entry["day_index"],
+                    "day_label": entry["day_label"],
+                    "image_key": entry["image_key"],
+                    "message_id": resp.get("message_id", ""),
+                }
+            )
         results["synced"]["map"] = {
-            "image_key": uploaded_map_key,
-            "message_id": resp.get("message_id", ""),
+            "count": len(sent_maps),
+            "sent": sent_maps,
+            "image_key": sent_maps[0]["image_key"],
+            "message_id": sent_maps[0]["message_id"],
             "receive_id": chat_id,
         }
 
@@ -642,16 +714,93 @@ def sync_trip_to_feishu(
         chat_id = feishu_cfg.get("chat_id", "")
         if not chat_id:
             raise FeishuError("发送飞书卡片需要配置 FEISHU_CHAT_ID（或 receive_id）。")
-        card = build_trip_card(trip, extra_note=extra_note, image_key=uploaded_map_key)
+        card = build_trip_card(trip, extra_note=extra_note, image_keys=uploaded_map_keys)
         resp = client.send_card(chat_id, feishu_cfg.get("receive_id_type", "chat_id"), card)
         results["synced"]["card"] = {
             "message_id": resp.get("message_id", ""),
             "receive_id": chat_id,
-            "with_map_image": bool(uploaded_map_key),
+            "with_map_image": bool(uploaded_map_keys),
+            "map_image_count": len(uploaded_map_keys),
         }
 
     sync_state["last_synced_at"] = dt.datetime.now().astimezone().isoformat(timespec="seconds")
     return results
+
+
+def send_map_images_to_feishu(
+    images: list[dict[str, Any] | str | Path],
+    feishu_cfg: dict[str, Any],
+    dry_run: bool = True,
+) -> dict[str, Any]:
+    """Upload and send one or more (per-day) route map PNG images to Feishu in order."""
+    normalized: list[dict[str, Any]] = []
+    for idx, item in enumerate(images, start=1):
+        if isinstance(item, dict):
+            p = Path(item.get("png_path", ""))
+            normalized.append(
+                {
+                    "day_index": item.get("day_index") or idx,
+                    "day_label": item.get("day_label") or f"Day {item.get('day_index') or idx}",
+                    "png_path": str(p),
+                    "exists": p.is_file(),
+                }
+            )
+        else:
+            p = Path(item)
+            normalized.append(
+                {
+                    "day_index": idx,
+                    "day_label": f"Day {idx}",
+                    "png_path": str(p),
+                    "exists": p.is_file(),
+                }
+            )
+
+    chat_id = feishu_cfg.get("chat_id", "")
+    recv_type = feishu_cfg.get("receive_id_type", "chat_id")
+    if dry_run:
+        return {
+            "dry_run": True,
+            "op": "upload_and_send_daily_images",
+            "count": len(normalized),
+            "images": normalized,
+            "receive_id": chat_id,
+            "receive_id_type": recv_type,
+            "notice": "安全保护：当前为 Dry-run 预览，确认无误后请加上 --confirm 按天依次发送地图图片到飞书。",
+        }
+
+    app_id = feishu_cfg.get("app_id", "")
+    app_secret = feishu_cfg.get("app_secret", "")
+    if not app_id or not app_secret:
+        raise FeishuError("未配置飞书凭证，请先完成飞书扫码绑定。")
+    if not chat_id:
+        raise FeishuError("未配置飞书接收对象（chat_id / open_id）。")
+    if not normalized:
+        raise FeishuError("没有可发送的地图 PNG 文件。")
+
+    client = FeishuClient(app_id, app_secret, base_url=feishu_cfg.get("base_url", "https://open.feishu.cn"))
+    sent: list[dict[str, Any]] = []
+    for entry in normalized:
+        image_key = client.upload_image(entry["png_path"], image_type="message")
+        resp = client.send_image(chat_id, recv_type, image_key)
+        sent.append(
+            {
+                "day_index": entry["day_index"],
+                "day_label": entry["day_label"],
+                "png_path": entry["png_path"],
+                "image_key": image_key,
+                "message_id": resp.get("message_id", ""),
+            }
+        )
+    return {
+        "dry_run": False,
+        "ok": True,
+        "count": len(sent),
+        "sent": sent,
+        "image_key": sent[0]["image_key"],
+        "message_id": sent[0]["message_id"],
+        "receive_id": chat_id,
+    }
 
 
 def send_map_image_to_feishu(

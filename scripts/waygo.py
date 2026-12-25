@@ -21,6 +21,7 @@ from lib.feishu import (
     build_trip_card,
     cleanup_feishu_calendar,
     send_map_image_to_feishu,
+    send_map_images_to_feishu,
     sync_trip_to_feishu,
 )
 from lib.feishu_auth import begin_qr_registration, poll_qr_registration
@@ -388,6 +389,9 @@ def cmd_map(args: argparse.Namespace) -> None:
         raw = _read_json_arg(args.file, args.json)
         override_stops = raw["stops"] if isinstance(raw, dict) and "stops" in raw else raw
 
+    split_by_day = not bool(getattr(args, "combined", False))
+    day_filter = getattr(args, "day", None)
+
     if args.trip:
         trip = load_trip(args.trip)
         res = render_trip_route_map(
@@ -395,10 +399,22 @@ def cmd_map(args: argparse.Namespace) -> None:
             override_stops=override_stops,
             allow_network_geocode=not args.no_geocode,
             render_png=not args.no_png,
+            split_by_day=split_by_day,
+            day_filter=day_filter,
         )
         trip["route_map"] = {
+            "per_day": res.get("per_day", True),
             "html_path": res["html_path"],
             "png_path": res["png_path"],
+            "days": [
+                {
+                    "day_index": d["day_index"],
+                    "day_label": d["day_label"],
+                    "html_path": d["html_path"],
+                    "png_path": d["png_path"],
+                }
+                for d in res.get("days", [])
+            ],
             "updated_at": now_iso(),
         }
         save_trip(trip)
@@ -416,15 +432,25 @@ def cmd_map(args: argparse.Namespace) -> None:
             output_stem=args.output_stem or "waygo-route-map",
             allow_network_geocode=not args.no_geocode,
             render_png=not args.no_png,
+            split_by_day=split_by_day,
+            day_filter=day_filter,
         )
 
     if args.send_feishu:
         cfg = load_config()
-        res["feishu_send"] = send_map_image_to_feishu(
-            res["png_path"],
-            cfg["feishu"],
-            dry_run=not args.confirm,
-        )
+        day_entries = [d for d in res.get("days", []) if d.get("png_path")]
+        if day_entries:
+            res["feishu_send"] = send_map_images_to_feishu(
+                day_entries,
+                cfg["feishu"],
+                dry_run=not args.confirm,
+            )
+        else:
+            res["feishu_send"] = send_map_image_to_feishu(
+                res["png_path"],
+                cfg["feishu"],
+                dry_run=not args.confirm,
+            )
 
     _emit(res)
 
@@ -687,7 +713,7 @@ def build_parser() -> argparse.ArgumentParser:
     s_mon.set_defaults(func=cmd_monitor)
 
     # map (visual route map HTML + PNG screenshot + optional Feishu image push)
-    s_map = sub.add_parser("map", help="生成含高铁站/机场、酒店锚点与景点顺序的动线可视化地图（HTML + PNG，并可直发飞书）")
+    s_map = sub.add_parser("map", help="按天生成动线可视化地图（默认每天一张 HTML + PNG，含车站/酒店/景点顺序，并可按天直发飞书）")
     s_map.add_argument("--trip", help="已建档的 trip_id（优先读取该行程动线并持久化地图路径）")
     s_map.add_argument("--file", help="站点 JSON 文件（数组或含 stops 键的对象）")
     s_map.add_argument("--json", help="内联站点 JSON")
@@ -698,9 +724,11 @@ def build_parser() -> argparse.ArgumentParser:
     s_map.add_argument("--end")
     s_map.add_argument("--scope", choices=["domestic", "international"], default="domestic")
     s_map.add_argument("--output-stem", help="输出文件名前缀")
+    s_map.add_argument("--day", type=int, help="仅生成并发送指定天数（如 --day 1）")
+    s_map.add_argument("--combined", action="store_true", help="将多天合并画到一张总图（默认按每天一张分开生成）")
     s_map.add_argument("--no-geocode", action="store_true", help="跳过在线地理编码，仅使用已有 lat/lng")
     s_map.add_argument("--no-png", action="store_true", help="仅生成交互式 HTML，不截 PNG 图")
-    s_map.add_argument("--send-feishu", action="store_true", help="将地图 PNG 上传并发送到飞书（默认 Dry-run，加 --confirm 执行）")
+    s_map.add_argument("--send-feishu", action="store_true", help="按天将地图 PNG 上传并依次发送到飞书（默认 Dry-run，加 --confirm 执行）")
     s_map.add_argument("--confirm", action="store_true", help="确认发送地图图片到飞书")
     s_map.set_defaults(func=cmd_map)
 

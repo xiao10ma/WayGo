@@ -254,11 +254,28 @@
   }
   .stop-row {
     display: flex;
-    gap: 9px;
+    gap: 10px;
     position: relative;
-    padding-bottom: 6px;
+    padding-bottom: 10px;
   }
   .stop-row:last-child { padding-bottom: 0; }
+  .timeline.single-day .stop-row {
+    padding-bottom: 14px;
+  }
+  .timeline.single-day .stop-row:last-child {
+    padding-bottom: 0;
+  }
+  .timeline.single-day .stop-name {
+    font-size: 13.5px;
+  }
+  .timeline.single-day .stop-note {
+    font-size: 11.5px;
+    margin-top: 2px;
+  }
+  .timeline.single-day .leg-pill {
+    margin-top: 5px;
+    font-size: 10.5px;
+  }
   .stop-rail {
     display: flex;
     flex-direction: column;
@@ -386,7 +403,7 @@
 <header>
   <div class="header-top">
     <div class="brand-title">
-      <span class="brand-pill">✦ WayGo 漫游手账</span>
+      <span class="brand-pill" id="brand-pill">✦ WayGo 漫游手账</span>
       <h1 id="trip-title">行程动线可视化地图</h1>
     </div>
     <div class="meta-line" id="trip-meta"></div>
@@ -437,22 +454,32 @@ function escapeHtml(s) {
 }
 
 // 1. Header & Warm Journey Strip
+const focusDay = DATA.day_index || null;
+const brandPillEl = document.getElementById("brand-pill");
+if (focusDay) {
+  const focusColor = DAY_COLORS[(focusDay - 1) % DAY_COLORS.length];
+  brandPillEl.textContent = `✦ WayGo · Day ${focusDay} 漫游手账`;
+  brandPillEl.style.background = focusColor;
+  brandPillEl.style.boxShadow = `0 2px 8px ${focusColor}4d`;
+}
 document.getElementById("trip-title").textContent = DATA.title || "WayGo 行程动线手账";
 const metaParts = [];
 if (DATA.origin && DATA.destination) metaParts.push(`🚂 ${DATA.origin} → ${DATA.destination}`);
-if (DATA.start_date && DATA.end_date) metaParts.push(`📅 ${DATA.start_date} ~ ${DATA.end_date}`);
+if (DATA.day_date) metaParts.push(`📅 ${DATA.day_date}`);
+else if (DATA.start_date && DATA.end_date) metaParts.push(`📅 ${DATA.start_date} ~ ${DATA.end_date}`);
 if (DATA.hotel_name) metaParts.push(`🏨 ${DATA.hotel_name}`);
 document.getElementById("trip-meta").innerHTML = metaParts.map(x => `<span class="meta-chip">${escapeHtml(x)}</span>`).join("");
 
 const allStops = DATA.stops || [];
-document.getElementById("stop-count").textContent = `共 ${allStops.length} 站`;
+document.getElementById("stop-count").textContent = focusDay ? `Day ${focusDay} · 共 ${allStops.length} 站` : `共 ${allStops.length} 站`;
 
 const stripEl = document.getElementById("journey-strip");
-const stripStops = allStops.slice(0, 7);
+const stripLimit = focusDay ? 9 : 7;
+const stripStops = allStops.slice(0, stripLimit);
 stripEl.innerHTML = stripStops.map((s, idx) => {
   const c = stopColor(s);
   const icon = (TYPE_META[s.type] || TYPE_META.other).icon;
-  const arrow = idx < stripStops.length - 1 ? `<span class="strip-arrow">➜</span>` : (allStops.length > 7 ? `<span class="strip-arrow">➜ …</span>` : "");
+  const arrow = idx < stripStops.length - 1 ? `<span class="strip-arrow">➜</span>` : (allStops.length > stripLimit ? `<span class="strip-arrow">➜ …</span>` : "");
   return `<span class="strip-node"><span class="strip-num" style="background:${c}">${s.seq}</span>${icon} ${escapeHtml(s.short_name || s.name)}</span>${arrow}`;
 }).join("");
 
@@ -463,6 +490,9 @@ for (const s of allStops) {
   const key = s.day_label || `Day ${s.day_index || 1}`;
   if (!byDay.has(key)) byDay.set(key, { dayIndex: s.day_index || 1, label: key, items: [] });
   byDay.get(key).items.push(s);
+}
+if (byDay.size === 1) {
+  timelineEl.classList.add("single-day");
 }
 
 let timelineHtml = "";
@@ -518,10 +548,11 @@ const corePlotted = allStops.filter(
 const localFallback = allStops.filter(
   s => typeof s.map_lat === "number" && typeof s.map_lng === "number" && !s.is_remote_origin
 );
-const plotted = corePlotted.length >= 2 ? corePlotted : (localFallback.length >= 1 ? localFallback : allStops.filter(s => typeof s.map_lat === "number" && typeof s.map_lng === "number"));
+const useCoreOnly = corePlotted.length >= 2;
+const plotted = useCoreOnly ? corePlotted : (localFallback.length >= 1 ? localFallback : allStops.filter(s => typeof s.map_lat === "number" && typeof s.map_lng === "number"));
 
-// Render directional edge pill for any suburban station/airport (e.g. 9.9 km outside city core)
-const suburbanHubs = allStops.filter(s => s.is_suburban_hub);
+// Render directional edge pill for any suburban station/airport only when the main canvas focuses on the core city
+const suburbanHubs = useCoreOnly ? allStops.filter(s => s.is_suburban_hub) : [];
 if (suburbanHubs.length) {
   const hubGroups = new Map();
   for (const h of suburbanHubs) {
@@ -616,10 +647,11 @@ if (typeof L === "undefined" || !plotted.length) {
       map.fitBounds(bounds, {
         paddingTopLeft: [58, suburbanHubs.length ? 92 : 68],
         paddingBottomRight: [115, 76],
-        maxZoom: 15,
+        maxZoom: 16,
       });
     }
 
+    const distLabelCandidates = [];
     // Draw real street-following polylines (from OSRM / Amap v5) or smooth fallback segments
     for (let i = 0; i < plotted.length - 1; i++) {
       const a = plotted[i], b = plotted[i + 1];
@@ -669,15 +701,11 @@ if (typeof L === "undefined" || !plotted.length) {
         }).addTo(map);
       }
       if (a.dist_to_next_km && a.dist_to_next_km >= 1.2 && segPx >= 115) {
-        const lblIdx = Math.floor((lineCoords.length - 1) * 0.42);
-        L.marker(lineCoords[lblIdx], {
-          interactive: false,
-          zIndexOffset: 160,
-          icon: L.divIcon({
-            className: "",
-            html: `<span class="wg-dist-label">${escapeHtml(a.leg_to_next_short || (a.dist_to_next_km.toFixed(1) + "km"))}</span>`,
-          }),
-        }).addTo(map);
+        const lblIdx = Math.floor((lineCoords.length - 1) * 0.45);
+        distLabelCandidates.push({
+          latLng: lineCoords[lblIdx],
+          text: a.leg_to_next_short || (a.dist_to_next_km.toFixed(1) + "km"),
+        });
       }
     }
 
@@ -758,6 +786,33 @@ if (typeof L === "undefined" || !plotted.length) {
             icon: L.divIcon({
               className: "",
               html: `<div class="wg-callout">${escapeHtml(labelText)}</div>`,
+            }),
+          }).addTo(map);
+          break;
+        }
+      }
+    }
+
+    // Place distance pills only where they don't collide with pins or stop callouts
+    for (const cand of distLabelCandidates) {
+      const pt = map.latLngToContainerPoint(cand.latLng);
+      const estW = measureLabelW(cand.text);
+      const estH = 22;
+      const offsets = [[0, 0], [0, -24], [0, 24], [30, 0], [-30, 0]];
+      for (const [dx, dy] of offsets) {
+        const cx = pt.x + dx;
+        const cy = pt.y + dy;
+        const box = { x1: cx - estW / 2 - 4, y1: cy - estH / 2 - 4, x2: cx + estW / 2 + 4, y2: cy + estH / 2 + 4 };
+        if (box.x1 < 8 || box.y1 < 8 || box.x2 > mapSize.x - 8 || box.y2 > mapSize.y - 8) continue;
+        if (!overlaps(box)) {
+          placedBoxes.push(box);
+          const pos = map.containerPointToLatLng([cx, cy]);
+          L.marker(pos, {
+            interactive: false,
+            zIndexOffset: 160,
+            icon: L.divIcon({
+              className: "",
+              html: `<span class="wg-dist-label">${escapeHtml(cand.text)}</span>`,
             }),
           }).addTo(map);
           break;

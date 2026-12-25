@@ -18,7 +18,7 @@ if str(SCRIPT_DIR) not in sys.path:
 
 from lib import __version__
 from lib.deeplinks import generate_links
-from lib.feishu import FeishuError, send_map_image_to_feishu, sync_trip_to_feishu
+from lib.feishu import FeishuError, send_map_image_to_feishu, send_map_images_to_feishu, sync_trip_to_feishu
 from lib.feishu_auth import begin_qr_registration, poll_qr_registration
 from lib.ledger import settle_expenses, tally_votes
 from lib.pricing import compare_offpeak_windows, compare_quotes, diff_price_snapshots, render_comparison_markdown
@@ -250,7 +250,7 @@ TOOLS: list[dict[str, Any]] = [
     },
     {
         "name": "waygo_render_route_map",
-        "description": "Render an ordered visual route map (HTML + Retina PNG screenshot) anchored on station/airport, hotel, and numbered daily spots/food, and optionally send the PNG directly to Feishu.",
+        "description": "Render per-day (one clean map image per day by default) ordered visual route maps (HTML + Retina PNG) anchored on station/airport, hotel, and numbered daily spots/food, and optionally send each day's PNG in order to Feishu.",
         "inputSchema": {
             "type": "object",
             "properties": {
@@ -262,6 +262,8 @@ TOOLS: list[dict[str, Any]] = [
                 "end_date": {"type": "string"},
                 "scope": {"type": "string", "enum": ["domestic", "international"], "default": "domestic"},
                 "stops": {"type": "array", "items": {"type": "object"}},
+                "day_index": {"type": "integer"},
+                "combined": {"type": "boolean", "default": False},
                 "send_feishu": {"type": "boolean", "default": False},
                 "confirm": {"type": "boolean", "default": False},
             },
@@ -405,10 +407,31 @@ def dispatch_tool(name: str, args: dict[str, Any]) -> Any:
     if name == "waygo_feishu_auth_poll":
         return poll_qr_registration(wait=bool(args.get("wait", False)), timeout_sec=int(args.get("timeout_sec", 30)))
     if name == "waygo_render_route_map":
+        split_by_day = not bool(args.get("combined", False))
+        day_filter = args.get("day_index")
         if args.get("trip_id"):
             trip = load_trip(args["trip_id"])
-            res = render_trip_route_map(trip, override_stops=args.get("stops"))
-            trip["route_map"] = {"html_path": res["html_path"], "png_path": res["png_path"], "updated_at": now_iso()}
+            res = render_trip_route_map(
+                trip,
+                override_stops=args.get("stops"),
+                split_by_day=split_by_day,
+                day_filter=day_filter,
+            )
+            trip["route_map"] = {
+                "per_day": res.get("per_day", True),
+                "html_path": res["html_path"],
+                "png_path": res["png_path"],
+                "days": [
+                    {
+                        "day_index": d["day_index"],
+                        "day_label": d["day_label"],
+                        "html_path": d["html_path"],
+                        "png_path": d["png_path"],
+                    }
+                    for d in res.get("days", [])
+                ],
+                "updated_at": now_iso(),
+            }
             save_trip(trip)
         else:
             res = render_route_map(
@@ -419,12 +442,20 @@ def dispatch_tool(name: str, args: dict[str, Any]) -> Any:
                 start_date=args.get("start_date", ""),
                 end_date=args.get("end_date", ""),
                 scope=args.get("scope", "domestic"),
+                split_by_day=split_by_day,
+                day_filter=day_filter,
             )
         if args.get("send_feishu"):
             cfg = load_config()
-            res["feishu_send"] = send_map_image_to_feishu(
-                res["png_path"], cfg["feishu"], dry_run=not bool(args.get("confirm", False))
-            )
+            day_entries = [d for d in res.get("days", []) if d.get("png_path")]
+            if day_entries:
+                res["feishu_send"] = send_map_images_to_feishu(
+                    day_entries, cfg["feishu"], dry_run=not bool(args.get("confirm", False))
+                )
+            else:
+                res["feishu_send"] = send_map_image_to_feishu(
+                    res["png_path"], cfg["feishu"], dry_run=not bool(args.get("confirm", False))
+                )
         return res
     if name == "waygo_feishu_sync":
         trip = load_trip(args["trip_id"])

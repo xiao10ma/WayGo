@@ -78,10 +78,10 @@ python3 scripts/waygo.py profile show
      - 按单向顺路/环线排每日顺序（例如“高门进、低门下顺逛老街”），尽量不走回头路；调用 `waygo.py map` 时脚本也会自动做同日折返检测并给出优化顺序提示。
   2. **交叉验证去噪**：小红书挖近期新玩法/机位/避雷帖（优先近 3~6 个月，主动过滤软广）+ 大众点评/高德（国内）或 Google Maps（境外）核验真实评分、营业时间、闭馆日与通勤时间。
   3. **双层错峰 + 同伴画像**：落实日期大错峰与景点/餐厅微观错峰（反常规动线、热门店线上取号时间）；按 `solo / couple / parents / kids / commando` 调整步行强度与午休缓冲。
-  4. **一键生成动线可视化地图（HTML + 高清 PNG 截图）并可发飞书**：
-     - 把包含 `station/airport → hotel → spot/food → hotel → station` 的完整动线导入行程后，直接调用内置地图模板生成带编号顺序（①→②→③…）、车站/酒店图标与站点距离的地图截图：
-       `python3 scripts/waygo.py map --trip <trip_id>`（或 `--file stops.json`）
-     - 若用户已绑定飞书，可将地图 PNG 直接推送到飞书供手机随时查看（须先确认再加 `--confirm`）：
+  4. **按天生成动线可视化地图（默认每天一张高清 PNG）并可按天直发飞书**：
+     - 把包含 `station/airport → hotel → spot/food → hotel → station` 的完整动线导入行程后，直接调用内置地图模板——**默认按每天一张独立地图生成**（Day 1 一张、Day 2 一张……每张独立从 ① 开始编号、聚焦当天核心片区，避免多天路线重叠混乱）：
+       `python3 scripts/waygo.py map --trip <trip_id>`（或 `--file stops.json`；加 `--day 1` 可单出某天）
+     - 若用户已绑定飞书，可将每天的地图 PNG 按天依次推送到飞书供手机随时对照查看（须先确认再加 `--confirm`）：
        `python3 scripts/waygo.py map --trip <trip_id> --send-feishu --confirm`
   5. **天气 & 雨天 Plan B & 打包清单**：
      - 若此前尚未查天气，或日期有变动，执行 `python3 scripts/waygo.py weather --trip <trip_id>`；如新查到下雨且用户尚未确认保留原日期，必须先触发「下雨先确认是否改期」流程，展示附近几天天气并给出改期选项后再定稿。
