@@ -30,6 +30,7 @@ import zlib
 from pathlib import Path
 from typing import Any
 
+from .fare_rules import metro_pair, taxi_reference
 from .storage import format_item_time, get_waygo_home, load_config, resolve_planning_style, trip_path
 
 TEMPLATE_PATH = Path(__file__).resolve().parent.parent.parent / "assets" / "route-map-template.html"
@@ -415,8 +416,17 @@ def transfer_route(city: str, origin: str, destination: str, scope: str = "domes
     leg = fetch_route_leg(a, b, distance, domestic, key, max_distance_km=150.0)
     if not leg or not leg.get("duration_min") or not leg.get("distance_km"):
         raise ValueError("无法核实接驳路线，请核对起终点或手动提供接驳时间。")
+    refs = {}
+    if domestic:
+        metro = metro_pair(city, origin, destination)
+        if metro:
+            refs["metro_reference"] = metro
+        if leg["mode"] == "driving":
+            meter = taxi_reference(city, a, b, leg["distance_km"])
+            if meter:
+                refs["taxi_reference"] = meter
     return {
-        "origin": origin, "destination": destination, "mode": leg["mode"], "source": leg["source"],
+        **refs, "origin": origin, "destination": destination, "mode": leg["mode"], "source": leg["source"],
         "distance_km": leg["distance_km"], "minutes": leg["duration_min"],
         "cash": 0 if leg["mode"] == "walking" else None,
         "notes": "路线估时，不含候车、安检和实时拥堵。车费请按实际报价补充。",

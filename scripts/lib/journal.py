@@ -11,12 +11,14 @@ from __future__ import annotations
 import json
 import re
 import subprocess
+import tempfile
+import time
 from pathlib import Path
 from typing import Any
 
 from .deeplinks import build_stop_nav_links
 from .photos import enrich_stops_with_photos
-from .pricing import compare_quotes
+from .pricing import compare_quotes, selected_budget
 from .routemap import (
     _find_headless_browser,
     _render_fallback_png,
@@ -38,6 +40,7 @@ _COMPANION_LABELS: dict[str, str] = {
     "parents": "带父母慢游",
     "kids": "亲子出游",
     "friends": "朋友结伴",
+    "group": "多人同行",
     "commando": "高效特种兵",
 }
 
@@ -66,66 +69,66 @@ def _estimate_poster_height(day: dict[str, Any]) -> int:
     return max(860, min(6400, h))
 
 
-def _measure_poster_height(browser: str, html_path: Path, fallback_height: int) -> int:
-    """Ask headless Chrome to render the poster DOM and return exact `.app-shell` height."""
-    url = html_path.resolve().as_uri()
-    cmd = [
-        browser,
-        "--headless=new",
-        "--disable-gpu",
-        "--window-size=430,2400",
-        "--virtual-time-budget=2500",
-        "--dump-dom",
-        url,
-    ]
-    try:
-        res = subprocess.run(cmd, stdout=subprocess.PIPE, stderr=subprocess.PIPE, timeout=18, text=True)
-        if res.returncode == 0 and res.stdout:
-            m = _POSTER_HEIGHT_RE.search(res.stdout)
-            if m:
-                measured = int(m.group(1))
-                return max(860, min(6800, measured))
-    except (OSError, subprocess.TimeoutExpired, ValueError):
-        pass
-    return fallback_height
+def _render_file(cmd: list[str], target: Path, *, png: bool, timeout: int) -> bool:
+    """Chrome can leave helpers running after writing the complete DOM or PNG."""
+    end = time.monotonic() + timeout
+    suffix = bytes.fromhex("0000000049454e44ae426082") if png else b"</html>"
+    with target.with_suffix(".stdout").open("wb") as output:
+        proc = subprocess.Popen(cmd, stdout=output, stderr=subprocess.DEVNULL, stdin=subprocess.DEVNULL)
+        try:
+            while True:
+                done = proc.poll() is not None
+                path = target if png else Path(output.name)
+                if path.exists() and path.stat().st_size > 256:
+                    with path.open("rb") as stream:
+                        if not png or stream.read(8) == b"\x89PNG\r\n\x1a\n":
+                            stream.seek(-64, 2)
+                            tail = stream.read()
+                            if (tail if png else tail.rstrip()).endswith(suffix):
+                                return True
+                if done or time.monotonic() >= end:
+                    return False
+                time.sleep(0.1)
+        finally:
+            if proc.poll() is None:
+                proc.terminate()
+                try:
+                    proc.wait(timeout=1)
+                except subprocess.TimeoutExpired:
+                    proc.kill()
+                    proc.wait()
 
 
 def capture_vertical_poster_png(
-    html_path: Path,
-    png_path: Path,
-    *,
-    width: int = 430,
-    estimated_height: int = 1600,
+    html_path: Path, png_path: Path, *, width: int = 430, estimated_height: int = 1600,
 ) -> tuple[bool, str]:
-    """Capture a crisp 2x Retina vertical mobile journal poster PNG via headless Chrome/Edge."""
+    """Only accept fresh, complete output from a private headless profile."""
     browser = _find_headless_browser()
     if not browser:
         return False, "未检测到本机 Chrome/Edge/Chromium，已降级为纯 Python 路线图。"
-
-    height = _measure_poster_height(browser, html_path, fallback_height=estimated_height)
-    png_path.parent.mkdir(parents=True, exist_ok=True)
-    url = html_path.resolve().as_uri()
-    cmd = [
-        browser,
-        "--headless=new",
-        "--disable-gpu",
-        "--hide-scrollbars",
-        f"--window-size={width},{height}",
-        "--force-device-scale-factor=2",
-        "--virtual-time-budget=8000",
-        f"--screenshot={png_path.resolve()}",
-        url,
-    ]
     try:
-        res = subprocess.run(cmd, stdout=subprocess.PIPE, stderr=subprocess.PIPE, timeout=30)
-        if res.returncode == 0 and png_path.exists() and png_path.stat().st_size > 2000:
-            return True, f"chrome_headless_poster ({Path(browser).name}, {width}x{height}@2x)"
-        cmd[1] = "--headless"
-        res2 = subprocess.run(cmd, stdout=subprocess.PIPE, stderr=subprocess.PIPE, timeout=30)
-        if res2.returncode == 0 and png_path.exists() and png_path.stat().st_size > 2000:
-            return True, f"chrome_headless_legacy_poster ({Path(browser).name}, {width}x{height}@2x)"
-        return False, f"海报截图失败 (code={res2.returncode})"
-    except (OSError, subprocess.TimeoutExpired) as exc:
+        png_path.parent.mkdir(parents=True, exist_ok=True)
+        with tempfile.TemporaryDirectory(dir=png_path.parent, ignore_cleanup_errors=True) as temp:
+            work = Path(temp)
+            url = html_path.resolve().as_uri()
+            flags = ["--disable-gpu", "--no-first-run", "--no-default-browser-check", "--disable-background-networking"]
+            measure = [browser, "--headless=new", *flags, f"--user-data-dir={work / 'measure'}",
+                       f"--window-size={width},2400", "--virtual-time-budget=2500", "--dump-dom", url]
+            height = estimated_height
+            if _render_file(measure, work / "page", png=False, timeout=18):
+                match = _POSTER_HEIGHT_RE.search((work / "page.stdout").read_text(encoding="utf-8"))
+                if match:
+                    height = max(860, min(6800, int(match.group(1))))
+            for mode in ("--headless=new", "--headless"):
+                target = work / ("poster.png" if mode.endswith("new") else "legacy.png")
+                cmd = [browser, mode, *flags, f"--user-data-dir={work / target.stem}",
+                       "--hide-scrollbars", f"--window-size={width},{height}", "--force-device-scale-factor=2",
+                       "--virtual-time-budget=8000", f"--screenshot={target}", url]
+                if _render_file(cmd, target, png=True, timeout=30):
+                    target.replace(png_path)
+                    return True, f"chrome_headless_poster ({Path(browser).name}, {width}x{height}@2x)"
+        return False, "浏览器未生成完整海报"
+    except (OSError, ValueError) as exc:
         return False, f"海报截图异常：{exc}"
 
 
@@ -218,6 +221,7 @@ def _build_journal_payload(
                 "theme": day_theme,
                 "day_label": day_label,
                 "plan_b": str(itin_day.get("plan_b") or ""),
+                "warning": str(itin_day.get("warning") or ""),
                 "cover_photo_src": day_cover or photo_summary.get("cover_photo_src", ""),
                 "stops": day_stops,
             }
@@ -239,6 +243,7 @@ def _build_journal_payload(
         "use_amap_tiles": scope == "domestic",
         "companion_label": f"{comp_zh}（{travelers}）",
         "budget_cny": trip.get("budget_cny"),
+        "selected_budget": selected_budget(trip),
         "hotel_anchor": hotel_anchor,
         "day_count": len(days_payload),
         "cover_photo_src": photo_summary.get("cover_photo_src", ""),
@@ -304,6 +309,9 @@ def render_trip_journal(
             if ok:
                 png_path_str = str(poster_png)
                 engine = eng
+            elif not any("map_lat" in stop for stop in day["stops"]):
+                engine = "text_only"
+                warnings.append(f"第 {d_idx} 天缺少截图工具或截图失败，且没有坐标。请直接展示当日行程。")
             else:
                 _render_fallback_png(day["stops"], poster_png, width=860, height=1120)
                 png_path_str = str(poster_png)

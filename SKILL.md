@@ -22,7 +22,12 @@ WayGo 覆盖「灵感拍板 → 跨平台透明比价 → 社媒去噪与错峰�
 3. `confirm_dates` 先问改期。正常时先给 `plans[recommended]`（从 0 开始），再简述其他不同选项。说清起降或到站时间、税费来源、可游玩时间和预算缺口。查看 `warnings` 和 `sources`，未拿到火车或机票就说明覆盖限制。没查到合适房型时继续用交通草案。超预算只说明差额和调整办法。
 4. 多人同时展示全员和人均。用 `cash.per_person_subtotal` 表示人均小计，`cash.per_person_total` 表示人均全程。不得把全员价再乘人数。`cash.subtotal` 只能说已计小计，估算的接驳另标。余额或总价为空就不报数，`play_upper_min` 是上限。地点尚未核实时不能保证酒店顺路。全部结果直接在对话中呈现。预订、持久化和飞书同步另行确认。
 
+5. 在对话里按天展示 `plans[i].itinerary`。出发、抵达是报价时刻，`stops_source=suggestion` 是游览建议。其他城市、需要指定景点或偏好时，由 Agent 按用户意图选取公共地点，能查地图时先核对，再通过 `days[].stops` 和 `plan_b` 传入。看到 `needs_stops` 或 `unscheduled_stops` 要说明空档和冲突，不得把它们当作已安排。
+6. 用户想保留某一方案时，调用本地 `waygo_apply_plan`，使用当前会话返回的 `decision_id` 和用户选中的 `plan_index`（从 0 开始，第二个是 1）。默认预览。明确同意保存才用 `confirm=true`，无需重新录入价格。若报价已过期，先重查并请用户核对变化。直接展示每日行程及可用的手账图，无需用户打开 HTML。飞书使用返回的 `feishu_preview` 预览，明确同意发送后另调 `waygo_feishu_sync`。仅有 HTTP 能力时直接在对话里交付行程。[详细流程](references/domestic-search.md#确认方案与生成行程)
+
 ### 公交、地铁和打车费用
+
+- 杭州指定地铁站对的 `metro_reference` 仅为普通票参考，班次未核实。仅当有实际路线里程时才可引用 `taxi_reference`，明确是普通巡游车白天里程部分，等候及附加费另计。`taxi_distance_scenario.subtotal_with_distance` 已含里程部分，不重复相加，不称为网约车实价。
 
 - 仅使用已获授权的来源。高德公交结果中的 `taxi_alternative` 是同路线的出租车估价，未计入小计，不能再叠加到公交票价上。用户限制免费来源时，保持开源模式，勿自动使用其他凭证。
 - 用户已接入并选择地图或打车工具时，可按[外部估价规则](references/domestic-search.md#外部估价)将本次匹配的费用带入接驳或每日交通，标记 `estimate_source`。按人和整车区分，起终点、币种、时间或价格不明则保持缺项。只查价，不调用叫车、下单、改签、付费或取消工具。

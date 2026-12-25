@@ -42,3 +42,24 @@ class LocationTests(unittest.TestCase):
                 self.assertNotIn("dist_to_next_km", stops[0])
                 self.assertNotIn("dist_to_next_km", stops[1])
                 self.assertGreater(stops[2]["dist_to_next_km"], 0)
+
+    def test_missing_browser_does_not_export_empty_map_as_poster(self):
+        trip = {"trip_id": "text", "destination": "杭州", "planning_style": "j",
+                "itinerary": [{"items": [{"title": "断桥残雪"}]}]}
+        with patch.object(journal, "_find_headless_browser", return_value=None):
+            res = journal.render_trip_journal(trip, allow_network_geocode=False, allow_network_photos=False)
+        self.assertEqual(res["poster_png_paths"], [])
+        self.assertEqual(res["posters"][0]["png_engine"], "text_only")
+
+    def test_waits_for_complete_image_not_browser_shutdown(self):
+        with tempfile.TemporaryDirectory() as temp:
+            path = Path(temp) / "test.png"
+            script = """import sys,time
+from pathlib import Path
+Path(sys.argv[1]).write_bytes(bytes.fromhex("89504e470d0a1a0a") + bytes(512) + bytes.fromhex(sys.argv[2]))
+time.sleep(10)
+"""
+            cmd = [sys.executable, "-S", "-c", script, str(path)]
+            self.assertTrue(journal._render_file(cmd + ["0000000049454e44ae426082"], path, png=True, timeout=2))
+            path.unlink()
+            self.assertFalse(journal._render_file(cmd + ["0000000049454e44"], path, png=True, timeout=0.3))

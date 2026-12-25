@@ -469,6 +469,8 @@ def quick_search(request: dict[str, Any], *, sources: frozenset[str] = SOURCES, 
     result.update(status="results" if rows else "no_verified_prices", checked_at=now_iso(),
                   recommendation=recommendation, quotes=shortlist, offers_checked=len(rows),
                   warnings=compare_quotes(shortlist)["warnings"] if kind == "hotel" else _warnings(rows))
+    if result.get("rejected_prices"):
+        result["warnings"].append("已剔除金额、人数或币种不一致的报价。")
     if result.get("room_offers"):
         result["warnings"].append("TourMind 房费为整段住宿的房型报价，含税情况及支付费用待核，单列展示。")
         if not rows:

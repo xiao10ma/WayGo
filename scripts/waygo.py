@@ -42,6 +42,7 @@ from lib.pricing import (
     render_comparison_markdown,
 )
 from lib import decision
+from lib.apply_plan import apply_plan
 from lib.quick import QUICK_FIELDS, quick_search
 from lib.rail import rail_configured, train_quotes
 from lib.rail12306 import merge_quotes_into_trip, query_12306_trains
@@ -274,6 +275,11 @@ def cmd_quick(args: argparse.Namespace) -> None:
 
 def cmd_decide(args: argparse.Namespace) -> None:
     _emit(decision.decide_trip({k: getattr(args, k) for k in decision.FIELDS if getattr(args, k) is not None}))
+
+
+def cmd_apply_plan(args: argparse.Namespace) -> None:
+    result = json.load(sys.stdin) if args.file == "-" else _read_json_arg(args.file, None)
+    _emit(apply_plan(result, args.plan_index, confirm=args.confirm, posters=not args.no_poster))
 
 
 def cmd_domestic(args: argparse.Namespace) -> None:
@@ -929,6 +935,13 @@ def build_parser() -> argparse.ArgumentParser:
             options["choices"] = spec.get("enum")
         decide.add_argument("--" + flag, **options)
     decide.set_defaults(func=cmd_decide)
+
+    apply = sub.add_parser("apply-plan", help="预览或确认选中的往返方案，生成本地行程和手账")
+    apply.add_argument("--file", required=True, help="本次 decide 原始输出，- 表示标准输入")
+    apply.add_argument("--plan-index", required=True, type=int, help="方案序号，从 0 开始")
+    apply.add_argument("--confirm", action="store_true", help="用户确认后新建行程，不发送飞书")
+    apply.add_argument("--no-poster", action="store_true", help="仅生成本地手账页面，跳过 PNG")
+    apply.set_defaults(func=cmd_apply_plan)
 
     quick = sub.add_parser("quick", help="免配置查天气、余票和机票，比较含接驳和机建燃油的总价或耗时")
     quick.add_argument("--guide-topic")

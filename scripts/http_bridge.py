@@ -75,7 +75,7 @@ def build_openapi_spec(server_url: str = "https://your-waygo-host.example.com", 
         "paths": {
             "/api/decide": _search_schema(
                 "decideTrip", "Plan a domestic round trip for 1–9 adults. Show group and per-person amounts. Respect confirm_dates. Confirm hotel preferences "
-                "before searching stays. Never invent fees or call a subtotal a total.",
+                "before searching stays. Return the selected itinerary in chat. No persistence. Never invent fees or call a subtotal a total.",
                 decision.FIELDS, decision.REQUIRED,
             ),
             "/api/quick": _search_schema(

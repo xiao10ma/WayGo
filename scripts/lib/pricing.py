@@ -60,6 +60,19 @@ def save_live_batches(trip: dict[str, Any], batches: dict[str, list[dict]]) -> N
     save_trip(trip)
 
 
+def selected_budget(trip: dict[str, Any]) -> str:
+    """A past whole-trip snapshot is distinct from any new single-leg searches."""
+    selected = trip.get("selected_plan") or {}
+    if not selected or any(selected.get(k) != trip.get(k) for k in ("origin", "destination", "start_date", "end_date")):
+        return ""
+    cash = selected["cash"]
+    label = "已计小计" if cash["missing"] else "计划费用"
+    estimate = "，含估算" if cash["includes_estimates"] else ""
+    missing = f"，另有 {len(cash['missing'])} 项待核" if cash["missing"] else ""
+    return (f"选定时全员{label} ¥{cash['subtotal']:.2f}，人均 ¥{cash['per_person_subtotal']:.2f}"
+            f"{estimate}{missing}。查询于 {selected['checked_at']}，未预订。")
+
+
 def current_quotes(trip: dict[str, Any]) -> list[dict[str, Any]]:
     """Keep older automatic quotes on disk but do not reuse them after a route/date change."""
     return [

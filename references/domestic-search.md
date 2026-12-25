@@ -33,6 +33,23 @@ MCP 调用 `waygo_decide_trip`，HTTP 调用 `POST /api/decide`，命令行示�
 - 每天按 09:00 至 20:00 计算，首日扣除抵达和进城耗时，末日预留接驳及进站时间。缺时间只给上限 `play_upper_min`。`other_budget` 只用于明确的餐饮、门票等其他开支合计。未给出的金额保留未知。`cash.missing` 非空时 `planned_total` 和 `remaining` 为空。接驳估算单列，含估算的小计不能作为实际支付凭证。
 - `status` 可为 `confirm_dates`、`no_round_trip`、`transport_only`、`options` 或 `over_budget`。超支时 `closest` 只解释差额。用 `sources`、`coverage` 和 `excluded` 检查缺失与排除原因。HTTP 只启用服务端允许的来源。
 
+## 确认方案与生成行程
+
+`plans[i].itinerary` 随往返结果直接返回。优先展示 `recommended` 指向的方案。使用 `days[].stops` 指定游览顺序时，可用同日的 `plan_b` 填一个室内地点。没有指定动线或每日开支时，杭州、北京、上海、成都、广州、深圳会根据首尾日余量选用本地建议。每站暂留 90 分钟，首尾日另留一小时机动。没有核实接驳时间时只给顺序。景点开放、门票、酒店位置均需另外核实。其他城市或超出内置建议的天数由 Agent 提供地点，空档保留为自由安排。
+
+- 本地 MCP 在当前进程内记住最近 8 次有效查询，最多允许使用 30 分钟。先将本次的 `decision_id` 和选定下标 `plan_index` 交给 `waygo_apply_plan` 预览。用户同意保存后再传 `confirm=true`。会话丢失或过期时重查，不能把新报价当作原方案。只读 HTTP 接口不提供存档工具。
+- 只有 CLI 时，Agent 可保留本次 `decide` 的原始 JSON 输出，用标准输入交给 `python3 scripts/waygo.py apply-plan --file - --plan-index 0` 预览第一项。获得确认后传入同一份结果，追加 `--confirm`。只使用自己查询得到的结果。摘要用于发现误改，不能证明外部文件真实。
+- 确认后新建本地行程。重复保存相同快照的相同选项时会返回已有行程编号，避免覆盖手动编辑。原始报价和缺项保存在 `selected_plan`，不把去程与回程当作互相竞争的单程票。用 `waygo_trip_get` 或 `trip show --trip <行程编号>` 查看。
+- 默认不联网补照片或定位。缺坐标时按顺序显示。安装 Chrome、Edge 或 Chromium 可自动导出每日 PNG，缺少截图工具时直接展示行程文本。`posters=false` 或 `--no-poster` 可跳过截图。需要实拍与在线地图时，另按授权运行 `journal --trip <行程编号> --no-feishu`。生成失败仍保留行程。飞书只生成预览，确认后另行同步。
+
+## 杭州交通参考费用
+
+公开参考价核对于 2026-12-25，均以人民币计算。
+
+- [定安路至火车东站](https://hz.bendibao.com/ditie/hc/dinganlu_huochedongzhan.shtml)按普通票每人 4 元，[萧山国际机场至定安路](https://hk.trip.com/transport/metro/hangzhou-line-1.html)每人 7 元。往返决策只在保守的日间时段使用参考接驳，不推断到酒店的费用。指定其他地点、选择打车或超出范围时不套用。免密钥查询可用 `map_provider=open` 和 `transfer_mode=transit` 匹配上述站对。只知道价格时不补首末班或耗时。
+- [杭州市区巡游出租车运价通知](https://zfgb.hangzhou.gov.cn/11/105220253/t121220253054/519507.shtml)给出普通车白天计价规则。仅在杭州部分城区和机场范围、取得驾车路线里程后提供参考。3 公里内 13 元，超出部分每公里 2.5 元，超过 10 公里的部分每公里再加 1.25 元，每车四舍五入到元。未计低速等候、夜间、春节、通行、燃油及特殊车型等费用。
+- 用 `map_provider=open`、`transfer_mode=taxi` 及明确公共地标时，`cash.taxi_distance_scenario` 可展示里程部分与原小计相加后的金额。不会改变主排名或消除缺项。该金额不能用作滴滴实时订单价。票价、税费、人数或币种互相矛盾的报价会在排名前剔除。
+
 ## 免 Key 地图
 
 同一条请求可完成多人比价和公共地标间的路线查询。日期替换为实际出游日期。

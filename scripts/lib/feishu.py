@@ -22,7 +22,7 @@ from typing import Any
 
 from .deeplinks import build_stop_nav_links
 from .photos import is_xiaohongshu_post_url, normalize_xhs_post_url, resolve_stop_xhs_post
-from .pricing import compare_quotes, current_quotes
+from .pricing import compare_quotes, current_quotes, selected_budget
 from .storage import format_item_time, resolve_planning_style
 
 
@@ -636,6 +636,7 @@ _COMPANION_LABELS: dict[str, str] = {
     "parents": "带父母",
     "kids": "亲子游",
     "friends": "朋友结伴",
+    "group": "多人同行",
     "commando": "特种兵",
 }
 
@@ -854,6 +855,9 @@ def build_rich_doc_spec(
             ]
         ),
     ]
+    budget_note = selected_budget(trip)
+    if budget_note:
+        overview_blocks.append(_doc_text_block([_doc_run(budget_note)]))
     if hotel_anchor:
         hotel_nav = build_stop_nav_links(hotel_anchor, place=hotel_anchor, city=dest, scope=scope)
         nav_link_count += 1
@@ -1332,6 +1336,9 @@ def build_trip_card(
         f"**同行与预算**：{comp_zh}｜成员 {', '.join(trip.get('travelers') or ['我'])}"
         + (f"｜总预算 ¥{trip['budget_cny']:.0f}" if trip.get("budget_cny") else ""),
     ]
+    budget_note = selected_budget(trip)
+    if budget_note:
+        summary_lines.append(budget_note)
     if hotel_anchor:
         summary_lines.append(f"**住宿锚点**：{hotel_anchor}")
     if cheapest and cheapest["mode"] != "hotel":

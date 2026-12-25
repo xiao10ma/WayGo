@@ -120,7 +120,7 @@ def _available_quotes(
                 raise ValueError("Invalid train duration")
             quotes[key] = {
                 "id": key, "source": source, "checked_at": checked_at,
-                "label": f"{code} {origin}→{dest} {seat}（单人）",
+                "number": code, "label": f"{code} {origin}→{dest} {seat}（单人）",
                 "from_stop": origin, "to_stop": dest,
                 "main_leg_min": 60 * int(duration[1]) + int(duration[2]),
                 "platform": "12306", "mode": "train",

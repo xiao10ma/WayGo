@@ -12,6 +12,7 @@ from .deeplinks import CITY_META
 from .fare_rules import metro_pair
 from .options import build_plans
 from .storage import now_iso
+from .trip_draft import build_itinerary, snapshot_id
 from .transport_cost import ESTIMATE_SOURCE, validate_estimate
 
 REQUIRED = ["origin", "destination", "start_date", "end_date"]
@@ -21,6 +22,7 @@ _DAY = {"date": {"type": "string", "format": "date"},
         "estimate_source": ESTIMATE_SOURCE,
         "mode": {"type": "string", "enum": ["walking", "driving"],
                  "description": "Only with map_provider=open and public stops. Defaults to driving, price unknown."},
+        "plan_b": {"type": "string", "maxLength": 80, "description": "Indoor alternative for this day."},
         "stops": {"type": "array", "minItems": 2, "maxItems": 7,
                   "items": {"type": "string", "maxLength": 80}},
         "commute_min": {"type": "integer", "minimum": 0, "maximum": 1440}, "cash": _MONEY}
@@ -121,6 +123,8 @@ def _queries(req):
         if "mode" in day and (req.get("map_provider") != "open" or "stops" not in day
                               or day["mode"] not in _DAY["mode"]["enum"]):
             raise ValueError("仅在开源地图模式下可为每日地标指定步行或驾车。")
+        if "plan_b" in day and ("stops" not in day or not _text(day["plan_b"], 80)):
+            raise ValueError("请将雨天备选与当天计划地点一起提供。")
         if "stops" in day:
             stops = day["stops"]
             if ({"cash", "commute_min"} & day.keys() or not isinstance(stops, list) or not 2 <= len(stops) <= 7
@@ -220,4 +224,10 @@ def decide_trip(request, *, sources=quick.SOURCES):
             result["warnings"].append(label + "未查到机票，不能据此判断火车更划算。")
         if feeds[name].get("rail_release_date"):
             result.setdefault("rail_release_dates", {})[name] = feeds[name]["rail_release_date"]
-    return {**result, **build_plans(request, feeds, days)}
+    result.update(build_plans(request, feeds, days))
+    for plan in result["plans"]:
+        plan["itinerary"] = build_itinerary(result, plan)
+    if result["plans"]:
+        result["warnings"].append("行程为建议，未预订。请核对景点开放、预约、门票与酒店位置。")
+        result["decision_id"] = snapshot_id(result)
+    return result

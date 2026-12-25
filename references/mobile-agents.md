@@ -67,6 +67,7 @@ WayGo 原生遵循「**一套核心逻辑，三种通用接入面**」设计：
    | 用途 | MCP 工具 |
    |---|---|
    | 档案与行程 | `waygo_status`、`waygo_profile_get`、`waygo_profile_update`、`waygo_trip_create`、`waygo_trip_list`、`waygo_trip_get`、`waygo_trip_update`、`waygo_trip_itinerary_patch` |
+   | 往返决策和本地存档 | `waygo_decide_trip`、`waygo_apply_plan`（[预览和确认流程](domestic-search.md#确认方案与生成行程)） |
    | 查价与错峰 | `waygo_quick_search`、`waygo_domestic_search`、`waygo_travel_guides`、`waygo_generate_links`、`waygo_12306_query`、`waygo_train_quotes`、`waygo_flight_quotes`、`waygo_hotel_quotes`、`waygo_compare_quotes`、`waygo_compare_offpeak` |
    | 天气、提醒与复查 | `waygo_check_weather`、`waygo_generate_reminders`、`waygo_generate_checklist`、`waygo_monitor_trip` |
    | 地图 | `waygo_amap_poi`、`waygo_amap_route`、`waygo_geocode_place`、`waygo_transfer_route`、`waygo_render_route_map` |
