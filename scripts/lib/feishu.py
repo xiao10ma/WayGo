@@ -170,6 +170,13 @@ class FeishuClient:
                 parsed = json.loads(resp.read().decode("utf-8"))
         except urllib.error.HTTPError as exc:
             detail = exc.read().decode("utf-8", errors="replace")
+            if '"code":234007' in detail or "App does not enable bot feature" in detail:
+                console = "https://open.larksuite.com" if "larksuite" in self.base_url else "https://open.feishu.cn"
+                raise FeishuError(
+                    f"飞书应用尚未激活机器人能力（code=234007，常见原因：所在企业/学校租户把初始 1.0.0 版本卡在「待管理员审批」）。"
+                    f"请运行 `waygo.py feishu-auth check` 查看审批状态，或打开 {console}/app/{self.app_id}/version 催审/发布，"
+                    f"也可改用个人飞书或免审团队重新授权。"
+                ) from exc
             raise FeishuError(f"Feishu HTTP {exc.code} on POST /open-apis/im/v1/images: {detail}") from exc
         except (urllib.error.URLError, TimeoutError) as exc:
             raise FeishuError(f"Feishu network error uploading image: {exc}") from exc
@@ -475,7 +482,7 @@ class FeishuClient:
                 except FeishuError as exc:
                     warnings.append(
                         f"云文档内嵌地图图片跳过（{op.get('label', '动线图')}，卡片中仍会展示大图；"
-                        f"重新扫码绑定或开通 drive:file:upload 即可文档内嵌）：{exc}"
+                        f"重新授权或开通 docs:document.media:upload 即可文档内嵌）：{exc}"
                     )
 
         _flush()

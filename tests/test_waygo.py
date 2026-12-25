@@ -726,7 +726,7 @@ class WayGoTestSuite(unittest.TestCase):
         # Verify QR registration URL with 13 scopes still fits inside 450-char QR payload budget
         qr_url = feishu_auth.decorate_registration_url("https://open.feishu.cn/page/launcher?user_code=ABCD-1234")
         self.assertLessEqual(len(qr_url), 450)
-        self.assertIn("drive:file:upload", feishu_auth.WAYGO_FEISHU_ADDONS["scopes"]["tenant"])
+        self.assertIn("docs:document.media:upload", feishu_auth.WAYGO_FEISHU_ADDONS["scopes"]["tenant"])
         self.assertIn("docx:document:readonly", feishu_auth.WAYGO_FEISHU_ADDONS["scopes"]["tenant"])
 
     def test_mcp_server_protocol_and_http_bridge_openapi(self) -> None:
@@ -871,6 +871,21 @@ class WayGoTestSuite(unittest.TestCase):
         with (
             mock.patch.object(feishu_auth, "_post_form", side_effect=responses),
             mock.patch.object(feishu_auth, "_open_url_in_browser", return_value=(True, "mock_open")) as m_open,
+            mock.patch.object(
+                feishu_auth,
+                "inspect_feishu_bot_status",
+                return_value={
+                    "checked": True,
+                    "bot_enabled": True,
+                    "bot_activate_status": 2,
+                    "pending_audit": False,
+                    "has_im_resource": True,
+                    "has_doc_media_upload": True,
+                    "developer_console_url": "https://open.feishu.cn/app/cli_a1b2c3d4e5/version",
+                    "bot_settings_url": "https://open.feishu.cn/app/cli_a1b2c3d4e5/bot",
+                    "hint": "机器人能力已上线激活",
+                },
+            ),
         ):
             started = feishu_auth.begin_qr_registration()
             self.assertTrue(started["ok"])

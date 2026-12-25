@@ -55,7 +55,9 @@ OPENAPI_ORIGINS: dict[str, str] = {
 DEFAULT_APP_NAME = "WayGo"
 DEFAULT_APP_DESC = "WayGo Travel Copilot"
 
-# Exact fine-grained tenant scopes accepted by Feishu PersonalAgent QR registration
+# Exact fine-grained tenant scopes accepted by Feishu PersonalAgent registration.
+# `preset: True` automatically enables the Bot capability (`ability: {"bot": {}}`),
+# card callbacks (`card.action.trigger`), and base bot messaging scopes on creation.
 # (Note: legacy coarse scopes like `bitable:app`, `docx:document`, `calendar:calendar` are web-only)
 WAYGO_FEISHU_ADDONS: dict[str, Any] = {
     "preset": True,
@@ -70,7 +72,7 @@ WAYGO_FEISHU_ADDONS: dict[str, Any] = {
             "docx:document:create",
             "docx:document:readonly",
             "docx:document:write_only",
-            "drive:file:upload",
+            "docs:document.media:upload",
             "base:app:create",
             "base:table:create",
             "base:record:create",
@@ -422,6 +424,118 @@ def _poll_once(brand_key: str, device_code: str) -> tuple[int, dict[str, Any]]:
     return _post_form(endpoint, {"action": "poll", "device_code": device_code})
 
 
+def inspect_feishu_bot_status(
+    app_id: str,
+    app_secret: str,
+    base_url: str = "https://open.feishu.cn",
+) -> dict[str, Any]:
+    """Probe the newly/currently bound Feishu app to verify Bot activation & audit status.
+
+    Detects the common enterprise/campus tenant trap where `PersonalAgent` creates
+    v1.0.0 with Bot capability already attached (`ability: {"bot": {}}`), yet the
+    tenant requires admin approval so `bot.activate_status` stays `0` (causing 234007).
+    """
+    origin = base_url.rstrip("/")
+    console_origin = "https://open.larksuite.com" if "larksuite" in origin else "https://open.feishu.cn"
+    result: dict[str, Any] = {
+        "checked": False,
+        "bot_enabled": False,
+        "bot_activate_status": None,
+        "pending_audit": False,
+        "has_im_resource": False,
+        "has_doc_media_upload": False,
+        "developer_console_url": f"{console_origin}/app/{app_id}/version" if app_id else f"{console_origin}/app",
+        "bot_settings_url": f"{console_origin}/app/{app_id}/bot" if app_id else f"{console_origin}/app",
+        "hint": "",
+    }
+    if not app_id or not app_secret:
+        result["hint"] = "尚未配置飞书凭证。"
+        return result
+
+    try:
+        tok_req = urllib.request.Request(
+            f"{origin}/open-apis/auth/v3/tenant_access_token/internal",
+            data=json.dumps({"app_id": app_id, "app_secret": app_secret}).encode("utf-8"),
+            headers={"Content-Type": "application/json; charset=utf-8"},
+            method="POST",
+        )
+        with urllib.request.urlopen(tok_req, timeout=8) as resp:
+            tok_data = json.loads(resp.read().decode("utf-8"))
+        token = str(tok_data.get("tenant_access_token") or "")
+        if not token:
+            return result
+    except Exception:
+        return result
+
+    headers = {"Authorization": f"Bearer {token}"}
+    result["checked"] = True
+
+    # 1. Check /open-apis/bot/v3/info -> activate_status (2 == enabled, 0 == pending install/publish)
+    try:
+        req_bot = urllib.request.Request(f"{origin}/open-apis/bot/v3/info", headers=headers, method="GET")
+        with urllib.request.urlopen(req_bot, timeout=8) as resp:
+            bot_data = json.loads(resp.read().decode("utf-8"))
+        bot = bot_data.get("bot") or {}
+        if "activate_status" in bot:
+            st = int(bot["activate_status"])
+            result["bot_activate_status"] = st
+            result["bot_enabled"] = st == 2
+            result["bot_app_name"] = str(bot.get("app_name") or "")
+    except Exception:
+        pass
+
+    # 2. Check /open-apis/application/v6/applications/{app_id} -> unaudit_version_id & granted scopes
+    try:
+        req_app = urllib.request.Request(
+            f"{origin}/open-apis/application/v6/applications/{app_id}?lang=zh_cn",
+            headers=headers,
+            method="GET",
+        )
+        with urllib.request.urlopen(req_app, timeout=8) as resp:
+            app_data = json.loads(resp.read().decode("utf-8"))
+        app = (app_data.get("data") or {}).get("app") or {}
+        if app.get("unaudit_version_id"):
+            result["pending_audit"] = True
+            result["unaudit_version_id"] = app["unaudit_version_id"]
+        if app.get("online_version_id"):
+            result["online_version_id"] = app["online_version_id"]
+        scopes = {str(s.get("scope") or "") for s in (app.get("scopes") or []) if isinstance(s, dict)}
+        result["has_im_resource"] = "im:resource" in scopes
+        result["has_doc_media_upload"] = bool(scopes & {"docs:document.media:upload", "drive:drive", "docs:doc"})
+    except Exception:
+        pass
+
+    if result["bot_enabled"]:
+        result["hint"] = "机器人能力已上线激活，可直接发送手机手账海报、交互卡片与云文档。"
+    elif result["pending_audit"]:
+        result["hint"] = (
+            "机器人能力已自动随 1.0.0 版本创建，但当前企业/学校租户开启了应用审核，1.0.0 正在等待管理员审批"
+            "（通过前发图/卡片会触发 234007）。请前往版本管理页催审，或改用个人飞书/免审团队重新授权即可免审秒通："
+            f"{result['developer_console_url']}"
+        )
+    else:
+        result["hint"] = (
+            "机器人能力尚未激活上线（activate_status != 2），请打开开发者后台启用「机器人」能力并发布一个版本："
+            f"{result['bot_settings_url']}"
+        )
+    return result
+
+
+def check_current_feishu_status() -> dict[str, Any]:
+    """Check bot activation, pending audit, and key scopes for the currently configured Feishu app."""
+    cfg = load_config().get("feishu") or {}
+    app_id = str(cfg.get("app_id") or "")
+    app_secret = str(cfg.get("app_secret") or "")
+    base_url = str(cfg.get("base_url") or "https://open.feishu.cn")
+    st = inspect_feishu_bot_status(app_id, app_secret, base_url=base_url)
+    return {
+        "ok": bool(app_id and app_secret and st.get("checked")),
+        "app_id_masked": mask_secret(app_id),
+        "receive_id_type": cfg.get("receive_id_type", ""),
+        **st,
+    }
+
+
 def _persist_credentials(data: dict[str, Any], brand_key: str) -> dict[str, Any]:
     client_id = str(data.get("client_id") or "")
     client_secret = str(data.get("client_secret") or "")
@@ -442,6 +556,15 @@ def _persist_credentials(data: dict[str, Any], brand_key: str) -> dict[str, Any]
     path = save_config(cfg)
     _clear_pending()
 
+    bot_status = inspect_feishu_bot_status(client_id, client_secret, base_url=OPENAPI_ORIGINS[final_brand])
+    if bot_status.get("checked") and not bot_status.get("bot_enabled"):
+        msg = (
+            "飞书授权已保存，但检测到机器人尚未激活上线："
+            + (bot_status.get("hint") or "请在开发者后台启用机器人能力并发布版本。")
+        )
+    else:
+        msg = "飞书授权成功！App ID、App Secret 与个人接收 ID 已直接加密写入本地 600 权限配置文件（已自动附带机器人能力，对话中不回显明文密钥）。"
+
     return {
         "ok": True,
         "status": "authorized",
@@ -451,7 +574,8 @@ def _persist_credentials(data: dict[str, Any], brand_key: str) -> dict[str, Any]
         "receive_id_type": cfg["feishu"]["receive_id_type"],
         "user_open_id_masked": mask_secret(open_id) if open_id else "",
         "config_path": str(path),
-        "message": "飞书扫码授权成功！App ID、App Secret 与个人接收 ID 已直接加密写入本地 600 权限配置文件（对话中不回显明文密钥）。",
+        "bot_status": bot_status,
+        "message": msg,
     }
 
 

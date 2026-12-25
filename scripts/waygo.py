@@ -27,7 +27,7 @@ from lib.feishu import (
     send_map_images_to_feishu,
     sync_trip_to_feishu,
 )
-from lib.feishu_auth import begin_qr_registration, poll_qr_registration
+from lib.feishu_auth import begin_qr_registration, check_current_feishu_status, poll_qr_registration
 from lib.guides import travel_guides
 from lib.itinerary import patch_itinerary
 from lib.journal import (
@@ -746,6 +746,8 @@ def cmd_feishu_auth(args: argparse.Namespace) -> None:
                 timeout_sec=args.timeout,
             )
         )
+    elif args.action == "check":
+        _emit(check_current_feishu_status())
     elif args.action == "qr":
         started = begin_qr_registration(
             brand=args.brand,
@@ -1171,6 +1173,9 @@ def build_parser() -> argparse.ArgumentParser:
     fa_poll.add_argument("--wait", action="store_true")
     fa_poll.add_argument("--timeout", type=int, default=180)
     fa_poll.set_defaults(func=cmd_feishu_auth)
+
+    fa_chk = fa_sub.add_parser("check", help="检测当前飞书应用的机器人激活状态、企业审批状态与关键权限")
+    fa_chk.set_defaults(func=cmd_feishu_auth)
 
     fa_qr = fa_sub.add_parser("qr", help="一步式终端打印飞书二维码（预填全部权限）并等待扫码确认（同 botmux 体验）")
     fa_qr.add_argument("--brand", choices=["feishu", "lark"], default="feishu")
