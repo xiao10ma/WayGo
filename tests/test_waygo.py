@@ -398,11 +398,20 @@ class WayGoTestSuite(unittest.TestCase):
             started = feishu_auth.begin_qr_registration()
             self.assertTrue(started["ok"])
             self.assertEqual(started["user_code"], "ABCD-1234")
+            self.assertTrue(started["scopes_preloaded"])
             self.assertIn("open.feishu.cn/page/launcher", started["verification_uri_complete"])
             self.assertIn("name=WayGo", started["verification_uri_complete"])
-            self.assertLessEqual(len(started["verification_uri_complete"]), 90)
+            self.assertIn("addons=", started["verification_uri_complete"])
+            self.assertIn("createOnly=true", started["verification_uri_complete"])
             self.assertIn("█", started["qr_terminal"])
-            self.assertLessEqual(len(started["qr_terminal"].splitlines()), 20)
+            # Upgrade URL for existing app uses clientID instead of createOnly
+            upg_url = feishu_auth.decorate_registration_url(
+                "https://open.feishu.cn/page/launcher?user_code=ABCD-1234",
+                include_addons=True,
+                app_id="cli_existing",
+            )
+            self.assertIn("clientID=cli_existing", upg_url)
+            self.assertNotIn("createOnly=true", upg_url)
 
             pending = feishu_auth.poll_qr_registration(wait=False)
             self.assertFalse(pending["ok"])

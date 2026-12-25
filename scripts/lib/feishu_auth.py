@@ -42,20 +42,20 @@ OPENAPI_ORIGINS: dict[str, str] = {
 DEFAULT_APP_NAME = "WayGo"
 DEFAULT_APP_DESC = "WayGo Travel Copilot"
 
-# Optional tenant scopes for WayGo (used only when --with-scopes is explicitly requested)
+# Exact fine-grained tenant scopes accepted by Feishu PersonalAgent QR registration
+# (Note: legacy coarse scopes like `bitable:app`, `docx:document`, `calendar:calendar` are web-only)
 WAYGO_FEISHU_ADDONS: dict[str, Any] = {
     "preset": True,
     "scopes": {
         "tenant": [
-            "im:message",
             "im:message:send_as_bot",
             "im:resource",
-            "calendar:calendar",
+            "calendar:calendar:read",
             "calendar:calendar.event:create",
             "calendar:calendar.event:update",
             "calendar:calendar.event:delete",
-            "docx:document",
             "docx:document:create",
+            "docx:document:write_only",
             "base:app:create",
             "base:table:create",
             "base:record:create",
@@ -72,28 +72,38 @@ def _pending_file() -> Path:
 def encode_addons(addons: dict[str, Any]) -> str:
     """Encode Feishu registration addons matching `@larksuiteoapi/node-sdk` (gzip + base64url)."""
     raw = json.dumps(addons, ensure_ascii=False, separators=(",", ":")).encode("utf-8")
-    compressed = gzip.compress(raw, mtime=0)
+    compressed = gzip.compress(raw, compresslevel=9, mtime=0)
     return base64.urlsafe_b64encode(compressed).decode("ascii").rstrip("=")
 
 
 def decorate_registration_url(
     base_verify_url: str,
     app_name: str = DEFAULT_APP_NAME,
-    app_desc: str = DEFAULT_APP_DESC,
-    include_addons: bool = False,
+    include_addons: bool = True,
+    app_id: str = "",
 ) -> str:
-    """Attach compact Feishu preset params (kept short by default so QR stays compact 33x33)."""
+    """Attach Feishu official SDK preset params (`from`, `source`, `tp`, `name`/`clientID`, `addons`).
+
+    - New app: sets `name` + `createOnly=true` + `addons` so all WayGo permissions are
+      granted in the same QR scan (zero manual Developer Console clicks).
+    - Existing app (`app_id` provided): sets `clientID=<app_id>` + `addons` to batch-grant
+      missing scopes to the existing app without creating a duplicate.
+    """
     parsed = urllib.parse.urlsplit(base_verify_url)
     params = urllib.parse.parse_qsl(parsed.query, keep_blank_values=True)
     param_map = dict(params)
-    if app_name:
-        param_map["name"] = app_name
-    if include_addons:
+    if include_addons or app_id:
         param_map["from"] = "sdk"
-        param_map["source"] = "node-sdk/waygo"
+        param_map["source"] = "waygo"
         param_map["tp"] = "sdk"
-        if app_desc:
-            param_map["desc"] = app_desc
+    if app_id:
+        param_map["clientID"] = app_id
+    else:
+        if app_name:
+            param_map["name"] = app_name
+        if include_addons:
+            param_map["createOnly"] = "true"
+    if include_addons:
         param_map["addons"] = encode_addons(WAYGO_FEISHU_ADDONS)
     query = urllib.parse.urlencode(param_map)
     return urllib.parse.urlunsplit((parsed.scheme, parsed.netloc, parsed.path, query, parsed.fragment))
@@ -161,13 +171,15 @@ def _clear_pending() -> None:
 def begin_qr_registration(
     brand: str = "feishu",
     app_name: str = DEFAULT_APP_NAME,
-    app_desc: str = DEFAULT_APP_DESC,
-    include_addons: bool = False,
+    include_addons: bool = True,
+    app_id: str = "",
 ) -> dict[str, Any]:
     """Start Feishu/Lark QR-code app registration (non-blocking).
 
-    Builds a compact 19-line terminal QR code (`qr_terminal`) and stores the
-    temporary device_code under `~/.config/waygo/.pending_feishu_auth.json`.
+    By default (`include_addons=True`), pre-requests all 11 WayGo fine-grained
+    scopes (calendar, docx, base/bitable, bot message & image upload) right during
+    the single QR scan so users don't have to manually configure permissions in
+    Feishu Open Platform. Pass `app_id` to upgrade scopes on an existing app.
     """
     brand_key = "lark" if brand == "lark" else "feishu"
     origin = ACCOUNTS_ORIGINS[brand_key]
@@ -200,8 +212,8 @@ def begin_qr_registration(
     verify_url = decorate_registration_url(
         raw_verify_url,
         app_name=app_name,
-        app_desc=app_desc,
         include_addons=include_addons,
+        app_id=app_id,
     )
     expires_in = int(data.get("expires_in") or data.get("expire_in") or 600)
     interval = int(data.get("interval") or 5)
@@ -216,6 +228,7 @@ def begin_qr_registration(
             "device_code": device_code,
             "user_code": user_code,
             "verification_uri_complete": verify_url,
+            "app_id": app_id,
             "interval": interval,
             "expires_at": int(time.time()) + expires_in,
             "created_at": now_iso(),
@@ -225,13 +238,16 @@ def begin_qr_registration(
     return {
         "ok": True,
         "brand": brand_key,
+        "mode": "upgrade_scopes" if app_id else "create_with_scopes" if include_addons else "create_basic",
+        "scopes_preloaded": include_addons,
         "user_code": user_code,
         "verification_uri_complete": verify_url,
         "qr_terminal": qr_terminal,
         "expires_in_minutes": max(1, round(expires_in / 60)),
         "interval": interval,
         "next_step": (
-            "命令输出已直接打印原样 19 行紧凑二维码；请提示用户扫描上方命令输出中的二维码（或点击备用链接）并在手机飞书确认，"
+            "命令输出已直接打印原样终端二维码（已预填日历/云文档/多维表格/消息与发图权限）；"
+            "请提示用户扫描上方命令输出中的二维码（或点击备用链接）并在手机飞书确认，"
             "严禁由模型在回复正文中重新转抄字符块二维码。用户确认后调用 `feishu-auth poll` 自动加密保存凭证。"
         ),
     }
