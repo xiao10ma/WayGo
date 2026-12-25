@@ -33,23 +33,24 @@ WayGo 不引入 OpenClaw 或后台常驻守护进程，采用 **「飞书日历�
    ```bash
    python3 scripts/waygo.py feishu-auth begin
    ```
-   - 自动通过飞书官方 `addons` 机制在建应用的同时一次性预填 WayGo 所需的 **13 项精细权限**（日历读写/创建更新删除、富媒体云文档创建读写与原地更新、`drive:file:upload` 文档内嵌地图上传、多维表格 `base:app/table/record:create`、机器人发卡片与 `im:resource` 发图），一次确认即可直接同步，无需再去开发者后台手动勾权限与发版本。
+   - 自动通过飞书官方 `addons` 机制在建应用的同时一次性预填 WayGo 所需的 **13 项精细权限**（日历读写/创建更新删除、富媒体云文档创建读写与原地更新、`docs:document.media:upload` 文档内嵌海报/实拍图上传、多维表格 `base:app/table/record:create`、机器人发卡片与 `im:resource` 发图），一次确认即可直接同步，无需再去开发者后台手动勾权限与发版本。
    - **三级引导顺位**：
      1. **默认自动打开网页**：在桌面环境下自动用系统默认浏览器打开飞书官方授权页（`browser_opened: true`），用户在浏览器点一下确认即可（未登录时飞书页面自带官方扫码登录）。
      2. **其次二维码**：同时生成本地高清矢量 SVG 二维码页（`qr_page_path`，授权完成后自动删除）并向 `stderr` 打印终端二维码；若用户更习惯手机飞书直接扫码，可帮用户用浏览器打开 `qr_page_path`，或在真实终端直接运行 `python3 scripts/waygo.py feishu-auth qr` 扫码。**严禁大模型在回复正文里手抄 `█▀▄ ` 字符块二维码**。
      3. **再其次备用链接**：stdout 返回 `verification_uri_complete` 与 `user_code`；展示给用户时请放入**独立纯文本代码块**，避免终端 Markdown 折行把长链接拆断。
-2. **用户确认授权后自动落盘**：
+2. **用户确认授权后自动落盘并校验机器人激活状态**：
    ```bash
    python3 scripts/waygo.py feishu-auth poll
    ```
-   成功后自动把 `app_id`、`app_secret` 与授权人的 `open_id` 写入权限为 `600` 的 `~/.config/waygo/config.json`（仅输出脱敏状态，绝不打印明文密钥），并自动清理临时二维码页。
+   成功后自动把 `app_id`、`app_secret` 与授权人的 `open_id` 写入权限为 `600` 的 `~/.config/waygo/config.json`（仅输出脱敏状态，绝不打印明文密钥），自动清理临时二维码页，并**立即调用 `bot/v3/info` 与应用版本接口自检机器人是否已激活上线**（`bot_status.bot_enabled`）。
+   - **企业/学校租户审批提示**：通过 `PersonalAgent`（`preset: true`）创建的应用**默认已经自动添加了机器人能力（`ability: bot`）**；但如果你的飞书租户开启了应用审批，初始 `1.0.0` 版本会停在「待管理员审批」状态（`pending_audit: true`，通过前发图/卡片会报 `234007`）。此时输出会自动给出开发者后台催审链接，或建议改用**个人飞书账号 / 免审团队**授权即可免审秒通；随时可用 `python3 scripts/waygo.py feishu-auth check` 复查激活状态。
    - 国际版 Lark 租户会自动切换至 `larksuite.com`（也可显式指定 `--brand lark`）。
 
 ### 方式二：手动配置已有飞书自建应用（备选）
 在[飞书开放平台](https://open.feishu.cn/app)创建企业自建应用并启用机器人能力，开通以下最小权限集合（按需勾选）：
 - **机器人卡片与地图发图**：`im:message`、`im:message:send_as_bot`、`im:resource`（用于上传动线地图 PNG 图片）
 - **飞书日历**：`calendar:calendar`、`calendar:calendar.event:create`、`calendar:calendar.event:update`、`calendar:calendar.event:delete`
-- **飞书云文档（含内嵌动线地图）**：`docx:document`、`docx:document:create`、`drive:file:upload`（若旧应用未开 `drive:file:upload`，文档内嵌图会自动优雅降级跳过，卡片仍正常发大图）
+- **飞书云文档（含内嵌实拍手账海报/动线图）**：`docx:document`、`docx:document:create`、`docs:document.media:upload`（若旧应用未开 `docs:document.media:upload`，文档内嵌图会自动优雅降级跳过，卡片仍正常发大图）
 - **飞书多维表格**：`bitable:app`
 
 将凭证写入本地私有配置（权限自动设为 `600`，或直接通过环境变量注入）：
