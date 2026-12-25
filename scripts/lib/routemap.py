@@ -492,6 +492,21 @@ def extract_stops_from_trip(trip: dict[str, Any]) -> list[dict[str, Any]]:
     return stops
 
 
+def _coordinates(point):
+    """Only publish a coordinate pair when both components are usable."""
+    if not isinstance(point, dict):
+        return None
+    try:
+        if any(isinstance(point.get(k), bool) for k in ("lat", "lng")):
+            return None
+        lat, lng = float(point.get("lat")), float(point.get("lng"))
+    except (TypeError, ValueError, OverflowError):
+        return None
+    if -90 <= lat <= 90 and -180 <= lng <= 180:
+        return lat, lng
+    return None
+
+
 def enrich_stops(
     raw_stops: list[dict[str, Any]],
     destination: str = "",
@@ -517,23 +532,25 @@ def enrich_stops(
         stop["day_index"] = int(stop.get("day_index") or 1)
         stop["day_label"] = stop.get("day_label") or f"Day {stop['day_index']}"
 
-        lat = stop.get("lat")
-        lng = stop.get("lng")
+        coords = _coordinates(stop)
+        # Downstream grouping, distance and rendering all use key presence.
+        for field in ("lat", "lng", "map_lat", "map_lng"):
+            stop.pop(field, None)
         coord_sys = stop.get("coord_sys", "wgs84")
 
-        if (lat is None or lng is None) and allow_network_geocode:
+        if coords is None and allow_network_geocode:
             place = stop.get("place") or stop["name"]
             city = stop.get("city") or destination
             geo = geocode_place(place, city=city, scope=scope, amap_key=amap_key, cache=cache)
-            if geo:
-                lat, lng = geo["lat"], geo["lng"]
+            coords = _coordinates(geo)
+            if coords:
                 coord_sys = geo.get("coord_sys", "wgs84")
                 cache_dirty = True
-            else:
-                warnings.append(f"未能自动定位第 {idx} 站「{stop['name']}」，请在输入中补充更具体地名或 lat/lng。")
 
-        if lat is not None and lng is not None:
-            lat_f, lng_f = float(lat), float(lng)
+        if coords is None:
+            warnings.append(f"第 {idx} 站「{stop['name']}」未定位，保留行程，跳过相关路段的距离和耗时。")
+        else:
+            lat_f, lng_f = coords
             stop["lat"] = lat_f
             stop["lng"] = lng_f
             stop["coord_sys"] = coord_sys
