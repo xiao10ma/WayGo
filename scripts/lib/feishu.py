@@ -19,6 +19,7 @@ import uuid
 from pathlib import Path
 from typing import Any
 
+from .deeplinks import build_stop_nav_links
 from .pricing import compare_quotes
 from .storage import format_item_time, resolve_planning_style
 
@@ -191,6 +192,10 @@ class FeishuClient:
             },
         )
 
+    @property
+    def web_base_url(self) -> str:
+        return "https://larksuite.com" if "larksuite" in self.base_url else "https://feishu.cn"
+
     # ---- Cloud Doc (Docx) ----
     def create_document(self, title: str, folder_token: str = "") -> tuple[str, str]:
         body: dict[str, Any] = {"title": title}
@@ -199,42 +204,302 @@ class FeishuClient:
         data = self._request("POST", "/open-apis/docx/v1/documents", body=body)
         doc = data.get("document") or {}
         doc_id = doc.get("document_id", "")
-        url = f"https://feishu.cn/docx/{doc_id}" if doc_id else ""
+        url = f"{self.web_base_url}/docx/{doc_id}" if doc_id else ""
         return doc_id, url
 
+    def list_doc_children(self, doc_id: str) -> list[dict[str, Any]]:
+        """List direct child blocks of the document root (page block)."""
+        items: list[dict[str, Any]] = []
+        page_token = ""
+        while True:
+            query: dict[str, str] = {"page_size": "500"}
+            if page_token:
+                query["page_token"] = page_token
+            data = self._request(
+                "GET",
+                f"/open-apis/docx/v1/documents/{doc_id}/blocks/{doc_id}/children",
+                query=query,
+            )
+            items.extend(data.get("items") or [])
+            if not data.get("has_more") or not data.get("page_token"):
+                break
+            page_token = data["page_token"]
+        return items
+
+    def clear_document_blocks(self, doc_id: str) -> int:
+        """Delete all existing top-level blocks so re-syncing updates the same doc cleanly."""
+        children = self.list_doc_children(doc_id)
+        count = len(children)
+        if count <= 0:
+            return 0
+        self._request(
+            "DELETE",
+            f"/open-apis/docx/v1/documents/{doc_id}/blocks/{doc_id}/children/batch_delete",
+            body={"start_index": 0, "end_index": count},
+        )
+        return count
+
+    def append_doc_blocks(self, doc_id: str, blocks: list[dict[str, Any]]) -> list[dict[str, Any]]:
+        """Append flat Docx blocks in batches of 40 and return created block objects."""
+        created: list[dict[str, Any]] = []
+        for idx in range(0, len(blocks), 40):
+            data = self._request(
+                "POST",
+                f"/open-apis/docx/v1/documents/{doc_id}/blocks/{doc_id}/children",
+                body={"children": blocks[idx : idx + 40]},
+            )
+            created.extend(data.get("children") or [])
+        return created
+
+    def append_doc_callout(
+        self,
+        doc_id: str,
+        child_blocks: list[dict[str, Any]],
+        *,
+        background_color: int = 5,
+        border_color: int = 5,
+        emoji_id: str = "bulb",
+    ) -> bool:
+        """Create a colored Callout block containing rich text/bullet children via descendant API.
+
+        Falls back cleanly to styled flat blocks if the tenant rejects descendant/callout params.
+        """
+        if not child_blocks:
+            return False
+
+        def _post_descendant(include_emoji: bool) -> None:
+            callout_id = f"wg_co_{uuid.uuid4().hex[:10]}"
+            child_ids: list[str] = []
+            descendants: list[dict[str, Any]] = []
+            callout_body: dict[str, Any] = {
+                "background_color": background_color,
+                "border_color": border_color,
+            }
+            if include_emoji and emoji_id:
+                callout_body["emoji_id"] = emoji_id
+            for idx, blk in enumerate(child_blocks):
+                cid = f"wg_c_{idx}_{uuid.uuid4().hex[:8]}"
+                child_ids.append(cid)
+                node = dict(blk)
+                node["block_id"] = cid
+                node["children"] = []
+                descendants.append(node)
+            root_node = {
+                "block_id": callout_id,
+                "block_type": 19,
+                "callout": callout_body,
+                "children": child_ids,
+            }
+            self._request(
+                "POST",
+                f"/open-apis/docx/v1/documents/{doc_id}/blocks/{doc_id}/descendant",
+                body={
+                    "children_id": [callout_id],
+                    "descendants": [root_node, *descendants],
+                },
+            )
+
+        try:
+            _post_descendant(include_emoji=True)
+            return True
+        except FeishuError:
+            if emoji_id:
+                try:
+                    _post_descendant(include_emoji=False)
+                    return True
+                except FeishuError:
+                    pass
+            # Graceful fallback: append child blocks directly so sync never fails
+            self.append_doc_blocks(doc_id, child_blocks)
+            return False
+
+    def upload_doc_media(
+        self,
+        image_path: str | Path,
+        parent_node: str,
+        parent_type: str = "docx_image",
+    ) -> str:
+        """Upload a local image to Feishu Drive media endpoint and return `file_token`."""
+        path = Path(image_path)
+        if not path.is_file():
+            raise FeishuError(f"待插入云文档的图片不存在：{path}")
+        raw_bytes = path.read_bytes()
+        mime_type = mimetypes.guess_type(path.name)[0] or "image/png"
+        boundary = f"----WayGoMediaBoundary{uuid.uuid4().hex}"
+
+        def _field(name: str, value: str) -> bytes:
+            return (
+                f"--{boundary}\r\n"
+                f'Content-Disposition: form-data; name="{name}"\r\n\r\n'
+                f"{value}\r\n"
+            ).encode("utf-8")
+
+        parts = [
+            _field("file_name", path.name[:240]),
+            _field("parent_type", parent_type),
+            _field("parent_node", parent_node),
+            _field("size", str(len(raw_bytes))),
+            (
+                f"--{boundary}\r\n"
+                f'Content-Disposition: form-data; name="file"; filename="{path.name}"\r\n'
+                f"Content-Type: {mime_type}\r\n\r\n"
+            ).encode("utf-8"),
+            raw_bytes,
+            f"\r\n--{boundary}--\r\n".encode("utf-8"),
+        ]
+        payload = b"".join(parts)
+        url = f"{self.base_url}/open-apis/drive/v1/medias/upload_all"
+        req = urllib.request.Request(
+            url,
+            data=payload,
+            headers={
+                "Authorization": f"Bearer {self.get_tenant_token()}",
+                "Content-Type": f"multipart/form-data; boundary={boundary}",
+            },
+            method="POST",
+        )
+        try:
+            with urllib.request.urlopen(req, timeout=25) as resp:
+                parsed = json.loads(resp.read().decode("utf-8"))
+        except urllib.error.HTTPError as exc:
+            detail = exc.read().decode("utf-8", errors="replace")
+            raise FeishuError(f"Feishu HTTP {exc.code} on POST /open-apis/drive/v1/medias/upload_all: {detail}") from exc
+        except (urllib.error.URLError, TimeoutError) as exc:
+            raise FeishuError(f"Feishu network error uploading doc media: {exc}") from exc
+
+        if parsed.get("code", 0) != 0:
+            raise FeishuError(f"Feishu doc media upload error {parsed.get('code')}: {parsed.get('msg', '')}")
+        file_token = (parsed.get("data") or {}).get("file_token", "")
+        if not file_token:
+            raise FeishuError("Feishu doc media upload did not return file_token.")
+        return file_token
+
+    def append_doc_image(self, doc_id: str, image_path: str | Path) -> str:
+        """Insert a local PNG image into a Feishu Docx (3-step create -> upload -> replace_image)."""
+        created = self.append_doc_blocks(doc_id, [{"block_type": 27, "image": {}}])
+        image_block_id = (created[0] or {}).get("block_id", "") if created else ""
+        if not image_block_id:
+            raise FeishuError("创建云文档图片占位块失败，未返回 block_id。")
+        try:
+            file_token = self.upload_doc_media(image_path, parent_node=image_block_id, parent_type="docx_image")
+            self._request(
+                "PATCH",
+                f"/open-apis/docx/v1/documents/{doc_id}/blocks/{image_block_id}",
+                body={"replace_image": {"token": file_token}},
+            )
+            return file_token
+        except FeishuError:
+            # Best-effort cleanup so failed media uploads do not leave an empty image placeholder
+            try:
+                children = self.list_doc_children(doc_id)
+                for idx, ch in enumerate(children):
+                    if ch.get("block_id") == image_block_id:
+                        self._request(
+                            "DELETE",
+                            f"/open-apis/docx/v1/documents/{doc_id}/blocks/{doc_id}/children/batch_delete",
+                            body={"start_index": idx, "end_index": idx + 1},
+                        )
+                        break
+            except FeishuError:
+                pass
+            raise
+
+    def write_rich_doc(
+        self,
+        doc_id: str,
+        doc_spec: dict[str, Any],
+        *,
+        replace_existing: bool = False,
+    ) -> dict[str, Any]:
+        """Write a structured mobile-friendly travel handbook into a Feishu Docx."""
+        replaced_existing = False
+        warnings: list[str] = []
+
+        if replace_existing:
+            try:
+                self.clear_document_blocks(doc_id)
+                replaced_existing = True
+            except FeishuError as exc:
+                warnings.append(f"旧内容自动覆写跳过（已改为追加最新修订版）：{exc}")
+                stamp = dt.datetime.now().astimezone().strftime("%Y-%m-%d %H:%M")
+                self.append_doc_blocks(
+                    doc_id,
+                    [
+                        _doc_divider_block(),
+                        _doc_heading_block(f"🔄 行程更新（{stamp}）", level=2),
+                    ],
+                )
+
+        pending_blocks: list[dict[str, Any]] = []
+        blocks_written = 0
+        callouts_written = 0
+        todos_written = 0
+        images_embedded = 0
+
+        def _flush() -> None:
+            nonlocal blocks_written
+            if pending_blocks:
+                self.append_doc_blocks(doc_id, pending_blocks)
+                blocks_written += len(pending_blocks)
+                pending_blocks.clear()
+
+        for op in doc_spec.get("ops") or []:
+            kind = op.get("kind")
+            if kind == "block":
+                blk = op["block"]
+                pending_blocks.append(blk)
+                if blk.get("block_type") == 17:
+                    todos_written += 1
+            elif kind == "callout":
+                _flush()
+                ok_co = self.append_doc_callout(
+                    doc_id,
+                    op.get("children") or [],
+                    background_color=int(op.get("background_color", 5)),
+                    border_color=int(op.get("border_color", 5)),
+                    emoji_id=str(op.get("emoji_id", "")),
+                )
+                if ok_co:
+                    callouts_written += 1
+                blocks_written += len(op.get("children") or [])
+            elif kind == "image":
+                img_path = op.get("png_path", "")
+                if not img_path or not Path(img_path).is_file():
+                    continue
+                _flush()
+                try:
+                    self.append_doc_image(doc_id, img_path)
+                    images_embedded += 1
+                    blocks_written += 1
+                except FeishuError as exc:
+                    warnings.append(
+                        f"云文档内嵌地图图片跳过（{op.get('label', '动线图')}，卡片中仍会展示大图；"
+                        f"重新扫码绑定或开通 drive:file:upload 即可文档内嵌）：{exc}"
+                    )
+
+        _flush()
+        return {
+            "blocks_written": blocks_written,
+            "callouts_written": callouts_written,
+            "todos_written": todos_written,
+            "images_embedded": images_embedded,
+            "replaced_existing": replaced_existing,
+            "warnings": warnings,
+        }
+
     def append_doc_paragraphs(self, doc_id: str, lines: list[str]) -> None:
-        # Batch blocks in chunks of 40 to respect Feishu API limits
+        # Legacy plain-line writer retained for compatibility
         children = []
         for line in lines:
             if not line.strip():
                 continue
             if line.startswith("## "):
-                children.append(
-                    {
-                        "block_type": 4,  # heading2
-                        "heading2": {"elements": [{"text_run": {"content": line[3:].strip()}}]},
-                    }
-                )
+                children.append(_doc_heading_block(line[3:].strip(), level=2))
             elif line.startswith("### "):
-                children.append(
-                    {
-                        "block_type": 5,  # heading3
-                        "heading3": {"elements": [{"text_run": {"content": line[4:].strip()}}]},
-                    }
-                )
+                children.append(_doc_heading_block(line[4:].strip(), level=3))
             else:
-                children.append(
-                    {
-                        "block_type": 2,  # text
-                        "text": {"elements": [{"text_run": {"content": line}}]},
-                    }
-                )
-        for idx in range(0, len(children), 40):
-            self._request(
-                "POST",
-                f"/open-apis/docx/v1/documents/{doc_id}/blocks/{doc_id}/children",
-                body={"children": children[idx : idx + 40]},
-            )
+                children.append(_doc_text_block([_doc_run(line)]))
+        self.append_doc_blocks(doc_id, children)
 
     # ---- Bitable ----
     def create_bitable_app(self, name: str, folder_token: str = "") -> tuple[str, str]:
@@ -244,7 +509,7 @@ class FeishuClient:
         data = self._request("POST", "/open-apis/bitable/v1/apps", body=body)
         app = data.get("app") or {}
         token = app.get("app_token", "")
-        url = app.get("url") or (f"https://feishu.cn/base/{token}" if token else "")
+        url = app.get("url") or (f"{self.web_base_url}/base/{token}" if token else "")
         return token, url
 
     def create_bitable_table(self, app_token: str, table_name: str, fields: list[dict[str, Any]]) -> str:
@@ -268,8 +533,74 @@ class FeishuClient:
 
 
 # ---------------------------------------------------------------------------
-# Payload Builders & Sync Orchestrator
+# Rich Docx Block Helpers & Mobile Travel Handbook Builder
 # ---------------------------------------------------------------------------
+
+_STOP_ICONS: dict[str, str] = {
+    "station": "🚄",
+    "train": "🚄",
+    "airport": "✈️",
+    "flight": "✈️",
+    "hotel": "🏨",
+    "food": "🍜",
+    "spot": "📍",
+}
+
+_COMPANION_LABELS: dict[str, str] = {
+    "solo": "独自出行",
+    "couple": "情侣/双人",
+    "parents": "带父母",
+    "kids": "亲子游",
+    "friends": "朋友结伴",
+    "commando": "特种兵",
+}
+
+
+def _doc_run(
+    content: str,
+    *,
+    bold: bool = False,
+    italic: bool = False,
+    link_url: str = "",
+    text_color: int | None = None,
+) -> dict[str, Any]:
+    style: dict[str, Any] = {}
+    if bold:
+        style["bold"] = True
+    if italic:
+        style["italic"] = True
+    if text_color is not None:
+        style["text_color"] = text_color
+    if link_url:
+        # Feishu Docx v1 requires percent-encoded URLs inside text_element_style.link.url
+        style["link"] = {"url": urllib.parse.quote(link_url, safe="")}
+    run: dict[str, Any] = {"content": content}
+    if style:
+        run["text_element_style"] = style
+    return {"text_run": run}
+
+
+def _doc_text_block(elements: list[dict[str, Any]]) -> dict[str, Any]:
+    return {"block_type": 2, "text": {"elements": elements}}
+
+
+def _doc_heading_block(text: str, level: int = 2) -> dict[str, Any]:
+    if level == 3:
+        return {"block_type": 5, "heading3": {"elements": [_doc_run(text)]}}
+    return {"block_type": 4, "heading2": {"elements": [_doc_run(text)]}}
+
+
+def _doc_bullet_block(elements: list[dict[str, Any]]) -> dict[str, Any]:
+    return {"block_type": 12, "bullet": {"elements": elements}}
+
+
+def _doc_todo_block(elements: list[dict[str, Any]], done: bool = False) -> dict[str, Any]:
+    return {"block_type": 17, "todo": {"elements": elements, "style": {"done": bool(done)}}}
+
+
+def _doc_divider_block() -> dict[str, Any]:
+    return {"block_type": 22, "divider": {}}
+
 
 def _collect_route_map_images(trip: dict[str, Any]) -> list[dict[str, Any]]:
     """Collect per-day (preferred) or legacy single route map PNG entries for a trip."""
@@ -295,24 +626,381 @@ def _collect_route_map_images(trip: dict[str, Any]) -> list[dict[str, Any]]:
     return []
 
 
+def _extract_hotel_anchor(trip: dict[str, Any]) -> str:
+    for day in trip.get("itinerary") or []:
+        for item in day.get("items") or []:
+            if item.get("type") == "hotel":
+                return str(item.get("place") or item.get("title") or "").strip()
+    return ""
+
+
+def _trip_day_count(trip: dict[str, Any]) -> int:
+    if trip.get("itinerary"):
+        return len(trip["itinerary"])
+    try:
+        d0 = dt.date.fromisoformat(str(trip.get("start_date", "")))
+        d1 = dt.date.fromisoformat(str(trip.get("end_date", "")))
+        return max(1, (d1 - d0).days + 1)
+    except ValueError:
+        return 1
+
+
+def build_rich_doc_spec(
+    trip: dict[str, Any],
+    planning_style: str | None = None,
+    bitable_url: str = "",
+) -> dict[str, Any]:
+    """Build a mobile-first rich Feishu Cloud Doc travel handbook specification.
+
+    Features:
+    - Colored Callout overview card (route, dates, hotel anchor, budget, Bitable shortcut)
+    - Day-by-day headings (auto-indexed by Feishu mobile TOC drawer)
+    - Embedded per-day route map PNG images right under each Day header
+    - One-tap mobile navigation links (Amap/Baidu for domestic, Google Maps for international)
+      respecting the user's `j / flexible / p` planning style silently
+    - Colored Callout blocks for Rainy-Day Plan B, key booking reminders & price winners
+    - Native interactive Todo checkboxes (`block_type: 17`) for the packing checklist
+    """
+    style = resolve_planning_style(trip=trip, override=planning_style)
+    scope = trip.get("scope", "domestic")
+    dest = trip.get("destination", "")
+    sync = trip.get("feishu_sync") or {}
+    bt_url = bitable_url or sync.get("bitable_url", "")
+    comp = compare_quotes(trip.get("price_quotes") or [])
+    cheapest = comp.get("lowest_true_cash")
+    fastest = comp.get("fastest_door_to_door")
+
+    ops: list[dict[str, Any]] = []
+    headings: list[str] = []
+    callout_count = 0
+    todo_count = 0
+    nav_link_count = 0
+    embedded_map_count = 0
+
+    def _add_block(blk: dict[str, Any]) -> None:
+        nonlocal todo_count
+        ops.append({"kind": "block", "block": blk})
+        if blk.get("block_type") == 17:
+            todo_count += 1
+
+    def _add_heading(text: str, level: int = 2) -> None:
+        if level == 2:
+            headings.append(f"## {text}")
+        _add_block(_doc_heading_block(text, level=level))
+
+    def _add_callout(
+        children: list[dict[str, Any]],
+        *,
+        background_color: int,
+        border_color: int,
+        emoji_id: str,
+    ) -> None:
+        nonlocal callout_count
+        if not children:
+            return
+        callout_count += 1
+        ops.append(
+            {
+                "kind": "callout",
+                "background_color": background_color,
+                "border_color": border_color,
+                "emoji_id": emoji_id,
+                "children": children,
+            }
+        )
+
+    # 1. Top Mobile Handbook Overview Callout (Light Blue)
+    day_cnt = _trip_day_count(trip)
+    comp_key = str(trip.get("companion", "solo"))
+    comp_zh = _COMPANION_LABELS.get(comp_key, comp_key)
+    travelers = ", ".join(trip.get("travelers") or ["我"])
+    hotel_anchor = _extract_hotel_anchor(trip)
+
+    overview_blocks: list[dict[str, Any]] = [
+        _doc_text_block(
+            [
+                _doc_run(f"🗺️ {trip.get('title', trip['trip_id'])}", bold=True),
+                _doc_run(f"（{'境内' if scope == 'domestic' else '境外'} · 共 {day_cnt} 天）"),
+            ]
+        ),
+        _doc_text_block(
+            [
+                _doc_run("路线与日期：", bold=True),
+                _doc_run(
+                    f"{trip.get('origin', '-')} → {dest or '-'} ｜ "
+                    f"{trip.get('start_date', '-')} 至 {trip.get('end_date', '-')}"
+                ),
+            ]
+        ),
+        _doc_text_block(
+            [
+                _doc_run("同行与预算：", bold=True),
+                _doc_run(
+                    f"{comp_zh}（{travelers}）"
+                    + (f" ｜ 预算目标 ¥{trip['budget_cny']:.0f}" if trip.get("budget_cny") is not None else "")
+                ),
+            ]
+        ),
+    ]
+    if hotel_anchor:
+        hotel_nav = build_stop_nav_links(hotel_anchor, place=hotel_anchor, city=dest, scope=scope)
+        nav_link_count += 1
+        overview_blocks.append(
+            _doc_text_block(
+                [
+                    _doc_run("🏨 住宿锚点：", bold=True),
+                    _doc_run(hotel_anchor + "  "),
+                    _doc_run(f"📍 {hotel_nav['primary_label']}", bold=True, link_url=hotel_nav["primary_url"]),
+                ]
+            )
+        )
+    if bt_url:
+        overview_blocks.append(
+            _doc_text_block(
+                [
+                    _doc_run("📊 协作明细表：", bold=True),
+                    _doc_run("点击打开比价与每日行程多维表格", bold=True, link_url=bt_url),
+                ]
+            )
+        )
+    overview_blocks.append(
+        _doc_text_block(
+            [
+                _doc_run(
+                    "💡 手机使用贴士：点右下角目录可按天快切 · 站点旁点「导航」直达地图 · 底部打包清单可直接打勾（支持离线查看）",
+                    italic=True,
+                )
+            ]
+        )
+    )
+    _add_callout(overview_blocks, background_color=5, border_color=5, emoji_id="pushpin")
+
+    # 2. Day-by-Day Itinerary with Embedded Maps, One-Tap Navigation & Rainy Plan B Callout
+    map_entries = _collect_route_map_images(trip)
+    map_by_day: dict[int, dict[str, Any]] = {}
+    for entry in map_entries:
+        d_idx = int(entry.get("day_index") or 1)
+        if d_idx not in map_by_day:
+            map_by_day[d_idx] = entry
+
+    itinerary = trip.get("itinerary") or []
+    if itinerary:
+        _add_block(_doc_divider_block())
+        _add_heading("🗓️ 每日行程与一键导航", level=2)
+
+        for idx, day in enumerate(itinerary, start=1):
+            date_str = day.get("date", "")
+            theme = day.get("theme", "")
+            day_title = f"Day {idx}" + (f"｜{date_str}" if date_str else "") + (f" · {theme}" if theme else "")
+            _add_heading(day_title, level=3)
+
+            # Embed this day's route map PNG right under the Day header
+            day_map = map_by_day.get(idx)
+            if day_map and day_map.get("png_path"):
+                ops.append(
+                    {
+                        "kind": "image",
+                        "day_index": idx,
+                        "label": day_map.get("day_label") or day_title,
+                        "png_path": day_map["png_path"],
+                    }
+                )
+                embedded_map_count += 1
+
+            for stop_idx, item in enumerate(day.get("items") or [], start=1):
+                t = format_item_time(item, style)
+                title = str(item.get("title") or item.get("name") or "").strip()
+                place = str(item.get("place") or "").strip()
+                note = str(item.get("note") or "").strip()
+                itype = str(item.get("type") or "spot")
+                icon = _STOP_ICONS.get(itype, "📌")
+
+                runs: list[dict[str, Any]] = []
+                if style == "p":
+                    runs.append(_doc_run(f"{stop_idx}. {icon} "))
+                else:
+                    runs.append(_doc_run(f"{icon} "))
+                if t:
+                    runs.append(_doc_run(f"{t} ", bold=True))
+                runs.append(_doc_run(title, bold=True))
+                if place and place != title and place not in title:
+                    runs.append(_doc_run(f"（{place}）"))
+                if note:
+                    runs.append(_doc_run(f" — {note}"))
+
+                # Append clickable mobile navigation links right next to each stop
+                nav_query = place or title
+                if nav_query:
+                    nav = build_stop_nav_links(
+                        title or nav_query,
+                        place=nav_query,
+                        city=str(item.get("city") or dest),
+                        lat=item.get("lat"),
+                        lng=item.get("lng"),
+                        coord_sys=str(item.get("coord_sys") or "wgs84"),
+                        scope=scope,
+                    )
+                    nav_link_count += 1
+                    runs.append(_doc_run("  "))
+                    runs.append(_doc_run(f"📍{nav['primary_label']}", bold=True, link_url=nav["primary_url"]))
+                    if scope == "domestic" and nav.get("baidu"):
+                        runs.append(_doc_run(" / "))
+                        runs.append(_doc_run("百度", link_url=nav["baidu"]))
+
+                if style == "p":
+                    _add_block(_doc_text_block(runs))
+                else:
+                    _add_block(_doc_bullet_block(runs))
+
+            if day.get("plan_b"):
+                _add_callout(
+                    [
+                        _doc_text_block(
+                            [
+                                _doc_run("☔ 雨天 / 闭馆室内 Plan B：", bold=True),
+                                _doc_run(str(day["plan_b"])),
+                            ]
+                        )
+                    ],
+                    background_color=2,
+                    border_color=2,
+                    emoji_id="umbrella",
+                )
+
+    # 3. Key Booking / Ticket-Release / Departure Reminders
+    reminders = trip.get("reminders") or []
+    if reminders:
+        _add_block(_doc_divider_block())
+        _add_heading("⏰ 抢票、预约与出发提醒", level=2)
+        rem_blocks: list[dict[str, Any]] = []
+        for r in reminders:
+            ts = str(r.get("start_time", ""))[:16].replace("T", " ")
+            desc_first = str(r.get("description") or "").splitlines()[0] if r.get("description") else ""
+            runs = [_doc_run(f"{ts} ", bold=True), _doc_run(str(r.get("title", "")), bold=True)]
+            if desc_first:
+                runs.append(_doc_run(f"：{desc_first}"))
+            rem_blocks.append(_doc_bullet_block(runs))
+        _add_callout(rem_blocks, background_color=1, border_color=1, emoji_id="alarm_clock")
+
+    # 4. Transparent Price Comparison Summary
+    if comp["items"]:
+        _add_block(_doc_divider_block())
+        _add_heading("💰 跨平台比价与预算摘要", level=2)
+        summary_children: list[dict[str, Any]] = []
+        if cheapest:
+            summary_children.append(
+                _doc_text_block(
+                    [
+                        _doc_run("最低真实落地价：", bold=True),
+                        _doc_run(
+                            f"{cheapest['label']}（¥{cheapest['true_cash_total']:.0f}，门到门 {cheapest['door_to_door_display']}）"
+                        ),
+                    ]
+                )
+            )
+        if fastest and (not cheapest or fastest["label"] != cheapest["label"]):
+            summary_children.append(
+                _doc_text_block(
+                    [
+                        _doc_run("门到门最快：", bold=True),
+                        _doc_run(
+                            f"{fastest['label']}（{fastest['door_to_door_display']}，真实落地 ¥{fastest['true_cash_total']:.0f}）"
+                        ),
+                    ]
+                )
+            )
+        for w in comp["warnings"]:
+            summary_children.append(_doc_text_block([_doc_run("⚠️ 提示：", bold=True), _doc_run(w)]))
+        if summary_children:
+            _add_callout(summary_children, background_color=4, border_color=4, emoji_id="moneybag")
+
+        for it in comp["items"]:
+            _add_block(
+                _doc_bullet_block(
+                    [
+                        _doc_run(f"{it['label']}（{it['platform'] or '-'} / {it['mode']}）：", bold=True),
+                        _doc_run(
+                            f"裸价 ¥{it['base_fare']:.0f} + 隐性现金 ¥{it['hidden_cash_total']:.0f}"
+                            + (f" - 优惠 ¥{it['discount_total']:.0f}" if it["discount_total"] else "")
+                            + f" = 真实落地 ¥{it['true_cash_total']:.0f} ｜ 门到门 {it['door_to_door_display']}"
+                        ),
+                    ]
+                )
+            )
+
+    # 5. Interactive Packing Checklist (Native Feishu Todo Checkboxes!)
+    checklist = trip.get("packing_checklist") or {}
+    if checklist:
+        _add_block(_doc_divider_block())
+        _add_heading("🧳 行前打包与证件清单（手机可直接勾选）", level=2)
+        for group, items in checklist.items():
+            _add_heading(str(group), level=3)
+            for it in items:
+                label = str(it.get("item", "")).strip()
+                if not label:
+                    continue
+                _add_block(_doc_todo_block([_doc_run(label)], done=bool(it.get("done"))))
+
+    flat_block_count = sum(
+        len(op.get("children") or []) if op["kind"] == "callout" else 1
+        for op in ops
+    )
+    return {
+        "format": "mobile_rich_handbook",
+        "ops": ops,
+        "stats": {
+            "block_count": flat_block_count,
+            "callout_count": callout_count,
+            "todo_count": todo_count,
+            "nav_link_count": nav_link_count,
+            "embedded_map_count": embedded_map_count,
+            "headings": headings,
+        },
+    }
+
+
+def _build_card_day_digest(trip: dict[str, Any], max_days: int = 5) -> list[str]:
+    """Build compact per-day route chains for mobile Feishu card skimming."""
+    lines: list[str] = []
+    itinerary = trip.get("itinerary") or []
+    for idx, day in enumerate(itinerary[:max_days], start=1):
+        stops = [str(it.get("title") or it.get("name") or "").strip() for it in (day.get("items") or [])]
+        stops = [s for s in stops if s]
+        if not stops:
+            continue
+        date_short = str(day.get("date", ""))[5:] if len(str(day.get("date", ""))) >= 10 else str(day.get("date", ""))
+        chain = " → ".join(stops[:5]) + (" …" if len(stops) > 5 else "")
+        head = f"Day {idx}" + (f" ({date_short})" if date_short else "")
+        lines.append(f"- **{head}**：{chain}")
+    if len(itinerary) > max_days:
+        lines.append(f"- … 其余 {len(itinerary) - max_days} 天详见手机行程手账")
+    return lines
+
+
 def build_trip_card(
     trip: dict[str, Any],
     extra_note: str = "",
     image_key: str = "",
     image_keys: list[dict[str, Any]] | None = None,
 ) -> dict[str, Any]:
-    """Build a Feishu interactive message card for trip overview or monitor alerts."""
+    """Build a mobile-first Feishu interactive card linking straight to the rich travel handbook."""
     comparison = compare_quotes(trip.get("price_quotes") or [])
     cheapest = comparison.get("lowest_true_cash")
     fastest = comparison.get("fastest_door_to_door")
     sync = trip.get("feishu_sync") or {}
 
+    comp_key = str(trip.get("companion", "solo"))
+    comp_zh = _COMPANION_LABELS.get(comp_key, comp_key)
+    hotel_anchor = _extract_hotel_anchor(trip)
+
     summary_lines = [
-        f"**路线**：{trip.get('origin', '-')} → {trip.get('destination', '-')}（{'境内' if trip.get('scope') == 'domestic' else '境外'}）",
+        f"**路线**：{trip.get('origin', '-')} → {trip.get('destination', '-')}（{'境内' if trip.get('scope') == 'domestic' else '境外'} · {_trip_day_count(trip)} 天）",
         f"**日期**：{trip.get('start_date', '-')} 至 {trip.get('end_date', '-')}",
-        f"**同行与预算**：{trip.get('companion', 'solo')}｜成员 {', '.join(trip.get('travelers') or ['我'])}"
+        f"**同行与预算**：{comp_zh}｜成员 {', '.join(trip.get('travelers') or ['我'])}"
         + (f"｜总预算 ¥{trip['budget_cny']:.0f}" if trip.get("budget_cny") else ""),
     ]
+    if hotel_anchor:
+        summary_lines.append(f"**住宿锚点**：{hotel_anchor}")
     if cheapest:
         summary_lines.append(
             f"**最低真实落地价**：{cheapest['label']}（¥{cheapest['true_cash_total']:.0f}，门到门 {cheapest['door_to_door_display']}）"
@@ -322,29 +1010,63 @@ def build_trip_card(
             f"**门到门最快**：{fastest['label']}（{fastest['door_to_door_display']}，真实落地 ¥{fastest['true_cash_total']:.0f}）"
         )
 
+    day_digest = _build_card_day_digest(trip)
+    if day_digest:
+        summary_lines.append("\n**🗓️ 每日路线速览**：")
+        summary_lines.extend(day_digest)
+
     upcoming = (trip.get("reminders") or [])[:5]
     if upcoming:
-        summary_lines.append("\n**近期关键节点**：")
+        summary_lines.append("\n**⏰ 近期关键节点**：")
         for r in upcoming:
             summary_lines.append(f"- `{r['start_time'][:16].replace('T', ' ')}` {r['title']}")
 
     if extra_note:
-        summary_lines.append(f"\n**动态提醒**：\n{extra_note}")
-
-    links = []
-    if sync.get("doc_url"):
-        links.append(f"[行程云文档]({sync['doc_url']})")
-    if sync.get("bitable_url"):
-        links.append(f"[比价与行程多维表格]({sync['bitable_url']})")
-    if links:
-        summary_lines.append("\n**快捷入口**：" + " ｜ ".join(links))
+        summary_lines.append(f"\n**📌 动态提醒**：\n{extra_note}")
 
     elements: list[dict[str, Any]] = [
         {"tag": "markdown", "content": "\n".join(summary_lines)},
     ]
+
+    # Prominent mobile-friendly action buttons (open directly in Feishu mobile app!)
+    actions: list[dict[str, Any]] = []
+    if sync.get("doc_url"):
+        actions.append(
+            {
+                "tag": "button",
+                "text": {"tag": "plain_text", "content": "📱 打开手机行程手账"},
+                "type": "primary",
+                "multi_url": {
+                    "url": sync["doc_url"],
+                    "pc_url": "",
+                    "android_url": "",
+                    "ios_url": "",
+                },
+            }
+        )
+    if sync.get("bitable_url"):
+        actions.append(
+            {
+                "tag": "button",
+                "text": {"tag": "plain_text", "content": "📊 比价与行程多维表"},
+                "type": "default",
+                "multi_url": {
+                    "url": sync["bitable_url"],
+                    "pc_url": "",
+                    "android_url": "",
+                    "ios_url": "",
+                },
+            }
+        )
+    if actions:
+        elements.append({"tag": "hr"})
+        elements.append({"tag": "action", "actions": actions})
+
     key_entries = list(image_keys or [])
     if not key_entries and image_key:
         key_entries = [{"day_label": f"{trip.get('title', trip['trip_id'])} 动线可视化地图", "image_key": image_key}]
+    if key_entries:
+        elements.append({"tag": "hr"})
     for entry in key_entries:
         ikey = entry.get("image_key", "")
         if not ikey:
@@ -360,10 +1082,22 @@ def build_trip_card(
             }
         )
 
+    elements.append(
+        {
+            "tag": "note",
+            "elements": [
+                {
+                    "tag": "plain_text",
+                    "content": "📱 手机手账支持离线查看、每站一键地图导航、雨天 Plan B 与行前清单云端勾选",
+                }
+            ],
+        }
+    )
+
     return {
         "config": {"wide_screen_mode": True},
         "header": {
-            "title": {"tag": "plain_text", "content": f"WayGo 行程同步｜{trip.get('title', trip['trip_id'])}"},
+            "title": {"tag": "plain_text", "content": f"WayGo 手机行程手账｜{trip.get('title', trip['trip_id'])}"},
             "template": "blue",
         },
         "elements": elements,
@@ -524,12 +1258,18 @@ def build_sync_plan(trip: dict[str, Any], targets: list[str], extra_note: str = 
         plan["actions"]["calendar"] = {"count": len(cal_actions), "events": cal_actions}
 
     if "doc" in targets:
-        doc_lines = build_doc_lines(trip)
+        doc_spec = build_rich_doc_spec(trip)
+        st = doc_spec["stats"]
         plan["actions"]["doc"] = {
-            "op": "append_existing" if sync_state.get("doc_id") else "create_new",
+            "op": "update_existing" if sync_state.get("doc_id") else "create_new",
+            "format": doc_spec["format"],
             "doc_id": sync_state.get("doc_id") or "(new)",
-            "block_count": len([ln for ln in doc_lines if ln.strip()]),
-            "preview_headings": [ln for ln in doc_lines if ln.startswith("## ")],
+            "block_count": st["block_count"],
+            "callout_count": st["callout_count"],
+            "todo_count": st["todo_count"],
+            "nav_link_count": st["nav_link_count"],
+            "embedded_map_count": st["embedded_map_count"],
+            "preview_headings": st["headings"],
         }
 
     if "bitable" in targets:
@@ -618,20 +1358,6 @@ def sync_trip_to_feishu(
                 created += 1
         results["synced"]["calendar"] = {"calendar_id": cal_id, "created": created, "updated": updated}
 
-    if "doc" in targets:
-        doc_id = sync_state.get("doc_id", "")
-        doc_url = sync_state.get("doc_url", "")
-        if not doc_id:
-            doc_id, doc_url = client.create_document(
-                f"WayGo行程｜{trip.get('title', trip['trip_id'])}",
-                folder_token=feishu_cfg.get("folder_token", ""),
-            )
-            sync_state["doc_id"] = doc_id
-            sync_state["doc_url"] = doc_url
-        doc_lines = build_doc_lines(trip)
-        client.append_doc_paragraphs(doc_id, doc_lines)
-        results["synced"]["doc"] = {"doc_id": doc_id, "doc_url": doc_url, "lines_written": len(doc_lines)}
-
     if "bitable" in targets:
         bt = build_bitable_payload(trip)
         app_token = sync_state.get("bitable_app_token", "")
@@ -651,6 +1377,26 @@ def sync_trip_to_feishu(
             inserted = client.add_bitable_records(app_token, table_id, tdef["records"])
             table_summary[tkey] = {"table_id": table_id, "inserted": inserted}
         results["synced"]["bitable"] = {"app_token": app_token, "url": app_url, "tables": table_summary}
+
+    if "doc" in targets:
+        doc_id = sync_state.get("doc_id", "")
+        doc_url = sync_state.get("doc_url", "")
+        existed = bool(doc_id)
+        if not doc_id:
+            doc_id, doc_url = client.create_document(
+                f"WayGo手机行程手账｜{trip.get('title', trip['trip_id'])}",
+                folder_token=feishu_cfg.get("folder_token", ""),
+            )
+            sync_state["doc_id"] = doc_id
+            sync_state["doc_url"] = doc_url
+        doc_spec = build_rich_doc_spec(trip, bitable_url=sync_state.get("bitable_url", ""))
+        write_res = client.write_rich_doc(doc_id, doc_spec, replace_existing=existed)
+        results["synced"]["doc"] = {
+            "doc_id": doc_id,
+            "doc_url": doc_url,
+            "format": doc_spec["format"],
+            **write_res,
+        }
 
     uploaded_map_keys: list[dict[str, Any]] = []
     map_entries = [e for e in _collect_route_map_images(trip) if Path(e["png_path"]).is_file()]

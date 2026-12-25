@@ -544,10 +544,16 @@ def cmd_feishu_auth(args: argparse.Namespace) -> None:
         res = begin_qr_registration(
             brand=args.brand,
             app_name=args.app_name,
+            open_browser=True,
         )
-        if res.get("ok") and res.get("qr_terminal"):
-            print("\n请打开手机飞书扫一扫下方二维码（已自动预填日历/云文档/多维表格/消息与发图权限）：", file=sys.stderr)
-            print(res["qr_terminal"], file=sys.stderr)
+        if res.get("ok"):
+            if res.get("browser_opened"):
+                print("\n已自动在默认浏览器打开飞书官方授权页（已预填日历/云文档/多维表格/消息与发图权限）。", file=sys.stderr)
+            if res.get("qr_terminal"):
+                print("备用终端二维码（手机飞书扫一扫）：", file=sys.stderr)
+                print(res["qr_terminal"], file=sys.stderr)
+            if res.get("qr_page_path"):
+                print(f"高清二维码页：{res['qr_page_path']}", file=sys.stderr)
             print(f"备用链接：{res['verification_uri_complete']}", file=sys.stderr)
             if res.get("user_code"):
                 print(f"确认码：{res['user_code']}\n", file=sys.stderr)
@@ -566,6 +572,7 @@ def cmd_feishu_auth(args: argparse.Namespace) -> None:
         started = begin_qr_registration(
             brand=args.brand,
             app_name=args.app_name,
+            open_browser=False,
         )
         if not started.get("ok"):
             _emit(started)
@@ -861,10 +868,10 @@ def build_parser() -> argparse.ArgumentParser:
             sub_p.add_argument("--confirm", action="store_true")
         sub_p.set_defaults(func=cmd_feishu)
 
-    # feishu-auth (official QR registration matching botmux)
-    s_fa = sub.add_parser("feishu-auth", help="飞书官方扫码自动创建应用并预填全部所需权限")
+    # feishu-auth (official registration: browser first -> QR fallback -> link fallback)
+    s_fa = sub.add_parser("feishu-auth", help="飞书官方一键绑定（默认自动打开授权网页，其次二维码，再其次备用链接）")
     fa_sub = s_fa.add_subparsers(dest="action", required=True)
-    fa_begin = fa_sub.add_parser("begin", help="发起飞书扫码注册并在命令输出直接打印二维码（默认预填全部权限）")
+    fa_begin = fa_sub.add_parser("begin", help="发起飞书授权：默认自动打开浏览器授权页，同时生成高清二维码页与备用链接")
     fa_begin.add_argument("--brand", choices=["feishu", "lark"], default="feishu")
     fa_begin.add_argument("--app-name", default="WayGo")
     fa_begin.set_defaults(func=cmd_feishu_auth)

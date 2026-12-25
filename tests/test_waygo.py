@@ -17,11 +17,14 @@ SCRIPTS_DIR = SKILL_ROOT / "scripts"
 sys.path.insert(0, str(SCRIPTS_DIR))
 
 from lib import amap, feishu_auth, rail12306
-from lib.deeplinks import generate_links
+from lib.deeplinks import build_stop_nav_links, generate_links
 from lib.feishu import (
     FeishuClient,
+    FeishuError,
     build_doc_lines,
+    build_rich_doc_spec,
     build_sync_plan,
+    build_trip_card,
     cleanup_feishu_calendar,
     send_map_image_to_feishu,
     send_map_images_to_feishu,
@@ -532,17 +535,37 @@ class WayGoTestSuite(unittest.TestCase):
         with (
             mock.patch.object(FeishuClient, "upsert_calendar_event", side_effect=lambda cid, r, existing_event_id="": existing_event_id or f"ev_{r['key']}") as m_cal,
             mock.patch.object(FeishuClient, "create_document", return_value=("doc_1", "https://feishu.cn/docx/doc_1")),
-            mock.patch.object(FeishuClient, "append_doc_paragraphs", return_value=None),
+            mock.patch.object(
+                FeishuClient,
+                "write_rich_doc",
+                return_value={
+                    "blocks_written": 12,
+                    "callouts_written": 2,
+                    "todos_written": 0,
+                    "images_embedded": 0,
+                    "replaced_existing": False,
+                    "warnings": [],
+                },
+            ) as m_rich_doc,
             mock.patch.object(FeishuClient, "create_bitable_app", return_value=("app_1", "https://feishu.cn/base/app_1")),
             mock.patch.object(FeishuClient, "create_bitable_table", side_effect=["tbl_1", "tbl_2"]),
             mock.patch.object(FeishuClient, "add_bitable_records", return_value=0),
-            mock.patch.object(FeishuClient, "send_card", return_value={"message_id": "msg_1"}),
+            mock.patch.object(FeishuClient, "send_card", return_value={"message_id": "msg_1"}) as m_card,
             mock.patch.object(FeishuClient, "delete_calendar_event", return_value=None) as m_del,
         ):
             res1 = sync_trip_to_feishu(trip, cfg, targets=["calendar", "doc", "bitable", "card"], dry_run=False)
             self.assertEqual(res1["synced"]["calendar"]["updated"], 0)
             created_n = res1["synced"]["calendar"]["created"]
             self.assertGreater(created_n, 0)
+            self.assertEqual(res1["synced"]["doc"]["format"], "mobile_rich_handbook")
+            self.assertEqual(m_rich_doc.call_count, 1)
+            # Card sent after doc+bitable includes mobile handbook primary button
+            sent_card = m_card.call_args[0][2]
+            action_blocks = [el for el in sent_card["elements"] if el.get("tag") == "action"]
+            self.assertEqual(len(action_blocks), 1)
+            btn_texts = [b["text"]["content"] for b in action_blocks[0]["actions"]]
+            self.assertIn("📱 打开手机行程手账", btn_texts)
+            self.assertIn("📊 比价与行程多维表", btn_texts)
 
             # Second sync must update existing calendar events idempotently
             res2 = sync_trip_to_feishu(trip, cfg, targets=["calendar"], dry_run=False)
@@ -555,6 +578,145 @@ class WayGoTestSuite(unittest.TestCase):
             self.assertEqual(len(cl_res["deleted"]), created_n)
             self.assertEqual(m_del.call_count, created_n)
             self.assertEqual(trip["feishu_sync"]["calendar_events"], {})
+
+    def test_feishu_mobile_rich_handbook_nav_links_images_and_fallback(self) -> None:
+        # 1. One-tap mobile navigation deep links (domestic Amap/Baidu & international Google Maps)
+        nav_dom_coords = build_stop_nav_links("台州府城墙", place="揽胜门", city="临海", lat=28.852, lng=121.115, scope="domestic")
+        self.assertEqual(nav_dom_coords["primary_label"], "高德导航")
+        self.assertIn("uri.amap.com/marker", nav_dom_coords["primary_url"])
+        self.assertIn("callnative=1", nav_dom_coords["primary_url"])
+        self.assertIn("api.map.baidu.com/marker", nav_dom_coords["baidu"])
+        self.assertIn("coord_type=gcj02", nav_dom_coords["baidu"])
+
+        nav_dom_kw = build_stop_nav_links("白塔桥饭店", city="临海", scope="domestic")
+        self.assertIn("uri.amap.com/search", nav_dom_kw["primary_url"])
+
+        nav_intl = build_stop_nav_links("浅草寺", city="东京", scope="international")
+        self.assertEqual(nav_intl["primary_label"], "Google 导航")
+        self.assertIn("google.com/maps/search/", nav_intl["primary_url"])
+
+        # 2. Build rich mobile handbook spec with embedded daily maps, callouts, nav links & native todos
+        trip = create_trip(
+            "上海→临海2日手账",
+            "上海",
+            "临海",
+            "2026-12-28",
+            "2026-12-29",
+            companion="couple",
+            travelers=["我", "搭子"],
+            budget_cny=2600,
+            trip_id="lh-handbook",
+            planning_style="flexible",
+        )
+        trip["itinerary"] = [
+            {
+                "date": "2026-12-28",
+                "theme": "古城日落",
+                "plan_b": "临海市博物馆 + 老茶馆",
+                "items": [
+                    {"time": "13:00", "type": "station", "title": "临海站", "lat": 28.875, "lng": 121.028},
+                    {"time": "13:30", "type": "hotel", "title": "紫阳街酒店", "place": "紫阳街", "lat": 28.847, "lng": 121.122},
+                    {"time": "15:00", "type": "spot", "title": "台州府城墙", "place": "揽胜门", "note": "17:00停止入园", "lat": 28.852, "lng": 121.115},
+                ],
+            }
+        ]
+        trip["price_quotes"] = [
+            {
+                "id": "hsr-1",
+                "label": "12306 高铁二等座",
+                "platform": "12306",
+                "mode": "train",
+                "base_fare": 168,
+                "hidden_cash_costs": {"origin_transfer": 20, "dest_transfer": 15},
+                "time_breakdown": {"origin_transfer_min": 25, "buffer_min": 30, "main_leg_min": 145, "dest_transfer_min": 20},
+            }
+        ]
+        trip["reminders"] = generate_reminders(trip)
+        trip["packing_checklist"] = {
+            "证件": [{"item": "身份证", "done": True}, {"item": "充电宝", "done": False}],
+        }
+        fake_png = Path(self._tmp.name) / "day1.png"
+        fake_png.write_bytes(b"\x89PNG\r\n\x1a\n" + b"\x00" * 64)
+        trip["route_map"] = {
+            "per_day": True,
+            "days": [{"day_index": 1, "day_label": "Day 1｜2026-12-28", "png_path": str(fake_png)}],
+        }
+
+        spec = build_rich_doc_spec(trip, bitable_url="https://feishu.cn/base/app_demo")
+        self.assertEqual(spec["format"], "mobile_rich_handbook")
+        self.assertGreaterEqual(spec["stats"]["callout_count"], 4)  # overview, plan_b, reminders, price
+        self.assertEqual(spec["stats"]["todo_count"], 2)
+        self.assertEqual(spec["stats"]["embedded_map_count"], 1)
+        self.assertGreaterEqual(spec["stats"]["nav_link_count"], 4)  # hotel anchor + 3 stops
+
+        # Verify links in Docx runs are properly percent-encoded for Feishu Docx v1 API
+        spec_json = json.dumps(spec, ensure_ascii=False)
+        self.assertIn("https%3A%2F%2Furi.amap.com%2F", spec_json)
+        self.assertIn("https%3A%2F%2Ffeishu.cn%2Fbase%2Fapp_demo", spec_json)
+        # Verify native Todo blocks preserve done states
+        todo_blocks = [op["block"] for op in spec["ops"] if op["kind"] == "block" and op["block"].get("block_type") == 17]
+        self.assertEqual([b["todo"]["style"]["done"] for b in todo_blocks], [True, False])
+
+        # Verify card preview contains day digest & mobile handbook button once doc_url is set
+        trip["feishu_sync"] = {"doc_url": "https://feishu.cn/docx/doc_demo", "bitable_url": "https://feishu.cn/base/app_demo"}
+        card = build_trip_card(trip)
+        card_json = json.dumps(card, ensure_ascii=False)
+        self.assertIn("每日路线速览", card_json)
+        self.assertIn("临海站 → 紫阳街酒店 → 台州府城墙", card_json)
+        self.assertIn("📱 打开手机行程手账", card_json)
+
+        # 3. Exercise FeishuClient.write_rich_doc (idempotent clear + callout + 3-step image + graceful fallback)
+        client = FeishuClient("cli_demo", "sec_demo")
+        calls: list[tuple[str, str]] = []
+
+        def _fake_request(method: str, path: str, body=None, auth: bool = True, query=None):
+            calls.append((method, path))
+            if method == "GET" and path.endswith("/children"):
+                return {"items": [{"block_id": "old_1"}, {"block_id": "old_2"}], "has_more": False}
+            if method == "POST" and path.endswith("/children"):
+                blocks = (body or {}).get("children") or []
+                return {"children": [{"block_id": f"blk_{i}"} for i in range(len(blocks))]}
+            return {}
+
+        with (
+            mock.patch.object(client, "_request", side_effect=_fake_request),
+            mock.patch.object(client, "upload_doc_media", return_value="file_tok_day1") as m_up,
+        ):
+            w_res = client.write_rich_doc("doc_demo", spec, replace_existing=True)
+        self.assertTrue(w_res["replaced_existing"])
+        self.assertEqual(w_res["images_embedded"], 1)
+        self.assertEqual(w_res["todos_written"], 2)
+        self.assertGreaterEqual(w_res["callouts_written"], 4)
+        self.assertEqual(w_res["warnings"], [])
+        self.assertEqual(m_up.call_count, 1)
+        self.assertTrue(any(m == "DELETE" and "batch_delete" in p for m, p in calls))
+        self.assertTrue(any(m == "POST" and p.endswith("/descendant") for m, p in calls))
+        self.assertTrue(any(m == "PATCH" and p.endswith("/blocks/blk_0") for m, p in calls))
+
+        # Graceful degradation when older token lacks docx read & drive:file:upload
+        def _fake_restricted_request(method: str, path: str, body=None, auth: bool = True, query=None):
+            if method == "GET" and path.endswith("/children"):
+                raise FeishuError("missing docx:document:readonly")
+            if method == "POST" and path.endswith("/children"):
+                blocks = (body or {}).get("children") or []
+                return {"children": [{"block_id": f"blk_{i}"} for i in range(len(blocks))]}
+            return {}
+
+        with (
+            mock.patch.object(client, "_request", side_effect=_fake_restricted_request),
+            mock.patch.object(client, "upload_doc_media", side_effect=FeishuError("missing drive:file:upload")),
+        ):
+            w_fallback = client.write_rich_doc("doc_demo", spec, replace_existing=True)
+        self.assertFalse(w_fallback["replaced_existing"])
+        self.assertEqual(w_fallback["images_embedded"], 0)
+        self.assertEqual(w_fallback["todos_written"], 2)
+        self.assertEqual(len(w_fallback["warnings"]), 2)
+
+        # Verify QR registration URL with 13 scopes still fits inside 450-char QR payload budget
+        qr_url = feishu_auth.decorate_registration_url("https://open.feishu.cn/page/launcher?user_code=ABCD-1234")
+        self.assertLessEqual(len(qr_url), 450)
+        self.assertIn("drive:file:upload", feishu_auth.WAYGO_FEISHU_ADDONS["scopes"]["tenant"])
+        self.assertIn("docx:document:readonly", feishu_auth.WAYGO_FEISHU_ADDONS["scopes"]["tenant"])
 
     def test_mcp_server_protocol_and_http_bridge_openapi(self) -> None:
         init_resp = mcp_server.handle_rpc({"jsonrpc": "2.0", "id": 1, "method": "initialize", "params": {}})
@@ -695,9 +857,14 @@ class WayGoTestSuite(unittest.TestCase):
                 },
             ),
         ]
-        with mock.patch.object(feishu_auth, "_post_form", side_effect=responses):
+        with (
+            mock.patch.object(feishu_auth, "_post_form", side_effect=responses),
+            mock.patch.object(feishu_auth, "_open_url_in_browser", return_value=(True, "mock_open")) as m_open,
+        ):
             started = feishu_auth.begin_qr_registration()
             self.assertTrue(started["ok"])
+            self.assertTrue(started["browser_opened"])
+            self.assertEqual(started["auth_priority"], ["browser_page", "qr_code", "fallback_link"])
             self.assertEqual(started["user_code"], "ABCD-1234")
             self.assertTrue(started["scopes_preloaded"])
             self.assertIn("open.feishu.cn/page/launcher", started["verification_uri_complete"])
@@ -705,6 +872,10 @@ class WayGoTestSuite(unittest.TestCase):
             self.assertIn("addons=", started["verification_uri_complete"])
             self.assertIn("createOnly=true", started["verification_uri_complete"])
             self.assertIn("█", started["qr_terminal"])
+            m_open.assert_called_once_with(started["verification_uri_complete"])
+            qr_page = Path(started["qr_page_path"])
+            self.assertTrue(qr_page.is_file())
+            self.assertIn("<svg", qr_page.read_text(encoding="utf-8"))
 
             pending = feishu_auth.poll_qr_registration(wait=False)
             self.assertFalse(pending["ok"])
@@ -713,6 +884,8 @@ class WayGoTestSuite(unittest.TestCase):
             done = feishu_auth.poll_qr_registration(wait=False)
             self.assertTrue(done["ok"])
             self.assertEqual(done["status"], "authorized")
+            # Temporary QR HTML page is cleaned up once auth completes
+            self.assertFalse(qr_page.exists())
             # Ensure plaintext secret is NEVER returned in output
             self.assertNotIn("super_secret_should_never_echo", json.dumps(done))
 
