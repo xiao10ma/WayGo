@@ -1,15 +1,20 @@
-"""Feishu/Lark official QR-code app registration (RFC 8628 Device Flow).
+"""Feishu/Lark official app registration (RFC 8628 Device Flow).
 
 Uses Feishu's official endpoint `https://accounts.feishu.cn/oauth/v1/app/registration`
 (and `https://accounts.larksuite.com/oauth/v1/app/registration` for international Lark)
 with pure Python 3 stdlib — zero third-party packages required.
 
-Matches the `botmux` terminal QR experience:
-- Generates a bit-exact Unicode terminal QR code printed directly by the CLI
-  to stderr so it is never corrupted by LLM re-typing.
-- Pre-fills all 11 fine-grained WayGo tenant scopes (`addons` + `createOnly=true`)
-  during the single QR scan so users get calendar, docx, bitable, bot card & image
-  upload ready out of the box with zero manual Developer Console setup.
+3-tier authorization priority (works seamlessly inside collapsed AI Agent TUIs):
+1. Default: automatically open the Feishu official authorization page in the OS browser
+   (1-click confirm if logged in, or Feishu's own official login QR code).
+2. Fallback QR: generate a crisp standalone local SVG QR page (`feishu-qr.html`,
+   auto-deleted after authorization) plus terminal QR for direct CLI runs.
+3. Fallback URL: return the full `verification_uri_complete` and `user_code`.
+
+Pre-fills all 13 fine-grained WayGo tenant scopes (`addons` + `createOnly=true`)
+in a single authorization step so users get calendar, rich mobile docx handbook
+(with inline route map upload & in-place updates), bitable, bot card & image
+upload ready out of the box with zero manual Developer Console setup.
 
 Security guarantee:
 - `client_secret` returned by Feishu is written directly to ~/.config/waygo/config.json
@@ -20,16 +25,21 @@ from __future__ import annotations
 
 import base64
 import gzip
+import html
 import json
 import os
+import shutil
+import subprocess
+import sys
 import time
 import urllib.error
 import urllib.parse
 import urllib.request
+import webbrowser
 from pathlib import Path
 from typing import Any
 
-from .qrcode_gen import render_terminal
+from .qrcode_gen import render_svg, render_terminal
 from .storage import get_waygo_home, load_config, mask_secret, now_iso, save_config
 
 ACCOUNTS_ORIGINS: dict[str, str] = {
@@ -58,7 +68,9 @@ WAYGO_FEISHU_ADDONS: dict[str, Any] = {
             "calendar:calendar.event:update",
             "calendar:calendar.event:delete",
             "docx:document:create",
+            "docx:document:readonly",
             "docx:document:write_only",
+            "drive:file:upload",
             "base:app:create",
             "base:table:create",
             "base:record:create",
@@ -70,6 +82,142 @@ WAYGO_FEISHU_ADDONS: dict[str, Any] = {
 
 def _pending_file() -> Path:
     return get_waygo_home() / ".pending_feishu_auth.json"
+
+
+def _qr_page_file() -> Path:
+    return get_waygo_home() / "feishu-qr.html"
+
+
+def _open_url_in_browser(url: str) -> tuple[bool, str]:
+    """Open `url` in the OS default browser without blocking; gracefully skip on headless hosts."""
+    if os.environ.get("WAYGO_NO_BROWSER") == "1":
+        return False, "disabled"
+    try:
+        if sys.platform == "darwin":
+            subprocess.Popen(["open", url], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+            return True, "macos_open"
+        if sys.platform == "win32":
+            os.startfile(url)  # type: ignore[attr-defined]
+            return True, "windows_startfile"
+        if not (os.environ.get("DISPLAY") or os.environ.get("WAYLAND_DISPLAY")):
+            return False, "headless"
+        xdg = shutil.which("xdg-open")
+        if xdg:
+            subprocess.Popen([xdg, url], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+            return True, "xdg_open"
+        opened = webbrowser.open(url)
+        return bool(opened), "webbrowser" if opened else "unavailable"
+    except OSError as exc:
+        return False, str(exc)
+
+
+def _write_qr_page(verify_url: str, qr_target_url: str, user_code: str, expires_in_min: int) -> Path:
+    """Write a crisp standalone local SVG QR fallback page (auto-deleted after auth completes)."""
+    svg = render_svg(qr_target_url, border=4, ecc="L")
+    safe_url = html.escape(verify_url, quote=True)
+    safe_code = html.escape(user_code or "-")
+    page_html = f"""<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="UTF-8" />
+<meta name="viewport" content="width=device-width, initial-scale=1.0" />
+<title>WayGo · 飞书一键授权</title>
+<style>
+  * {{ box-sizing: border-box; margin: 0; padding: 0; }}
+  body {{
+    font-family: -apple-system, BlinkMacSystemFont, "PingFang SC", "Microsoft YaHei", sans-serif;
+    background: linear-gradient(145deg, #faf5ee 0%, #f4ebe0 100%);
+    color: #2f2520;
+    min-height: 100vh;
+    display: flex;
+    align-items: center;
+    justify-content: center;
+    padding: 24px;
+  }}
+  .card {{
+    background: #fffdf9;
+    border: 1px solid #eadcc9;
+    border-radius: 22px;
+    padding: 30px 32px 26px;
+    max-width: 420px;
+    width: 100%;
+    text-align: center;
+    box-shadow: 0 18px 46px rgba(102, 66, 38, 0.12);
+  }}
+  .badge {{
+    display: inline-block;
+    background: #de755a;
+    color: #fff;
+    font-size: 12px;
+    font-weight: 700;
+    padding: 4px 12px;
+    border-radius: 999px;
+    margin-bottom: 12px;
+  }}
+  h1 {{ font-size: 20px; margin-bottom: 8px; }}
+  .sub {{ font-size: 13px; color: #756256; line-height: 1.5; margin-bottom: 18px; }}
+  .qr-box {{
+    width: 280px;
+    height: 280px;
+    margin: 0 auto 16px;
+    padding: 12px;
+    background: #fff;
+    border: 1px solid #ece0d1;
+    border-radius: 16px;
+    box-shadow: 0 6px 20px rgba(86, 56, 34, 0.08);
+  }}
+  .qr-box svg {{ width: 100%; height: 100%; display: block; }}
+  .code-pill {{
+    display: inline-block;
+    background: #f8efe4;
+    border: 1px solid #ecd8c2;
+    color: #5c4132;
+    font-size: 13px;
+    font-weight: 700;
+    padding: 6px 14px;
+    border-radius: 999px;
+    margin-bottom: 16px;
+    letter-spacing: 0.04em;
+  }}
+  .btn {{
+    display: block;
+    width: 100%;
+    background: #3370ff;
+    color: #fff;
+    text-decoration: none;
+    font-size: 14px;
+    font-weight: 700;
+    padding: 12px 16px;
+    border-radius: 12px;
+    margin-bottom: 14px;
+  }}
+  .btn:hover {{ background: #245bdb; }}
+  .note {{ font-size: 12px; color: #8c7a6e; line-height: 1.55; }}
+</style>
+</head>
+<body>
+  <div class="card">
+    <div class="badge">✦ WayGo 飞书一键绑定</div>
+    <h1>手机飞书扫一扫完成授权</h1>
+    <p class="sub">已自动预填日历、云文档、多维表格与机器人发图权限，扫码确认后回到对话告知 AI 即可自动落盘。</p>
+    <div class="qr-box">{svg}</div>
+    <div class="code-pill">确认码：{safe_code} · 约 {expires_in_min} 分钟内有效</div>
+    <a class="btn" href="{safe_url}">电脑已登录飞书？点此直接网页授权 →</a>
+    <p class="note">凭证仅写入本机 600 权限配置文件（~/.config/waygo/config.json），授权完成后此临时页面自动删除。</p>
+  </div>
+</body>
+</html>
+"""
+    path = _qr_page_file()
+    path.parent.mkdir(parents=True, exist_ok=True)
+    tmp = path.with_suffix(".tmp")
+    tmp.write_text(page_html, encoding="utf-8")
+    tmp.replace(path)
+    try:
+        os.chmod(path, 0o600)
+    except OSError:
+        pass
+    return path
 
 
 def encode_addons(addons: dict[str, Any]) -> str:
@@ -85,7 +233,7 @@ def decorate_registration_url(
 ) -> str:
     """Attach Feishu official SDK preset params (`from`, `source`, `tp`, `name`, `createOnly`, `addons`).
 
-    Always pre-fills all 11 fine-grained WayGo tenant scopes so they are granted
+    Always pre-fills all 13 fine-grained WayGo tenant scopes so they are granted
     during the single QR scan with zero manual Developer Console clicks.
     """
     parsed = urllib.parse.urlsplit(base_verify_url)
@@ -153,23 +301,29 @@ def _load_pending() -> dict[str, Any] | None:
 
 
 def _clear_pending() -> None:
-    path = _pending_file()
-    try:
-        if path.exists():
-            path.unlink()
-    except OSError:
-        pass
+    for path in (_pending_file(), _qr_page_file()):
+        try:
+            if path.exists():
+                path.unlink()
+        except OSError:
+            pass
 
 
 def begin_qr_registration(
     brand: str = "feishu",
     app_name: str = DEFAULT_APP_NAME,
+    open_browser: bool = True,
 ) -> dict[str, Any]:
-    """Start Feishu/Lark QR-code app registration (non-blocking).
+    """Start Feishu/Lark app registration (non-blocking) with 3-tier UX:
 
-    Pre-requests all 11 WayGo fine-grained scopes (calendar, docx, base/bitable,
-    bot message & image upload) right during the single QR scan so users don't
-    have to manually configure permissions in Feishu Open Platform.
+    1. Default (`open_browser=True`): automatically open the official Feishu
+       authorization URL in the user's browser (1-click confirm or Feishu native QR).
+    2. Fallback QR: write a crisp local SVG QR page (`feishu-qr.html`) + render
+       terminal QR for direct CLI usage.
+    3. Fallback URL: return `verification_uri_complete` and `user_code`.
+
+    Pre-requests all 13 WayGo fine-grained scopes (calendar, rich docx + drive
+    media upload, base/bitable, bot message & image upload) right during authorization.
     """
     brand_key = "lark" if brand == "lark" else "feishu"
     origin = ACCOUNTS_ORIGINS[brand_key]
@@ -196,7 +350,7 @@ def begin_qr_registration(
         return {
             "ok": False,
             "error": data.get("error", f"http_{status}"),
-            "message": data.get("error_description") or "飞书注册接口未返回扫码链接，请稍后重试或改用手动配置。",
+            "message": data.get("error_description") or "飞书注册接口未返回授权链接，请稍后重试或改用手动配置。",
         }
 
     verify_url = decorate_registration_url(
@@ -204,11 +358,18 @@ def begin_qr_registration(
         app_name=app_name,
     )
     expires_in = int(data.get("expires_in") or data.get("expire_in") or 600)
+    expires_min = max(1, round(expires_in / 60))
     interval = int(data.get("interval") or 5)
     user_code = data.get("user_code", "")
 
     qr_target_url = verify_url if len(verify_url) <= 450 else raw_verify_url
     qr_terminal = render_terminal(qr_target_url, border=2, invert=True, ecc="L")
+    qr_page_path = _write_qr_page(verify_url, qr_target_url, user_code, expires_min)
+
+    browser_opened = False
+    browser_method = "skipped"
+    if open_browser:
+        browser_opened, browser_method = _open_url_in_browser(verify_url)
 
     _save_pending(
         {
@@ -216,26 +377,43 @@ def begin_qr_registration(
             "device_code": device_code,
             "user_code": user_code,
             "verification_uri_complete": verify_url,
+            "qr_page_path": str(qr_page_path),
             "interval": interval,
             "expires_at": int(time.time()) + expires_in,
             "created_at": now_iso(),
         }
     )
 
+    if browser_opened:
+        next_step = (
+            "已自动用默认浏览器打开飞书官方授权页（已一次性预填全部所需权限）；"
+            "请提示用户直接在浏览器确认授权（未登录时飞书页自带扫码登录）。"
+            "如用户更习惯直接手机扫码，可帮其打开本地高清二维码页 `qr_page_path`；"
+            "如需附备用链接请用独立纯文本代码块展示避免折行断链，严禁模型手抄字符块二维码。"
+            "用户确认后调用 `feishu-auth poll` 自动加密保存凭证。"
+        )
+    else:
+        next_step = (
+            "当前环境未能自动拉起浏览器（如远程无桌面环境）；"
+            "请优先告知用户可在可见终端运行 `waygo.py feishu-auth qr` 扫码或打开 `qr_page_path`，"
+            "其次用独立纯文本代码块展示备用链接 `verification_uri_complete` 与确认码 `user_code` 供手动打开。"
+            "严禁模型手抄字符块二维码。用户确认后调用 `feishu-auth poll` 自动加密保存凭证。"
+        )
+
     return {
         "ok": True,
         "brand": brand_key,
         "scopes_preloaded": True,
+        "auth_priority": ["browser_page", "qr_code", "fallback_link"],
+        "browser_opened": browser_opened,
+        "browser_method": browser_method,
+        "qr_page_path": str(qr_page_path),
         "user_code": user_code,
         "verification_uri_complete": verify_url,
         "qr_terminal": qr_terminal,
-        "expires_in_minutes": max(1, round(expires_in / 60)),
+        "expires_in_minutes": expires_min,
         "interval": interval,
-        "next_step": (
-            "命令输出已直接打印原样终端二维码（已预填日历/云文档/多维表格/消息与发图权限）；"
-            "请提示用户扫描上方命令输出中的二维码（或点击备用链接）并在手机飞书确认，"
-            "严禁由模型在回复正文中重新转抄字符块二维码。用户确认后调用 `feishu-auth poll` 自动加密保存凭证。"
-        ),
+        "next_step": next_step,
     }
 
 

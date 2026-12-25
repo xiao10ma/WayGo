@@ -567,3 +567,30 @@ def save_png(text: str, path: str | Path, scale: int = 8, border: int = 4, ecc: 
     tmp.write_bytes(data)
     tmp.replace(out)
     return out
+
+
+def render_svg(text: str, border: int = 4, ecc: str = "auto") -> str:
+    """Render a crisp resolution-independent SVG QR code (pure Python stdlib)."""
+    mat = encode_matrix(text, ecc=ecc)
+    size = len(mat)
+    total = size + 2 * border
+    cmds: list[str] = []
+    for r in range(size):
+        row = mat[r]
+        c = 0
+        while c < size:
+            if row[c]:
+                start = c
+                while c < size and row[c]:
+                    c += 1
+                cmds.append(f"M{start + border},{r + border}h{c - start}v1h-{c - start}z")
+            else:
+                c += 1
+    path_d = "".join(cmds)
+    return (
+        f'<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 {total} {total}" '
+        f'shape-rendering="crispEdges" role="img" aria-label="Feishu QR Code">'
+        f'<rect width="100%" height="100%" fill="#ffffff"/>'
+        f'<path d="{path_d}" fill="#1f2329"/>'
+        f"</svg>"
+    )

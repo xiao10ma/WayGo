@@ -18,6 +18,7 @@ import http_bridge
 import mcp_server
 import waygo
 from lib import quick, rail
+from lib.feishu import build_rich_doc_spec
 
 
 class QuickSearchTests(unittest.TestCase):
@@ -50,6 +51,14 @@ class QuickSearchTests(unittest.TestCase):
         self.domestic.return_value = {"ok": True, "providers": {"fliggy": {"status": "quoted"}},
                                       "quotes": [self.flight, dict(self.flight, id="express", base_fare=550, main_leg_min=120)]}
         self.wego.return_value = {"ok": False}
+
+    def test_mobile_handbook_with_incomplete_fares(self):
+        trip = dict(self.args, trip_id="test", end_date=self.end, price_quotes=[self.flight])
+        spec = build_rich_doc_spec(trip, planning_style="flexible")
+        self.assertIn("税费待核", str(spec))
+        self.assertNotIn("最低真实落地价", str(spec))
+        self.flight["trip_query"] = {"destination": "深圳"}
+        self.assertNotIn("EX100", str(build_rich_doc_spec(trip, planning_style="flexible")))
 
     def test_agent_selects_best_without_setup_or_double_query(self):
         result = mcp_server.handle_rpc({"jsonrpc": "2.0", "id": 1, "method": "tools/call", "params": {

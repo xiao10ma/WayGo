@@ -132,6 +132,94 @@ def _q(text: str) -> str:
     return urllib.parse.quote(text, safe="")
 
 
+def build_stop_nav_links(
+    name: str,
+    *,
+    place: str = "",
+    city: str = "",
+    lat: float | None = None,
+    lng: float | None = None,
+    coord_sys: str = "wgs84",
+    scope: str = "domestic",
+) -> dict[str, str]:
+    """Build mobile-friendly one-tap navigation URLs for an itinerary stop.
+
+    Domestic trips return Amap (primary, with `callnative=1` to launch Amap App
+    directly from Feishu mobile) and Baidu Maps fallback; international trips
+    return Google Maps.
+    """
+    label = (name or place or city).strip()
+    query_place = (place or name or "").strip()
+    city_clean = (city or "").strip()
+    full_query = f"{city_clean} {query_place}".strip() if (city_clean and city_clean not in query_place) else (query_place or city_clean)
+
+    has_coords = lat is not None and lng is not None
+    if scope == "international":
+        if has_coords:
+            q_val = f"{float(lat):.6f},{float(lng):.6f}"
+        else:
+            q_val = full_query or label
+        gmap_url = "https://www.google.com/maps/search/?" + urllib.parse.urlencode({"api": 1, "query": q_val})
+        return {
+            "primary_label": "Google 导航",
+            "primary_url": gmap_url,
+            "google_maps": gmap_url,
+        }
+
+    # Domestic China: Amap URI API (opens Amap App if installed, else mobile web)
+    if has_coords:
+        lat_f, lng_f = float(lat), float(lng)
+        if coord_sys != "gcj02":
+            from .routemap import wgs84_to_gcj02
+
+            lat_f, lng_f = wgs84_to_gcj02(lat_f, lng_f)
+        amap_url = (
+            "https://uri.amap.com/marker?"
+            + urllib.parse.urlencode(
+                {
+                    "position": f"{lng_f:.6f},{lat_f:.6f}",
+                    "name": label or query_place,
+                    "callnative": 1,
+                }
+            )
+        )
+        baidu_url = (
+            "https://api.map.baidu.com/marker?"
+            + urllib.parse.urlencode(
+                {
+                    "location": f"{lat_f:.6f},{lng_f:.6f}",
+                    "title": label or query_place,
+                    "content": full_query or label,
+                    "output": "html",
+                    "coord_type": "gcj02",
+                    "src": "webapp.waygo",
+                }
+            )
+        )
+    else:
+        amap_params: dict[str, Any] = {"keyword": query_place or label, "callnative": 1}
+        if city_clean:
+            amap_params["city"] = city_clean
+        amap_url = "https://uri.amap.com/search?" + urllib.parse.urlencode(amap_params)
+        baidu_url = (
+            "https://api.map.baidu.com/geocoder?"
+            + urllib.parse.urlencode(
+                {
+                    "address": full_query or label,
+                    "output": "html",
+                    "src": "webapp.waygo",
+                }
+            )
+        )
+
+    return {
+        "primary_label": "高德导航",
+        "primary_url": amap_url,
+        "amap": amap_url,
+        "baidu": baidu_url,
+    }
+
+
 def generate_links(
     origin: str,
     destination: str,
