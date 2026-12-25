@@ -475,6 +475,9 @@ def extract_stops_from_trip(trip: dict[str, Any]) -> list[dict[str, Any]]:
         theme = day.get("theme", "")
         day_label = f"Day {d_idx}｜{date_str}" + (f" · {theme}" if theme else "")
         for item in day.get("items") or []:
+            # An unplanned day is a calendar entry, not a location to look up.
+            if day.get("stops_source") == "free" and item.get("type") == "free" and not item.get("place"):
+                continue
             stops.append(
                 {
                     "day_index": d_idx,

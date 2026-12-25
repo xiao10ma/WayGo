@@ -46,7 +46,9 @@ FIELDS = {
     "outbound_transfers": quick.QUICK_FIELDS["transfers"],
     "return_transfers": quick.QUICK_FIELDS["transfers"],
     "days": {"type": "array", "maxItems": 15,
-             "description": "Daily routes excluding station access. Give public stops or minutes and party cash. Mark external estimates with estimate_source. Never invent missing values.",
+             "description": ("Daily routes excluding station access. For sightseeing, use guides and maps to plan "
+                             "days marked needs_stops. Give ordered public stops or minutes and party cash. "
+                             "Mark external estimates with estimate_source. Never invent missing values."),
              "items": {"type": "object", "properties": _DAY, "required": ["date"], "additionalProperties": False}},
 }
 

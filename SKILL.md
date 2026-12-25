@@ -22,7 +22,9 @@ WayGo 覆盖「灵感拍板 → 跨平台透明比价 → 社媒去噪与错峰�
 3. `confirm_dates` 先问改期。正常时先给 `plans[recommended]`（从 0 开始），再简述其他不同选项。说清起降或到站时间、税费来源、可游玩时间和预算缺口。查看 `warnings` 和 `sources`，未拿到火车或机票就说明覆盖限制。没查到合适房型时继续用交通草案。超预算只说明差额和调整办法。
 4. 多人同时展示全员和人均。用 `cash.per_person_subtotal` 表示人均小计，`cash.per_person_total` 表示人均全程。不得把全员价再乘人数。`cash.subtotal` 只能说已计小计，估算的接驳另标。余额或总价为空就不报数，`play_upper_min` 是上限。地点尚未核实时不能保证酒店顺路。全部结果直接在对话中呈现。预订、持久化和飞书同步另行确认。
 
-5. 在对话里按天展示 `plans[i].itinerary`。出发、抵达是报价时刻，`stops_source=suggestion` 是游览建议。其他城市、需要指定景点或偏好时，由 Agent 按用户意图选取公共地点，能查地图时先核对，再通过 `days[].stops` 和 `plan_b` 传入。看到 `needs_stops` 或 `unscheduled_stops` 要说明空档和冲突，不得把它们当作已安排。
+5. 用户要游玩行程时，所有目的地都按阶段 3 和[每日排程规则](references/itinerary-social.md)主动规划。只问票价时跳过这一步。
+   - 以 `plans[i].itinerary` 的车次、航班和用户指定地点为准。对 `needs_stops` 的日期，结合同行人、兴趣、天气、节奏和可用时间，主动查近期攻略与避坑信息。用可用的地图工具核对地点、营业时间和通勤，再按片区排出顺路的景点、美食和雨天备选。先展示无酒店草案，再按路线建议住宿区域。用户想留白的时段保持空闲。
+   - 直接在对话里展示每日安排。查询组合时用 `days[].stops` 传入选好的地标顺序，室内备选用同日的 `plan_b`。遇到 `unscheduled_stops` 要调整日期或说明冲突。查不到的营业时间、接驳和费用标为待核实。详见[如何补全每日路线](references/domestic-search.md#确认方案与生成行程)。
 6. 用户想保留某一方案时，调用本地 `waygo_apply_plan`，使用当前会话返回的 `decision_id` 和用户选中的 `plan_index`（从 0 开始，第二个是 1）。默认预览。明确同意保存才用 `confirm=true`，无需重新录入价格。若报价已过期，先重查并请用户核对变化。直接展示每日行程及可用的手账图，无需用户打开 HTML。飞书使用返回的 `feishu_preview` 预览，明确同意发送后另调 `waygo_feishu_sync`。仅有 HTTP 能力时直接在对话里交付行程。[详细流程](references/domestic-search.md#确认方案与生成行程)
 
 ### 公交、地铁和打车费用

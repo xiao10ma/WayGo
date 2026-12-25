@@ -326,6 +326,9 @@ class TripTests(unittest.TestCase):
         self.assertTrue(any(c.args[1]["origin_place"] == "乙酒店" for c in arms.call_args_list))
         d = r["plans"][0]["days"][1]
         self.assertEqual((d["commute_min"], d["cash"], d["play_min"]), (26, 6, 634))
+        visits = r["plans"][0]["itinerary"][1]["items"]
+        self.assertEqual([item["place"] for item in visits], d["stops"])
+        self.assertTrue(all(item["time"] == "" for item in visits))
         self.assertIsNone(r["plans"][0]["days"][0]["commute_min"])
 
     def test_rail_price_raw_samples_and_invalid_count(self):

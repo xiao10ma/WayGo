@@ -1433,7 +1433,9 @@
       const card = document.getElementById(`map-card-${day.day_index}`);
       const order = day.stops.map(s => esc(s.place || s.short_name || s.name)).join("<span>→</span>");
       card.className = "day-order";
-      card.innerHTML = `<strong>今日顺序 · 暂无地图坐标</strong>${order}`;
+      card.innerHTML = order
+        ? `<strong>今日顺序 · 暂无地图坐标</strong>${order}`
+        : `<strong>${esc(day.theme || "自由安排")}</strong>`;
       return;
     }
     const minLat = Math.min(...pts.map(p => p.map_lat));

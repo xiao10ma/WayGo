@@ -162,9 +162,11 @@ def _build_journal_payload(
         inline_data_uri=True,
     )
 
-    # Group stops by day & preserve plan_b + theme from original itinerary
+    # Keep draft days with no visits (free time or conflicts) without inventing map pins.
     itinerary = trip.get("itinerary") or []
-    day_groups: dict[int, list[dict[str, Any]]] = {}
+    day_groups: dict[int, list[dict[str, Any]]] = {
+        i: [] for i, day in enumerate(itinerary, 1) if "stops_source" in day
+    }
     for s in enriched:
         d_idx = int(s.get("day_index") or 1)
         day_groups.setdefault(d_idx, []).append(s)
