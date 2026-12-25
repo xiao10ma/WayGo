@@ -105,16 +105,20 @@ def run_feishu_setup() -> None:
     if mode == "1":
         brand_ans = _ask_choice("选择飞书版本：", [("1", "中国大陆飞书 (feishu.cn)"), ("2", "国际版 Lark (larksuite.com)")], default="1")
         brand = "lark" if brand_ans == "2" else "feishu"
-        print("正在向飞书官方申请一键确认链接...")
+        print("正在向飞书官方申请扫码二维码...")
         res = begin_qr_registration(brand=brand)
         if not res.get("ok"):
             print(_c(f"申请失败：{res.get('message')}", YELLOW))
             return
-        print(f"\n{_c('请打开下方飞书官方链接（或用手机飞书打开）并点击确认授权：', BOLD)}")
-        print(f"  {_c(res['verification_uri_complete'], CYAN)}")
+        print(f"\n{_c('请打开手机飞书扫一扫下方二维码完成创建与绑定：', BOLD)}")
+        if res.get("qr_terminal"):
+            print(res["qr_terminal"])
+        if res.get("qr_png_path"):
+            print(f"  二维码图片已保存：{_c(res['qr_png_path'], DIM)}")
+        print(f"  备用确认链接：{_c(res['verification_uri_complete'], CYAN)}")
         if res.get("user_code"):
             print(f"  确认码：{_c(res['user_code'], GREEN)}")
-        print(f"  有效期约 {res['expires_in_minutes']} 分钟，正在等待你在飞书端确认（Ctrl-C 可取消）...")
+        print(f"  有效期约 {res['expires_in_minutes']} 分钟，正在等待你在手机飞书扫码确认（Ctrl-C 可取消）...")
         poll = poll_qr_registration(wait=True, timeout_sec=300)
         if poll.get("ok"):
             print(_c(f"✓ {poll['message']}", GREEN))

@@ -398,6 +398,13 @@ class WayGoTestSuite(unittest.TestCase):
             self.assertTrue(started["ok"])
             self.assertEqual(started["user_code"], "ABCD-1234")
             self.assertIn("open.feishu.cn/page/launcher", started["verification_uri_complete"])
+            self.assertIn("addons=", started["verification_uri_complete"])
+            self.assertIn("from=sdk", started["verification_uri_complete"])
+            self.assertTrue(started["qr_terminal"])
+            self.assertIn("█", started["qr_terminal"])
+            qr_png = Path(started["qr_png_path"])
+            self.assertTrue(qr_png.exists())
+            self.assertTrue(qr_png.read_bytes().startswith(b"\x89PNG\r\n\x1a\n"))
 
             pending = feishu_auth.poll_qr_registration(wait=False)
             self.assertFalse(pending["ok"])
@@ -406,6 +413,8 @@ class WayGoTestSuite(unittest.TestCase):
             done = feishu_auth.poll_qr_registration(wait=False)
             self.assertTrue(done["ok"])
             self.assertEqual(done["status"], "authorized")
+            # Temporary QR file should be cleaned up once authorization completes
+            self.assertFalse(qr_png.exists())
             # Ensure plaintext secret is NEVER returned in output
             self.assertNotIn("super_secret_should_never_echo", json.dumps(done))
 

@@ -401,7 +401,10 @@ def cmd_feishu(args: argparse.Namespace) -> None:
 
 def cmd_feishu_auth(args: argparse.Namespace) -> None:
     if args.action == "begin":
-        _emit(begin_qr_registration(brand=args.brand))
+        res = begin_qr_registration(brand=args.brand, app_name=args.app_name)
+        if res.get("ok") and getattr(args, "print_qr", False) and res.get("qr_terminal"):
+            print(res["qr_terminal"], file=sys.stderr)
+        _emit(res)
     elif args.action == "poll":
         _emit(
             poll_qr_registration(
@@ -412,14 +415,19 @@ def cmd_feishu_auth(args: argparse.Namespace) -> None:
             )
         )
     elif args.action == "qr":
-        started = begin_qr_registration(brand=args.brand)
+        started = begin_qr_registration(brand=args.brand, app_name=args.app_name)
         if not started.get("ok"):
             _emit(started)
             return
-        print(f"请打开飞书官方确认链接：{started['verification_uri_complete']}", file=sys.stderr)
+        print("\n请打开手机飞书扫一扫下方二维码（预填应用名与日程/文档/多维表格权限）：", file=sys.stderr)
+        if started.get("qr_terminal"):
+            print(started["qr_terminal"], file=sys.stderr)
+        if started.get("qr_png_path"):
+            print(f"二维码图片：{started['qr_png_path']}", file=sys.stderr)
+        print(f"备用链接：{started['verification_uri_complete']}", file=sys.stderr)
         if started.get("user_code"):
             print(f"确认码：{started['user_code']}", file=sys.stderr)
-        print("等待飞书端确认授权中...", file=sys.stderr)
+        print("等待手机飞书扫码确认授权中...", file=sys.stderr)
         _emit(poll_qr_registration(wait=True, timeout_sec=args.timeout))
 
 
@@ -627,11 +635,13 @@ def build_parser() -> argparse.ArgumentParser:
             sub_p.add_argument("--confirm", action="store_true")
         sub_p.set_defaults(func=cmd_feishu)
 
-    # feishu-auth (official QR / one-click link registration)
-    s_fa = sub.add_parser("feishu-auth", help="飞书官方一键扫码/链接自动创建应用并绑定凭证")
+    # feishu-auth (official QR registration matching botmux)
+    s_fa = sub.add_parser("feishu-auth", help="飞书官方扫码自动创建应用并绑定凭证（终端二维码 + PNG）")
     fa_sub = s_fa.add_subparsers(dest="action", required=True)
-    fa_begin = fa_sub.add_parser("begin", help="发起扫码注册并返回确认链接（非阻塞，适合 Agent 对话）")
+    fa_begin = fa_sub.add_parser("begin", help="发起飞书扫码注册并生成二维码图片与终端二维码（非阻塞，适合 Agent 对话）")
     fa_begin.add_argument("--brand", choices=["feishu", "lark"], default="feishu")
+    fa_begin.add_argument("--app-name", default="WayGo")
+    fa_begin.add_argument("--print-qr", action="store_true", help="同时向 stderr 打印终端二维码")
     fa_begin.set_defaults(func=cmd_feishu_auth)
 
     fa_poll = fa_sub.add_parser("poll", help="检查或轮询扫码确认状态，成功后自动保存至本地 600 配置")
@@ -641,8 +651,9 @@ def build_parser() -> argparse.ArgumentParser:
     fa_poll.add_argument("--timeout", type=int, default=180)
     fa_poll.set_defaults(func=cmd_feishu_auth)
 
-    fa_qr = fa_sub.add_parser("qr", help="一步式终端扫码注册并等待确认")
+    fa_qr = fa_sub.add_parser("qr", help="一步式终端显示飞书二维码并等待扫码确认（同 botmux 体验）")
     fa_qr.add_argument("--brand", choices=["feishu", "lark"], default="feishu")
+    fa_qr.add_argument("--app-name", default="WayGo")
     fa_qr.add_argument("--timeout", type=int, default=300)
     fa_qr.set_defaults(func=cmd_feishu_auth)
 
