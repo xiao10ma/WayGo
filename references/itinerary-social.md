@@ -42,12 +42,14 @@
 
 1. **地理聚簇**：同一天尽量落在 1~2 个相邻片区，避免上午城东、下午城西来回折腾。
 2. **强制自带 Plan B**：每个包含户外景点的行程日，必须在 `plan_b` 字段提供**同片区室内替代方案**（博物馆、美术馆、特色老茶馆、室内市集、SPA/影院/商场美食）。
-3. **结合天气与打包清单**：
+3. **结合天气（雨天先确认改期）与打包清单**：
    ```bash
    python3 scripts/waygo.py weather --trip <trip_id>
    python3 scripts/waygo.py checklist --trip <trip_id> --tags "citywalk,food" --save
    ```
-   若预报提示降雨概率 ≥ 50% 或温差 ≥ 12°C，将 `packing_hints` 合并进清单并把受影响日期的 Plan B 标红提醒。
+   - `weather` 命令默认会自动拉取前后附近几天天气，并在 `date_change_advisory.should_confirm_date == true` 时算出附近更少雨的同天数候选窗口。
+   - **重要**：一旦查到目标日期要下雨，**先向用户展示目标日期及附近几天天气，并用选项确认“是否改期到附近晴天 / 保留原日期走雨天 Plan B / 换目的地”**；等用户确认日期后（若改期先调用 `waygo.py trip update --trip <trip_id> --start ... --end ...`），再敲定最终行程与打包清单。
+   - 确认保留日期后，若预报提示降雨或温差 ≥ 12°C，将 `packing_hints` 合并进清单并把受影响日期的 Plan B 标红提醒。
 
 ### 导入行程 JSON 格式（供提醒生成与飞书同步复用）
 ```json

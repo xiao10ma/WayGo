@@ -120,7 +120,7 @@ def build_openapi_spec(server_url: str = "https://your-waygo-host.example.com") 
             "/api/weather": {
                 "post": {
                     "operationId": "checkTravelWeather",
-                    "summary": "Fetch Open-Meteo daily forecast and rain/temperature Plan B triggers.",
+                    "summary": "Fetch Open-Meteo daily forecast (plus nearby days), evaluate rain/temperature Plan B triggers, and suggest drier nearby date options.",
                     "requestBody": {
                         "required": True,
                         "content": {
@@ -132,12 +132,13 @@ def build_openapi_spec(server_url: str = "https://your-waygo-host.example.com") 
                                         "city": {"type": "string"},
                                         "start_date": {"type": "string"},
                                         "end_date": {"type": "string"},
+                                        "nearby_days": {"type": "integer", "default": 3},
                                     },
                                 }
                             }
                         },
                     },
-                    "responses": {"200": {"description": "Daily forecast and Plan B alerts"}},
+                    "responses": {"200": {"description": "Daily forecast, nearby weather, date-change options, and Plan B alerts"}},
                 }
             },
             "/api/checklist": {
@@ -256,7 +257,12 @@ def handle_api_post(path: str, payload: dict[str, Any]) -> dict[str, Any]:
     if path == "/api/offpeak":
         return compare_offpeak_windows(payload["windows"])
     if path == "/api/weather":
-        return fetch_weather(payload["city"], payload["start_date"], payload["end_date"])
+        return fetch_weather(
+            payload["city"],
+            payload["start_date"],
+            payload["end_date"],
+            nearby_days=int(payload.get("nearby_days", 3)),
+        )
     if path == "/api/checklist":
         return generate_packing_checklist(
             scope=payload.get("scope", "domestic"),
@@ -284,11 +290,19 @@ def handle_api_post(path: str, payload: dict[str, Any]) -> dict[str, Any]:
         trip = load_trip(payload["trip_id"])
         alerts: list[str] = []
         weather_res = None
+        should_offer_reschedule = False
         if not payload.get("skip_weather", False):
-            weather_res = fetch_weather(trip["destination"], trip["start_date"], trip["end_date"])
+            weather_res = fetch_weather(trip["destination"], trip["start_date"], trip["end_date"], nearby_days=3)
             if weather_res.get("ok") and weather_res.get("plan_b", {}).get("needs_plan_b"):
                 for al in weather_res["plan_b"]["alerts"]:
                     alerts.append(f"天气预警 {al['date']}({al['weather']})：{'；'.join(al['reasons'])}")
+            advisory = weather_res.get("date_change_advisory") if weather_res.get("ok") else None
+            if advisory and advisory.get("should_confirm_date"):
+                should_offer_reschedule = True
+                if advisory.get("alternative_windows"):
+                    best = advisory["alternative_windows"][0]
+                    span = best["start_date"] if best["start_date"] == best["end_date"] else f"{best['start_date']}~{best['end_date']}"
+                    alerts.append(f"改期参考：附近更佳天气窗口 {span}（{best['shift_label']}）")
         price_diff = None
         if payload.get("price_snapshot"):
             snaps = trip.setdefault("price_snapshots", [])
@@ -297,6 +311,9 @@ def handle_api_post(path: str, payload: dict[str, Any]) -> dict[str, Any]:
             alerts.extend(price_diff["alerts"])
             snaps.append({"recorded_at": now_iso(), "items": payload["price_snapshot"]})
             save_trip(trip)
+        quick_actions = ["切换雨天 Plan B", "同步最新行程到飞书", "记录一笔行中花销"]
+        if should_offer_reschedule:
+            quick_actions.insert(0, "改期到附近晴天日期")
         return {
             "trip_id": trip["trip_id"],
             "should_notify": len(alerts) > 0,
@@ -305,7 +322,7 @@ def handle_api_post(path: str, payload: dict[str, Any]) -> dict[str, Any]:
             "alerts": alerts,
             "weather": weather_res,
             "price_diff": price_diff,
-            "quick_actions": ["切换雨天 Plan B", "同步最新行程到飞书", "记录一笔行中花销"],
+            "quick_actions": quick_actions,
         }
     if path == "/api/feishu/sync":
         trip = load_trip(payload["trip_id"])

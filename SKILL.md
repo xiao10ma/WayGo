@@ -42,7 +42,19 @@ python3 scripts/waygo.py profile show
   1. 先用 `profile.json` 预填已知默认值（常住地、已去城市、饮食禁忌、常规节奏）。
   2. 不抛长问卷！接受用户一句话描述，最多补问 3 个缺失关键点。
   3. 直接生成 **4 张差异化灵感卡**（省钱错峰档 / 松弛氛围档 / 美食打卡档 / 进阶彩蛋档），让用户“看卡点选、划掉或微调”，轻松拍板。
-  4. 拍板后立即建档：`python3 scripts/waygo.py trip create ...`
+  4. 拍板后先做「天气前置确认」（见下方规则），日期确认后再建档：`python3 scripts/waygo.py trip create ...`（若已建档后改期则执行 `python3 scripts/waygo.py trip update --trip <trip_id> --start ... --end ...`）。
+
+### 前置门禁：下雨 / 恶劣天气先确认日期，再出后续方案
+- **何时触发**：只要用户给出了具体目的地与未来 15 天内的计划日期（无论从阶段 1 拍板进入，还是直接说“我某天想去 XX 玩”），**在展开详细比价与每日排程之前**，必须先查一次天气：
+  `python3 scripts/waygo.py weather --city "<目的地>" --start YYYY-MM-DD --end YYYY-MM-DD`（默认一并查询前后 3 天共附近一周天气）。
+- **雨天暂停与改期选项**：
+  1. 一旦查到目标日期存在降雨/降雪/雷暴风险（`date_change_advisory.should_confirm_date == true`），**先不要直接一口气出完比价表和详细行程！**
+  2. 先把**目标日期 + 附近几天（带星期几、天气、气温与降水概率）**清晰展示给用户。
+  3. 直接给出清晰选项让用户先定日期（可直接复用脚本输出的 `date_change_advisory.suggested_options`）：
+     - **改期到附近天气更好的日期**（列出 1~3 个晴/多云候选日期窗口，注明提前/推迟几天）
+     - **保留原日期**（确认后后续行程优先按雨天/室内 Plan B 编排）
+     - **换一个同期晴天目的地**
+  4. 等用户选定最终日期后，再继续阶段 2 比价与阶段 3 排程（若用户改期且已有行程档案，先用 `trip update` 更新日期）。
 
 ### 阶段 2：多平台查价与透明比价（大交通 + 酒店）
 - **何时触发**：目的地与候选日期确认后，或用户要求查价/比价/判断是否该错峰。
@@ -63,8 +75,8 @@ python3 scripts/waygo.py profile show
   1. **交叉验证去噪**：小红书挖近期新玩法/机位/避雷帖（优先近 3~6 个月，主动过滤软广）+ 大众点评/高德（国内）或 Google Maps（境外）核验真实评分、营业时间、闭馆日与通勤时间。
   2. **双层错峰 + 同伴画像**：落实日期大错峰与景点/餐厅微观错峰（反常规动线、热门店线上取号时间）；按 `solo / couple / parents / kids / commando` 调整步行强度与午休缓冲。
   3. **天气 & 雨天 Plan B & 打包清单**：
-     - 查天气：`python3 scripts/waygo.py weather --trip <trip_id>`
-     - 为每个户外重点附带同区域室内 Plan B。
+     - 若此前尚未查天气，或日期有变动，执行 `python3 scripts/waygo.py weather --trip <trip_id>`；如新查到下雨且用户尚未确认保留原日期，必须先触发「下雨先确认是否改期」流程，展示附近几天天气并给出改期选项后再定稿。
+     - 确认保留雨天日期时，为每个户外重点附带同区域室内 Plan B。
      - 生成清单：`python3 scripts/waygo.py checklist --trip <trip_id> --tags ... --save`
   4. 若有同行人，可汇总候选点投票：`python3 scripts/waygo.py vote --trip <trip_id> --file candidates.json`
 
@@ -108,3 +120,4 @@ python3 scripts/waygo.py profile show
 2. **绝不把敏感信息写入 Skill 或版本库**：身份证号、护照号、飞书 `app_secret`、高德 Key 只允许存在 `~/.config/waygo/`（文件权限 `600`）或环境变量中。
 3. **写飞书前必先 Dry-run**：未经用户确认，不直接调用 `--confirm` 写入飞书日历、云文档、多维表格或群消息。
 4. **境外行程自动切换轻量兼容模式**：创建行程时标记 `--scope international`，自动切换海外查价深链、Google Maps 与护照/签证/汇率/时差提醒。
+5. **查到下雨先问改期，再定后续方案**：凡是未来 15 天内查到计划日期有降雨/恶劣天气风险，必须先展示附近几天天气并询问用户“改期 / 保留原日期走室内 Plan B / 换目的地”，绝不跳过确认直接输出整套方案。

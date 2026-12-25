@@ -22,7 +22,7 @@ from lib.ledger import settle_expenses, tally_votes
 from lib.pricing import compare_offpeak_windows, compare_quotes, diff_price_snapshots, render_comparison_markdown
 from lib.reminders import generate_packing_checklist, generate_reminders
 from lib.storage import add_trip_review, create_trip, load_config, load_profile, load_trip, save_trip, update_profile
-from lib.weather import evaluate_plan_b
+from lib.weather import evaluate_date_change_options, evaluate_plan_b, fetch_weather
 import http_bridge
 import mcp_server
 
@@ -140,7 +140,7 @@ class WayGoTestSuite(unittest.TestCase):
         self.assertEqual(diff["changes"][0]["delta"], -130.0)
         self.assertEqual(len(diff["alerts"]), 1)
 
-    def test_weather_plan_b_evaluation(self) -> None:
+    def test_weather_plan_b_and_nearby_date_change_options(self) -> None:
         plan_b = evaluate_plan_b(
             [
                 {"date": "2026-05-10", "weather": "中雨", "temp_max": 26, "temp_min": 13, "precip_sum_mm": 12.5, "precip_prob_max": 80},
@@ -150,6 +150,54 @@ class WayGoTestSuite(unittest.TestCase):
         self.assertTrue(plan_b["needs_plan_b"])
         self.assertEqual(len(plan_b["alerts"]), 1)
         self.assertTrue(any("雨具" in h for h in plan_b["packing_hints"]))
+
+        # Rainy single-day trip with drier nearby days should ask user before continuing
+        week = [
+            {"date": "2026-05-08", "weather_code": 2, "weather": "多云", "temp_max": 23, "temp_min": 15, "precip_sum_mm": 0.2, "precip_prob_max": 20},
+            {"date": "2026-05-09", "weather_code": 61, "weather": "小雨", "temp_max": 21, "temp_min": 14, "precip_sum_mm": 4.5, "precip_prob_max": 60},
+            {"date": "2026-05-10", "weather_code": 63, "weather": "中雨", "temp_max": 20, "temp_min": 14, "precip_sum_mm": 14.0, "precip_prob_max": 85},
+            {"date": "2026-05-11", "weather_code": 0, "weather": "晴", "temp_max": 25, "temp_min": 15, "precip_sum_mm": 0.0, "precip_prob_max": 5},
+            {"date": "2026-05-12", "weather_code": 1, "weather": "大部晴朗", "temp_max": 26, "temp_min": 16, "precip_sum_mm": 0.0, "precip_prob_max": 10},
+        ]
+        adv = evaluate_date_change_options(week, "2026-05-10", "2026-05-10")
+        self.assertTrue(adv["should_confirm_date"])
+        self.assertEqual(adv["rainy_dates"][0]["date"], "2026-05-10")
+        self.assertEqual(adv["alternative_windows"][0]["start_date"], "2026-05-11")
+        actions = [o["action"] for o in adv["suggested_options"]]
+        self.assertIn("reschedule", actions)
+        self.assertIn("keep_date", actions)
+        self.assertIn("change_destination", actions)
+
+        # Sunny target date should not force date-change confirmation
+        sunny_adv = evaluate_date_change_options(week, "2026-05-11", "2026-05-12")
+        self.assertFalse(sunny_adv["should_confirm_date"])
+        self.assertEqual(sunny_adv["suggested_options"], [])
+
+        # End-to-end fetch_weather with mocked Open-Meteo verifies nearby expansion
+        import datetime as _dt
+        today = _dt.date.today()
+        target = today + _dt.timedelta(days=2)
+        mock_dates = [(today + _dt.timedelta(days=i)).isoformat() for i in range(0, 7)]
+        mock_raw = {
+            "daily": {
+                "time": mock_dates,
+                "weather_code": [0, 2, 63, 0, 1, 2, 0],
+                "temperature_2m_max": [24, 23, 19, 25, 26, 24, 25],
+                "temperature_2m_min": [15, 14, 13, 15, 16, 15, 16],
+                "precipitation_sum": [0.0, 0.0, 11.2, 0.0, 0.0, 0.4, 0.0],
+                "precipitation_probability_max": [10, 20, 80, 5, 10, 25, 10],
+            }
+        }
+        with (
+            mock.patch("lib.weather.geocode_city", return_value={"name": "杭州", "latitude": 30.25, "longitude": 120.16, "timezone": "Asia/Shanghai"}),
+            mock.patch("lib.weather._http_get_json", return_value=mock_raw),
+        ):
+            res = fetch_weather("杭州", target.isoformat(), target.isoformat(), nearby_days=3)
+            self.assertTrue(res["ok"])
+            self.assertEqual(len(res["days"]), 1)
+            self.assertEqual(len(res["nearby_days"]), 7)
+            self.assertTrue(res["date_change_advisory"]["should_confirm_date"])
+            self.assertEqual(res["date_change_advisory"]["alternative_windows"][0]["start_date"], (target + _dt.timedelta(days=1)).isoformat())
 
     def test_reminders_and_packing_checklist(self) -> None:
         trip = create_trip(
@@ -306,6 +354,15 @@ class WayGoTestSuite(unittest.TestCase):
             check=True,
         )
         self.assertEqual(json.loads(r2.stdout)["trip_id"], "hz-xm")
+
+        r2b = subprocess.run(
+            cli + ["trip", "update", "--trip", "hz-xm", "--start", "2026-05-12", "--end", "2026-05-15"],
+            env=env,
+            capture_output=True,
+            text=True,
+            check=True,
+        )
+        self.assertEqual(json.loads(r2b.stdout)["start_date"], "2026-05-12")
 
         r3 = subprocess.run(cli + ["reminders", "--trip", "hz-xm", "--save"], env=env, capture_output=True, text=True, check=True)
         self.assertGreater(json.loads(r3.stdout)["count"], 0)

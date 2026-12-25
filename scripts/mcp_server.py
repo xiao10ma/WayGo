@@ -33,6 +33,7 @@ from lib.storage import (
     now_iso,
     save_trip,
     update_profile,
+    update_trip,
 )
 from lib.weather import fetch_weather
 
@@ -94,6 +95,27 @@ TOOLS: list[dict[str, Any]] = [
         "inputSchema": {"type": "object", "properties": {}},
     },
     {
+        "name": "waygo_trip_update",
+        "description": "Update an existing trip's dates (e.g., rescheduling after rain warning), destination, budget, companion, or status.",
+        "inputSchema": {
+            "type": "object",
+            "required": ["trip_id"],
+            "properties": {
+                "trip_id": {"type": "string"},
+                "title": {"type": "string"},
+                "origin": {"type": "string"},
+                "destination": {"type": "string"},
+                "start_date": {"type": "string", "description": "YYYY-MM-DD"},
+                "end_date": {"type": "string", "description": "YYYY-MM-DD"},
+                "scope": {"type": "string", "enum": ["domestic", "international"]},
+                "companion": {"type": "string"},
+                "travelers": {"type": "array", "items": {"type": "string"}},
+                "budget_cny": {"type": "number"},
+                "status": {"type": "string", "enum": ["planning", "booked", "ongoing", "completed"]},
+            },
+        },
+    },
+    {
         "name": "waygo_generate_links",
         "description": "Generate pre-filled search & price-check URLs across 12306/Ctrip/Fliggy/Meituan/Xiaohongshu (or Trip.com/Booking/Agoda/Google Flights/Google Maps for international).",
         "inputSchema": {
@@ -132,7 +154,7 @@ TOOLS: list[dict[str, Any]] = [
     },
     {
         "name": "waygo_check_weather",
-        "description": "Fetch zero-API-key daily weather forecast from Open-Meteo and evaluate rain/temperature Plan B triggers.",
+        "description": "Fetch zero-API-key daily weather forecast from Open-Meteo (including nearby days by default), evaluate rain/temperature Plan B triggers, and suggest drier nearby date options when rain is detected.",
         "inputSchema": {
             "type": "object",
             "required": ["city", "start_date", "end_date"],
@@ -140,6 +162,7 @@ TOOLS: list[dict[str, Any]] = [
                 "city": {"type": "string"},
                 "start_date": {"type": "string"},
                 "end_date": {"type": "string"},
+                "nearby_days": {"type": "integer", "default": 3},
             },
         },
     },
@@ -265,6 +288,8 @@ def dispatch_tool(name: str, args: dict[str, Any]) -> Any:
         )
     if name == "waygo_trip_list":
         return {"trips": list_trips()}
+    if name == "waygo_trip_update":
+        return update_trip(args["trip_id"], {k: v for k, v in args.items() if k != "trip_id"})
     if name == "waygo_generate_links":
         return generate_links(
             origin=args["origin"],
@@ -282,7 +307,12 @@ def dispatch_tool(name: str, args: dict[str, Any]) -> Any:
     if name == "waygo_compare_offpeak":
         return compare_offpeak_windows(args["windows"])
     if name == "waygo_check_weather":
-        return fetch_weather(args["city"], args["start_date"], args["end_date"])
+        return fetch_weather(
+            args["city"],
+            args["start_date"],
+            args["end_date"],
+            nearby_days=int(args.get("nearby_days", 3)),
+        )
     if name == "waygo_generate_reminders":
         trip = load_trip(args["trip_id"])
         rems = generate_reminders(trip)
@@ -310,11 +340,19 @@ def dispatch_tool(name: str, args: dict[str, Any]) -> Any:
         trip = load_trip(args["trip_id"])
         alerts: list[str] = []
         weather_res = None
+        should_offer_reschedule = False
         if not args.get("skip_weather", False):
-            weather_res = fetch_weather(trip["destination"], trip["start_date"], trip["end_date"])
+            weather_res = fetch_weather(trip["destination"], trip["start_date"], trip["end_date"], nearby_days=3)
             if weather_res.get("ok") and weather_res.get("plan_b", {}).get("needs_plan_b"):
                 for al in weather_res["plan_b"]["alerts"]:
                     alerts.append(f"天气预警 {al['date']}({al['weather']})：{'；'.join(al['reasons'])}")
+            advisory = weather_res.get("date_change_advisory") if weather_res.get("ok") else None
+            if advisory and advisory.get("should_confirm_date"):
+                should_offer_reschedule = True
+                if advisory.get("alternative_windows"):
+                    best = advisory["alternative_windows"][0]
+                    span = best["start_date"] if best["start_date"] == best["end_date"] else f"{best['start_date']}~{best['end_date']}"
+                    alerts.append(f"改期参考：附近更佳天气窗口 {span}（{best['shift_label']}）")
         price_diff = None
         if args.get("price_snapshot"):
             snaps = trip.setdefault("price_snapshots", [])
@@ -323,6 +361,9 @@ def dispatch_tool(name: str, args: dict[str, Any]) -> Any:
             alerts.extend(price_diff["alerts"])
             snaps.append({"recorded_at": now_iso(), "items": args["price_snapshot"]})
             save_trip(trip)
+        quick_actions = ["切换雨天 Plan B", "同步最新行程到飞书", "记录一笔行中花销"]
+        if should_offer_reschedule:
+            quick_actions.insert(0, "改期到附近晴天日期")
         return {
             "trip_id": trip["trip_id"],
             "should_notify": len(alerts) > 0,
@@ -331,7 +372,7 @@ def dispatch_tool(name: str, args: dict[str, Any]) -> Any:
             "alerts": alerts,
             "weather": weather_res,
             "price_diff": price_diff,
-            "quick_actions": ["切换雨天 Plan B", "同步最新行程到飞书", "记录一笔行中花销"],
+            "quick_actions": quick_actions,
         }
     if name == "waygo_feishu_auth_begin":
         return begin_qr_registration(brand=args.get("brand", "feishu"))

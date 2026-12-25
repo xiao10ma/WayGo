@@ -305,6 +305,28 @@ def save_trip(trip: dict[str, Any]) -> Path:
     return path
 
 
+def update_trip(trip_id: str, patch: dict[str, Any]) -> dict[str, Any]:
+    """Update mutable metadata fields on an existing trip (e.g. rescheduling dates)."""
+    trip = load_trip(trip_id)
+    allowed = {
+        "title",
+        "origin",
+        "destination",
+        "start_date",
+        "end_date",
+        "scope",
+        "companion",
+        "travelers",
+        "budget_cny",
+        "status",
+    }
+    for key, val in patch.items():
+        if key in allowed and val is not None:
+            trip[key] = val
+    save_trip(trip)
+    return trip
+
+
 def list_trips() -> list[dict[str, Any]]:
     trips_dir = get_waygo_home() / "trips"
     results: list[dict[str, Any]] = []

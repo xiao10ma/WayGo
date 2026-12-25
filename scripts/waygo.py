@@ -38,6 +38,7 @@ from lib.storage import (
     save_config,
     save_trip,
     update_profile,
+    update_trip,
 )
 from lib.weather import fetch_weather
 from lib.wizard import run_interactive_menu
@@ -157,6 +158,23 @@ def cmd_trip(args: argparse.Namespace) -> None:
         _emit(list_trips())
     elif args.action == "show":
         _emit(load_trip(args.trip))
+    elif args.action == "update":
+        updated = update_trip(
+            args.trip,
+            {
+                "title": args.title,
+                "origin": args.origin,
+                "destination": args.destination,
+                "start_date": args.start,
+                "end_date": args.end,
+                "scope": args.scope,
+                "companion": args.companion,
+                "travelers": _split_csv(args.travelers),
+                "budget_cny": args.budget,
+                "status": args.status,
+            },
+        )
+        _emit(updated)
     elif args.action == "import-itinerary":
         trip = load_trip(args.trip)
         payload = _read_json_arg(args.file, args.json)
@@ -225,13 +243,14 @@ def cmd_offpeak(args: argparse.Namespace) -> None:
 
 
 def cmd_weather(args: argparse.Namespace) -> None:
+    nearby_days = max(0, int(args.nearby_days))
     if args.trip:
         trip = load_trip(args.trip)
-        res = fetch_weather(trip["destination"], trip["start_date"], trip["end_date"])
+        res = fetch_weather(trip["destination"], trip["start_date"], trip["end_date"], nearby_days=nearby_days)
     else:
         if not (args.city and args.start and args.end):
             raise ValueError("请指定 --trip，或同时提供 --city、--start 和 --end。")
-        res = fetch_weather(args.city, args.start, args.end)
+        res = fetch_weather(args.city, args.start, args.end, nearby_days=nearby_days)
     _emit(res)
 
 
@@ -317,11 +336,16 @@ def cmd_monitor(args: argparse.Namespace) -> None:
     }
 
     if not args.skip_weather:
-        w = fetch_weather(trip["destination"], trip["start_date"], trip["end_date"])
+        w = fetch_weather(trip["destination"], trip["start_date"], trip["end_date"], nearby_days=3)
         report["weather"] = w
         if w.get("ok") and w.get("plan_b", {}).get("needs_plan_b"):
             for al in w["plan_b"]["alerts"]:
                 report["alerts"].append(f"[天气预警 {al['date']}] {al['weather']}：{'；'.join(al['reasons'])}")
+        advisory = w.get("date_change_advisory") if w.get("ok") else None
+        if advisory and advisory.get("should_confirm_date") and advisory.get("alternative_windows"):
+            best = advisory["alternative_windows"][0]
+            span = best["start_date"] if best["start_date"] == best["end_date"] else f"{best['start_date']}~{best['end_date']}"
+            report["alerts"].append(f"[改期参考] 附近更佳天气窗口：{span}（{best['shift_label']}，{best['summary']}）")
 
     if args.snapshot_file or args.snapshot_json:
         current_items = _read_json_arg(args.snapshot_file, args.snapshot_json)
@@ -484,6 +508,20 @@ def build_parser() -> argparse.ArgumentParser:
     t_show.add_argument("--trip", required=True)
     t_show.set_defaults(func=cmd_trip)
 
+    t_upd = trip_sub.add_parser("update", help="修改已有行程日期/目的地/预算/状态")
+    t_upd.add_argument("--trip", required=True)
+    t_upd.add_argument("--title")
+    t_upd.add_argument("--origin")
+    t_upd.add_argument("--destination")
+    t_upd.add_argument("--start", help="YYYY-MM-DD")
+    t_upd.add_argument("--end", help="YYYY-MM-DD")
+    t_upd.add_argument("--scope", choices=["domestic", "international"])
+    t_upd.add_argument("--companion", choices=["solo", "couple", "parents", "kids", "friends", "commando"])
+    t_upd.add_argument("--travelers", help="逗号分隔同行人姓名")
+    t_upd.add_argument("--budget", type=float)
+    t_upd.add_argument("--status", choices=["planning", "booked", "ongoing", "completed"])
+    t_upd.set_defaults(func=cmd_trip)
+
     t_imp = trip_sub.add_parser("import-itinerary")
     t_imp.add_argument("--trip", required=True)
     t_imp.add_argument("--file")
@@ -516,11 +554,12 @@ def build_parser() -> argparse.ArgumentParser:
     s_off.set_defaults(func=cmd_offpeak)
 
     # weather
-    s_w = sub.add_parser("weather", help="Open-Meteo 零 Key 天气查询与 Plan B 评估")
+    s_w = sub.add_parser("weather", help="Open-Meteo 零 Key 天气查询、附近晴天改期建议与 Plan B 评估")
     s_w.add_argument("--trip")
     s_w.add_argument("--city")
     s_w.add_argument("--start")
     s_w.add_argument("--end")
+    s_w.add_argument("--nearby-days", type=int, default=3, help="同时查看前后几天天气用于改期对比（默认 3 天，设为 0 关闭）")
     s_w.set_defaults(func=cmd_weather)
 
     # reminders
