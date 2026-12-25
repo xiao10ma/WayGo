@@ -4,7 +4,6 @@
 <meta charset="UTF-8" />
 <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no, viewport-fit=cover" />
 <title>WayGo 漫游手账</title>
-<link rel="stylesheet" href="https://unpkg.com/leaflet@1.9.4/dist/leaflet.css" crossorigin="" />
 <style>
   :root {
     --paper: #fbf6ee;
@@ -30,6 +29,11 @@
   }
 
   * { box-sizing: border-box; margin: 0; padding: 0; -webkit-tap-highlight-color: transparent; }
+
+  html, body {
+    overflow-x: hidden;
+    max-width: 100%;
+  }
 
   body {
     font-family: -apple-system, BlinkMacSystemFont, "PingFang SC", "Hiragino Sans GB", "Noto Sans CJK SC", "Microsoft YaHei", sans-serif;
@@ -354,7 +358,7 @@
   }
   .map-badge {
     position: absolute;
-    left: 10px;
+    right: 10px;
     top: 10px;
     z-index: 600;
     background: rgba(255, 252, 247, 0.94);
@@ -799,9 +803,56 @@
 </div>
 
 <script id="waygo-journal-data" type="application/json">__WAYGO_JOURNAL_DATA__</script>
-<script src="https://unpkg.com/leaflet@1.9.4/dist/leaflet.js" crossorigin=""></script>
 <script>
 (function () {
+  // Load Leaflet CSS + JS asynchronously from China-fast CDNs (never blocks initial journal render!)
+  let leafletState = typeof window.L !== "undefined" ? "ready" : "idle";
+  const leafletWaiters = [];
+  function ensureLeaflet(cb) {
+    if (typeof window.L !== "undefined") {
+      leafletState = "ready";
+      cb(true);
+      return;
+    }
+    leafletWaiters.push(cb);
+    if (leafletState === "loading") return;
+    leafletState = "loading";
+    const cssSources = [
+      "https://s4.zstatic.net/ajax/libs/leaflet/1.9.4/leaflet.min.css",
+      "https://cdn.bootcdn.net/ajax/libs/leaflet/1.9.4/leaflet.min.css",
+      "https://unpkg.com/leaflet@1.9.4/dist/leaflet.css",
+    ];
+    const jsSources = [
+      "https://s4.zstatic.net/ajax/libs/leaflet/1.9.4/leaflet.min.js",
+      "https://cdn.bootcdn.net/ajax/libs/leaflet/1.9.4/leaflet.min.js",
+      "https://unpkg.com/leaflet@1.9.4/dist/leaflet.js",
+    ];
+    const link = document.createElement("link");
+    link.rel = "stylesheet";
+    link.href = cssSources[0];
+    link.onerror = () => { link.href = cssSources[2]; };
+    document.head.appendChild(link);
+
+    let idx = 0;
+    const finish = (ok) => {
+      leafletState = ok ? "ready" : "failed";
+      while (leafletWaiters.length) {
+        const fn = leafletWaiters.shift();
+        try { fn(ok); } catch (_) {}
+      }
+    };
+    const tryNext = () => {
+      if (idx >= jsSources.length) { finish(false); return; }
+      const s = document.createElement("script");
+      s.src = jsSources[idx++];
+      s.async = true;
+      s.onload = () => finish(typeof window.L !== "undefined");
+      s.onerror = () => tryNext();
+      document.head.appendChild(s);
+    };
+    tryNext();
+  }
+
   const DATA = JSON.parse(document.getElementById("waygo-journal-data").textContent || "{}");
   const DAY_COLORS = ["#de7356", "#449483", "#d8902e", "#507391", "#8d6b8e", "#c95b72"];
   const TYPE_META = {
@@ -1229,11 +1280,22 @@
     const corePts = stops.filter(s => s.map_lat != null && s.map_lng != null && !s.is_remote_origin && !s.is_suburban_hub);
     const plotted = corePts.length >= 1 ? corePts : stops.filter(s => s.map_lat != null && s.map_lng != null && !s.is_remote_origin);
 
-    if (typeof L === "undefined" || !plotted.length) {
+    if (typeof window.L === "undefined" || !plotted.length) {
       mapSlot.style.display = "none";
       renderFallbackSvg(day, svgSlot);
+      if (plotted.length && leafletState !== "failed") {
+        ensureLeaflet((ok) => {
+          if (ok && activeTab === `day-${dayIndex}`) {
+            svgSlot.style.display = "none";
+            mapSlot.style.display = "block";
+            renderDayMap(dayIndex);
+          }
+        });
+      }
       return;
     }
+    svgSlot.style.display = "none";
+    mapSlot.style.display = "block";
 
     leafletMap = L.map(mapSlot, {
       zoomControl: !posterMode,

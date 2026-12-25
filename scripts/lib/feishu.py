@@ -10,6 +10,7 @@ Features:
 from __future__ import annotations
 
 import datetime as dt
+import hashlib
 import json
 import mimetypes
 import urllib.error
@@ -118,6 +119,29 @@ class FeishuClient:
         )
         event = data.get("event") or {}
         return event.get("event_id", "")
+
+    def add_calendar_event_attendees(
+        self,
+        calendar_id: str,
+        event_id: str,
+        attendees: list[dict[str, Any]],
+        *,
+        user_id_type: str = "open_id",
+        need_notification: bool = True,
+    ) -> dict[str, Any]:
+        """Invite the user (`open_id`) or trip group (`chat_id`) to a bot-created calendar event.
+
+        Crucial: with `tenant_access_token`, `primary` is the bot's own private calendar.
+        Without adding the user/group as attendee, events stay invisible in the user's Feishu Calendar.
+        """
+        if not attendees:
+            return {}
+        return self._request(
+            "POST",
+            f"/open-apis/calendar/v4/calendars/{calendar_id}/events/{event_id}/attendees",
+            query={"user_id_type": user_id_type},
+            body={"attendees": attendees, "need_notification": bool(need_notification)},
+        )
 
     def delete_calendar_event(self, calendar_id: str, event_id: str) -> None:
         self._request("DELETE", f"/open-apis/calendar/v4/calendars/{calendar_id}/events/{event_id}")
@@ -790,16 +814,6 @@ def build_rich_doc_spec(
             )
         )
     journal = trip.get("journal") or {}
-    journal_url = str(journal.get("published_url") or "").strip()
-    if journal_url:
-        overview_blocks.append(
-            _doc_text_block(
-                [
-                    _doc_run("✨ 手机互动手账网页：", bold=True),
-                    _doc_run("点此打开带实拍图与互动地图的手机网页版", bold=True, link_url=journal_url),
-                ]
-            )
-        )
     if bt_url:
         overview_blocks.append(
             _doc_text_block(
@@ -1108,30 +1122,14 @@ def build_trip_card(
         {"tag": "markdown", "content": "\n".join(summary_lines)},
     ]
 
-    # Prominent mobile-friendly action buttons (EdgeOne interactive H5 first if published!)
-    journal = trip.get("journal") or {}
-    journal_url = str(journal.get("published_url") or "").strip()
+    # Prominent mobile-friendly action buttons (open directly in Feishu mobile app!)
     actions: list[dict[str, Any]] = []
-    if journal_url:
-        actions.append(
-            {
-                "tag": "button",
-                "text": {"tag": "plain_text", "content": "✨ 打开手机互动手账网页"},
-                "type": "primary",
-                "multi_url": {
-                    "url": journal_url,
-                    "pc_url": "",
-                    "android_url": "",
-                    "ios_url": "",
-                },
-            }
-        )
     if sync.get("doc_url"):
         actions.append(
             {
                 "tag": "button",
                 "text": {"tag": "plain_text", "content": "📱 打开手机行程手账"},
-                "type": "default" if journal_url else "primary",
+                "type": "primary",
                 "multi_url": {
                     "url": sync["doc_url"],
                     "pc_url": "",
@@ -1328,10 +1326,102 @@ def build_bitable_payload(trip: dict[str, Any]) -> dict[str, Any]:
     }
 
 
-def build_sync_plan(trip: dict[str, Any], targets: list[str], extra_note: str = "") -> dict[str, Any]:
+def _reminder_fingerprint(reminder: dict[str, Any]) -> str:
+    payload = json.dumps(
+        {
+            "title": reminder.get("title", ""),
+            "start_time": reminder.get("start_time", ""),
+            "end_time": reminder.get("end_time", ""),
+            "description": reminder.get("description", ""),
+            "alert_before_min": int(reminder.get("alert_before_min", 15)),
+        },
+        sort_keys=True,
+        ensure_ascii=False,
+    )
+    return hashlib.sha1(payload.encode("utf-8")).hexdigest()[:16]
+
+
+def _day_fingerprint(day: dict[str, Any]) -> str:
+    payload = json.dumps(day, sort_keys=True, ensure_ascii=False)
+    return hashlib.sha1(payload.encode("utf-8")).hexdigest()[:16]
+
+
+def compute_trip_day_hashes(trip: dict[str, Any]) -> dict[str, str]:
+    """Return `{str(day_index): sha1}` fingerprints for every day in the trip itinerary."""
+    out: dict[str, str] = {}
+    for idx, day in enumerate(trip.get("itinerary") or [], start=1):
+        out[str(idx)] = _day_fingerprint(day)
+    return out
+
+
+def detect_changed_days(trip: dict[str, Any], sync_state: dict[str, Any] | None = None) -> list[int]:
+    """Return 1-based day indices that changed since the last Feishu push (or all days on first push)."""
+    state = sync_state if sync_state is not None else (trip.get("feishu_sync") or {})
+    prev_hashes: dict[str, str] = dict(state.get("sent_day_hashes") or {})
+    cur_hashes = compute_trip_day_hashes(trip)
+    if not prev_hashes:
+        return [int(k) for k in sorted(cur_hashes.keys(), key=int)]
+    changed = [int(k) for k in sorted(cur_hashes.keys(), key=int) if prev_hashes.get(k) != cur_hashes[k]]
+    return changed
+
+
+def select_incremental_day_images(
+    trip: dict[str, Any],
+    images: list[dict[str, Any]],
+    *,
+    day_filter: list[int] | None = None,
+    all_days: bool = False,
+) -> tuple[list[dict[str, Any]], list[int], bool]:
+    """Filter per-day poster/map entries to ONLY changed days on subsequent pushes.
+
+    Returns `(selected_entries, selected_day_indices, is_incremental_subset)`.
+    """
+    if not images:
+        return [], [], False
+    if day_filter:
+        wanted = set(int(d) for d in day_filter)
+        sel = [e for e in images if int(e.get("day_index") or 1) in wanted]
+        return sel, sorted(wanted), True
+    if all_days:
+        return list(images), [int(e.get("day_index") or i) for i, e in enumerate(images, start=1)], False
+
+    sync_state = trip.get("feishu_sync") or {}
+    if not sync_state.get("sent_day_hashes"):
+        return list(images), [int(e.get("day_index") or i) for i, e in enumerate(images, start=1)], False
+
+    changed = detect_changed_days(trip, sync_state)
+    wanted = set(changed)
+    sel = [e for e in images if int(e.get("day_index") or 1) in wanted]
+    return sel, changed, True
+
+
+def record_sent_day_hashes(trip: dict[str, Any], sent_day_indices: list[int] | None = None) -> None:
+    """Persist fingerprints for days whose posters/maps have been pushed to Feishu."""
+    cur_hashes = compute_trip_day_hashes(trip)
+    sync_state = trip.setdefault("feishu_sync", {})
+    sent_hashes = dict(sync_state.get("sent_day_hashes") or {})
+    if sent_day_indices is None:
+        sent_hashes.update(cur_hashes)
+    else:
+        for d in sent_day_indices:
+            k = str(int(d))
+            if k in cur_hashes:
+                sent_hashes[k] = cur_hashes[k]
+    sync_state["sent_day_hashes"] = sent_hashes
+
+
+def build_sync_plan(
+    trip: dict[str, Any],
+    targets: list[str],
+    extra_note: str = "",
+    *,
+    day_filter: list[int] | None = None,
+    all_days: bool = False,
+) -> dict[str, Any]:
     """Generate a complete Dry-run preview before touching Feishu APIs."""
     sync_state = trip.get("feishu_sync") or {}
     existing_events = sync_state.get("calendar_events") or {}
+    existing_hashes = sync_state.get("calendar_event_hashes") or {}
     plan: dict[str, Any] = {
         "trip_id": trip["trip_id"],
         "dry_run": True,
@@ -1343,9 +1433,16 @@ def build_sync_plan(trip: dict[str, Any], targets: list[str], extra_note: str = 
         cal_actions = []
         for r in trip.get("reminders") or []:
             ex_id = existing_events.get(r["key"], "")
+            cur_h = _reminder_fingerprint(r)
+            if ex_id and existing_hashes.get(r["key"]) == cur_h:
+                op = "unchanged"
+            elif ex_id:
+                op = "update"
+            else:
+                op = "create"
             cal_actions.append(
                 {
-                    "op": "update" if ex_id else "create",
+                    "op": op,
                     "key": r["key"],
                     "event_id": ex_id or "(new)",
                     "start_time": r["start_time"],
@@ -1353,7 +1450,11 @@ def build_sync_plan(trip: dict[str, Any], targets: list[str], extra_note: str = 
                     "alert_before_min": r.get("alert_before_min", 15),
                 }
             )
-        plan["actions"]["calendar"] = {"count": len(cal_actions), "events": cal_actions}
+        plan["actions"]["calendar"] = {
+            "count": len(cal_actions),
+            "pending_changes": sum(1 for a in cal_actions if a["op"] != "unchanged"),
+            "events": cal_actions,
+        }
 
     if "doc" in targets:
         doc_spec = build_rich_doc_spec(trip)
@@ -1379,19 +1480,29 @@ def build_sync_plan(trip: dict[str, Any], targets: list[str], extra_note: str = 
         }
 
     if "card" in targets:
-        map_entries = _collect_route_map_images(trip)
+        all_entries = _collect_route_map_images(trip)
+        sel_entries, sel_days, is_inc = select_incremental_day_images(
+            trip, all_entries, day_filter=day_filter, all_days=all_days
+        )
         plan["actions"]["card"] = {
             "op": "send_message",
-            "includes_route_map_image": bool(map_entries),
-            "route_map_count": len(map_entries),
+            "includes_route_map_image": bool(sel_entries),
+            "route_map_count": len(sel_entries),
+            "selected_days": sel_days,
+            "incremental_only": is_inc,
             "card_preview": build_trip_card(trip, extra_note=extra_note),
         }
 
     if "map" in targets:
-        map_entries = _collect_route_map_images(trip)
+        all_entries = _collect_route_map_images(trip)
+        sel_entries, sel_days, is_inc = select_incremental_day_images(
+            trip, all_entries, day_filter=day_filter, all_days=all_days
+        )
         plan["actions"]["map"] = {
-            "op": "upload_and_send_daily_images",
-            "count": len(map_entries),
+            "op": "upload_and_send_changed_days" if is_inc else "upload_and_send_daily_images",
+            "count": len(sel_entries),
+            "selected_days": sel_days,
+            "incremental_only": is_inc,
             "days": [
                 {
                     "day_index": e["day_index"],
@@ -1399,10 +1510,10 @@ def build_sync_plan(trip: dict[str, Any], targets: list[str], extra_note: str = 
                     "png_path": e["png_path"],
                     "ready": Path(e["png_path"]).is_file(),
                 }
-                for e in map_entries
+                for e in sel_entries
             ],
-            "png_path": map_entries[0]["png_path"] if map_entries else "",
-            "ready": bool(map_entries) and all(Path(e["png_path"]).is_file() for e in map_entries),
+            "png_path": sel_entries[0]["png_path"] if sel_entries else "",
+            "ready": bool(sel_entries) and all(Path(e["png_path"]).is_file() for e in sel_entries),
         }
 
     return plan
@@ -1414,10 +1525,13 @@ def sync_trip_to_feishu(
     targets: list[str],
     dry_run: bool = True,
     extra_note: str = "",
+    *,
+    day_filter: list[int] | None = None,
+    all_days: bool = False,
 ) -> dict[str, Any]:
-    """Execute dry-run or live idempotent sync to Feishu Calendar / Doc / Bitable / Card."""
+    """Execute dry-run or live idempotent incremental sync to Feishu Calendar / Doc / Bitable / Card / Map / ICS."""
     if dry_run:
-        return build_sync_plan(trip, targets=targets, extra_note=extra_note)
+        return build_sync_plan(trip, targets=targets, extra_note=extra_note, day_filter=day_filter, all_days=all_days)
 
     app_id = feishu_cfg.get("app_id", "")
     app_secret = feishu_cfg.get("app_secret", "")
@@ -1432,6 +1546,8 @@ def sync_trip_to_feishu(
         "feishu_sync",
         {
             "calendar_events": {},
+            "calendar_event_hashes": {},
+            "sent_day_hashes": {},
             "doc_id": "",
             "doc_url": "",
             "bitable_app_token": "",
@@ -1440,22 +1556,65 @@ def sync_trip_to_feishu(
             "last_synced_at": "",
         },
     )
+    sync_state.setdefault("calendar_event_hashes", {})
+    sync_state.setdefault("sent_day_hashes", {})
     results: dict[str, Any] = {"trip_id": trip["trip_id"], "dry_run": False, "synced": {}}
 
     if "calendar" in targets:
         cal_id = feishu_cfg.get("calendar_id") or "primary"
-        created = updated = 0
+        chat_id = str(feishu_cfg.get("chat_id") or "").strip()
+        recv_type = str(feishu_cfg.get("receive_id_type") or "chat_id").strip()
+        attendee_list: list[dict[str, Any]] = []
+        attendee_uid_type = "open_id"
+        if chat_id:
+            if recv_type == "open_id" or chat_id.startswith("ou_"):
+                attendee_list = [{"type": "user", "user_id": chat_id}]
+                attendee_uid_type = "open_id"
+            elif recv_type == "user_id":
+                attendee_list = [{"type": "user", "user_id": chat_id}]
+                attendee_uid_type = "user_id"
+            elif recv_type == "chat_id" or chat_id.startswith("oc_"):
+                attendee_list = [{"type": "chat", "chat_id": chat_id}]
+
+        created = updated = unchanged = invited = 0
+        attendee_warnings: list[str] = []
         try:
             for r in trip.get("reminders") or []:
                 ex_id = sync_state["calendar_events"].get(r["key"], "")
+                cur_h = _reminder_fingerprint(r)
+                if ex_id and sync_state["calendar_event_hashes"].get(r["key"]) == cur_h:
+                    unchanged += 1
+                    continue
                 ev_id = client.upsert_calendar_event(cal_id, r, existing_event_id=ex_id)
                 if ev_id:
                     sync_state["calendar_events"][r["key"]] = ev_id
+                    sync_state["calendar_event_hashes"][r["key"]] = cur_h
+                    if attendee_list and not ex_id:
+                        try:
+                            client.add_calendar_event_attendees(
+                                cal_id,
+                                ev_id,
+                                attendee_list,
+                                user_id_type=attendee_uid_type,
+                                need_notification=True,
+                            )
+                            invited += 1
+                        except FeishuError as att_exc:
+                            attendee_warnings.append(f"{r['key']}: {att_exc}")
                 if ex_id:
                     updated += 1
                 else:
                     created += 1
-            results["synced"]["calendar"] = {"calendar_id": cal_id, "created": created, "updated": updated}
+            cal_res: dict[str, Any] = {
+                "calendar_id": cal_id,
+                "created": created,
+                "updated": updated,
+                "unchanged": unchanged,
+                "invited": invited,
+            }
+            if attendee_warnings:
+                cal_res["attendee_warnings"] = attendee_warnings
+            results["synced"]["calendar"] = cal_res
         except FeishuError as exc:
             if len(targets) == 1:
                 raise
@@ -1507,10 +1666,13 @@ def sync_trip_to_feishu(
         }
 
     uploaded_map_keys: list[dict[str, Any]] = []
-    map_entries = [e for e in _collect_route_map_images(trip) if Path(e["png_path"]).is_file()]
-    if ("map" in targets or "card" in targets) and map_entries:
+    all_map_entries = [e for e in _collect_route_map_images(trip) if Path(e["png_path"]).is_file()]
+    selected_entries, selected_days, is_incremental_days = select_incremental_day_images(
+        trip, all_map_entries, day_filter=day_filter, all_days=all_days
+    )
+    if ("map" in targets or "card" in targets) and selected_entries:
         try:
-            for entry in map_entries:
+            for entry in selected_entries:
                 ikey = client.upload_image(entry["png_path"], image_type="message")
                 uploaded_map_keys.append(
                     {
@@ -1531,38 +1693,56 @@ def sync_trip_to_feishu(
         chat_id = feishu_cfg.get("chat_id", "")
         if not chat_id:
             raise FeishuError("发送飞书地图图片需要配置 FEISHU_CHAT_ID（或个人 open_id）。")
-        if not uploaded_map_keys:
+        if not all_map_entries:
             raise FeishuError("尚未生成行程动线地图 PNG，请先运行 `waygo.py map --trip <trip_id>`。")
-        sent_maps = []
-        for entry in uploaded_map_keys:
-            resp = client.send_image(chat_id, feishu_cfg.get("receive_id_type", "chat_id"), entry["image_key"])
-            sent_maps.append(
-                {
-                    "day_index": entry["day_index"],
-                    "day_label": entry["day_label"],
-                    "image_key": entry["image_key"],
-                    "message_id": resp.get("message_id", ""),
-                }
-            )
-        results["synced"]["map"] = {
-            "count": len(sent_maps),
-            "sent": sent_maps,
-            "image_key": sent_maps[0]["image_key"],
-            "message_id": sent_maps[0]["message_id"],
-            "receive_id": chat_id,
-        }
+        if not uploaded_map_keys and is_incremental_days:
+            results["synced"]["map"] = {
+                "count": 0,
+                "sent": [],
+                "skipped_unchanged": True,
+                "message": "各天行程均未变动，已跳过重复发送海报/地图（如需强制全量重发请加 --all-days）。",
+                "receive_id": chat_id,
+            }
+        else:
+            sent_maps = []
+            for entry in uploaded_map_keys:
+                resp = client.send_image(chat_id, feishu_cfg.get("receive_id_type", "chat_id"), entry["image_key"])
+                sent_maps.append(
+                    {
+                        "day_index": entry["day_index"],
+                        "day_label": entry["day_label"],
+                        "image_key": entry["image_key"],
+                        "message_id": resp.get("message_id", ""),
+                    }
+                )
+            record_sent_day_hashes(trip, [int(e["day_index"]) for e in sent_maps])
+            results["synced"]["map"] = {
+                "count": len(sent_maps),
+                "sent": sent_maps,
+                "incremental_only": is_incremental_days,
+                "image_key": sent_maps[0]["image_key"],
+                "message_id": sent_maps[0]["message_id"],
+                "receive_id": chat_id,
+            }
 
     if "card" in targets:
         chat_id = feishu_cfg.get("chat_id", "")
         if not chat_id:
             raise FeishuError("发送飞书卡片需要配置 FEISHU_CHAT_ID（或 receive_id）。")
-        card = build_trip_card(trip, extra_note=extra_note, image_keys=uploaded_map_keys)
+        card_note = extra_note
+        if is_incremental_days and selected_days and not card_note:
+            day_str = "、".join(f"Day {d}" for d in selected_days)
+            card_note = f"✨ 仅推送本次有变动的行程：{day_str}（其余未改动天数不重复刷屏）。"
+        card = build_trip_card(trip, extra_note=card_note, image_keys=uploaded_map_keys)
         resp = client.send_card(chat_id, feishu_cfg.get("receive_id_type", "chat_id"), card)
+        if uploaded_map_keys:
+            record_sent_day_hashes(trip, [int(e["day_index"]) for e in uploaded_map_keys])
         results["synced"]["card"] = {
             "message_id": resp.get("message_id", ""),
             "receive_id": chat_id,
             "with_map_image": bool(uploaded_map_keys),
             "map_image_count": len(uploaded_map_keys),
+            "incremental_only": is_incremental_days,
         }
 
     sync_state["last_synced_at"] = dt.datetime.now().astimezone().isoformat(timespec="seconds")
