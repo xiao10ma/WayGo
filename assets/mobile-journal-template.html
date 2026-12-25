@@ -4,7 +4,6 @@
 <meta charset="UTF-8" />
 <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no, viewport-fit=cover" />
 <title>WayGo 漫游手账</title>
-<link rel="stylesheet" href="https://unpkg.com/leaflet@1.9.4/dist/leaflet.css" crossorigin="" />
 <style>
   :root {
     --paper: #fbf6ee;
@@ -30,6 +29,11 @@
   }
 
   * { box-sizing: border-box; margin: 0; padding: 0; -webkit-tap-highlight-color: transparent; }
+
+  html, body {
+    overflow-x: hidden;
+    max-width: 100%;
+  }
 
   body {
     font-family: -apple-system, BlinkMacSystemFont, "PingFang SC", "Hiragino Sans GB", "Noto Sans CJK SC", "Microsoft YaHei", sans-serif;
@@ -212,6 +216,43 @@
     gap: 4px;
     font-weight: 600;
   }
+  .ticket-actions {
+    display: flex;
+    gap: 8px;
+    flex-wrap: wrap;
+    padding-top: 7px;
+    border-top: 1px dashed var(--line);
+  }
+  .cal-pill-btn {
+    text-decoration: none;
+    border: 1px solid #f0c9b4;
+    background: #fff4ec;
+    color: #c25536;
+    font-size: 11.5px;
+    font-weight: 700;
+    padding: 5px 11px;
+    border-radius: 999px;
+    cursor: pointer;
+    display: inline-flex;
+    align-items: center;
+    gap: 4px;
+  }
+  .cal-pill-btn.sage {
+    background: var(--sage-soft);
+    color: #256e5f;
+    border-color: #bfe0d6;
+  }
+  .rem-add-btn {
+    margin-top: 5px;
+    border: 1px solid #ecd5c4;
+    background: #fff8f2;
+    color: #b55336;
+    font-size: 11px;
+    font-weight: 700;
+    padding: 3px 9px;
+    border-radius: 999px;
+    cursor: pointer;
+  }
 
   /* Poster Day Hero Variant */
   .poster-day-banner {
@@ -354,7 +395,7 @@
   }
   .map-badge {
     position: absolute;
-    left: 10px;
+    right: 10px;
     top: 10px;
     z-index: 600;
     background: rgba(255, 252, 247, 0.94);
@@ -799,9 +840,56 @@
 </div>
 
 <script id="waygo-journal-data" type="application/json">__WAYGO_JOURNAL_DATA__</script>
-<script src="https://unpkg.com/leaflet@1.9.4/dist/leaflet.js" crossorigin=""></script>
 <script>
 (function () {
+  // Load Leaflet CSS + JS asynchronously from China-fast CDNs (never blocks initial journal render!)
+  let leafletState = typeof window.L !== "undefined" ? "ready" : "idle";
+  const leafletWaiters = [];
+  function ensureLeaflet(cb) {
+    if (typeof window.L !== "undefined") {
+      leafletState = "ready";
+      cb(true);
+      return;
+    }
+    leafletWaiters.push(cb);
+    if (leafletState === "loading") return;
+    leafletState = "loading";
+    const cssSources = [
+      "https://s4.zstatic.net/ajax/libs/leaflet/1.9.4/leaflet.min.css",
+      "https://cdn.bootcdn.net/ajax/libs/leaflet/1.9.4/leaflet.min.css",
+      "https://unpkg.com/leaflet@1.9.4/dist/leaflet.css",
+    ];
+    const jsSources = [
+      "https://s4.zstatic.net/ajax/libs/leaflet/1.9.4/leaflet.min.js",
+      "https://cdn.bootcdn.net/ajax/libs/leaflet/1.9.4/leaflet.min.js",
+      "https://unpkg.com/leaflet@1.9.4/dist/leaflet.js",
+    ];
+    const link = document.createElement("link");
+    link.rel = "stylesheet";
+    link.href = cssSources[0];
+    link.onerror = () => { link.href = cssSources[2]; };
+    document.head.appendChild(link);
+
+    let idx = 0;
+    const finish = (ok) => {
+      leafletState = ok ? "ready" : "failed";
+      while (leafletWaiters.length) {
+        const fn = leafletWaiters.shift();
+        try { fn(ok); } catch (_) {}
+      }
+    };
+    const tryNext = () => {
+      if (idx >= jsSources.length) { finish(false); return; }
+      const s = document.createElement("script");
+      s.src = jsSources[idx++];
+      s.async = true;
+      s.onload = () => finish(typeof window.L !== "undefined");
+      s.onerror = () => tryNext();
+      document.head.appendChild(s);
+    };
+    tryNext();
+  }
+
   const DATA = JSON.parse(document.getElementById("waygo-journal-data").textContent || "{}");
   const DAY_COLORS = ["#de7356", "#449483", "#d8902e", "#507391", "#8d6b8e", "#c95b72"];
   const TYPE_META = {
@@ -855,6 +943,81 @@
     heroEl.classList.add("has-photo");
     heroEl.style.backgroundImage = `url("${coverSrc}")`;
   }
+  function icsEscape(str) {
+    return String(str || "")
+      .replace(/\\/g, "\\\\")
+      .replace(/\n/g, "\\n")
+      .replace(/,/g, "\\,")
+      .replace(/;/g, "\\;");
+  }
+
+  function isoToIcsUtc(iso) {
+    const d = new Date(iso);
+    if (isNaN(d.getTime())) return "";
+    const p = n => String(n).padStart(2, "0");
+    return `${d.getUTCFullYear()}${p(d.getUTCMonth() + 1)}${p(d.getUTCDate())}T${p(d.getUTCHours())}${p(d.getUTCMinutes())}${p(d.getUTCSeconds())}Z`;
+  }
+
+  function buildIcsContent(events) {
+    const nowStamp = isoToIcsUtc(new Date().toISOString());
+    const lines = [
+      "BEGIN:VCALENDAR",
+      "VERSION:2.0",
+      "PRODID:-//WayGo//Mobile Travel Journal//ZH",
+      "CALSCALE:GREGORIAN",
+      "METHOD:PUBLISH",
+      `X-WR-CALNAME:${icsEscape(DATA.title || "WayGo 行程提醒")}`,
+    ];
+    events.forEach((ev, idx) => {
+      const dtStart = isoToIcsUtc(ev.start_time);
+      const dtEnd = isoToIcsUtc(ev.end_time) || dtStart;
+      if (!dtStart) return;
+      const alertMin = Number(ev.alert_before_min || 15);
+      lines.push(
+        "BEGIN:VEVENT",
+        `UID:waygo-${esc(DATA.trip_id || "trip")}-${ev.key || idx}@waygo`,
+        `DTSTAMP:${nowStamp}`,
+        `DTSTART:${dtStart}`,
+        `DTEND:${dtEnd}`,
+        `SUMMARY:${icsEscape(ev.title || "WayGo 行程提醒")}`,
+        `DESCRIPTION:${icsEscape(ev.description || "")}`,
+        "BEGIN:VALARM",
+        "ACTION:DISPLAY",
+        `TRIGGER:-PT${Math.max(1, alertMin)}M`,
+        `DESCRIPTION:${icsEscape(ev.title || "行程提醒")}`,
+        "END:VALARM",
+        "END:VEVENT"
+      );
+    });
+    lines.push("END:VCALENDAR");
+    return lines.join("\r\n") + "\r\n";
+  }
+
+  function downloadIcsEvents(events, filename) {
+    const content = buildIcsContent(events);
+    const blob = new Blob([content], { type: "text/calendar;charset=utf-8" });
+    const url = URL.createObjectURL(blob);
+    const a = document.createElement("a");
+    a.href = url;
+    a.download = filename || `${DATA.trip_id || "waygo"}-calendar.ics`;
+    document.body.appendChild(a);
+    a.click();
+    setTimeout(() => {
+      document.body.removeChild(a);
+      URL.revokeObjectURL(url);
+    }, 300);
+  }
+
+  const calEvents = DATA.calendar_events || DATA.reminders || [];
+  const hasCalEvents = calEvents.length > 0;
+  const calBarHtml = (!posterMode && hasCalEvents)
+    ? `<div class="ticket-actions interactive-only">
+         ${DATA.ics_href
+           ? `<a class="cal-pill-btn" href="${esc(DATA.ics_href)}" download="${esc((DATA.trip_id || "waygo") + "-reminders.ics")}">📅 一键导入手机日历（${calEvents.length}条提醒）</a>`
+           : `<button class="cal-pill-btn" type="button" id="hero-export-ics">📅 一键导入手机日历（${calEvents.length}条提醒）</button>`}
+       </div>`
+    : "";
+
   heroEl.innerHTML = `
     <div class="hero-top">
       <span class="brand-stamp">✦ WAYGO 漫游手账</span>
@@ -869,8 +1032,13 @@
         <span class="ticket-city">${esc(DATA.destination || "目的地")}</span>
       </div>
       ${metaBits.length ? `<div class="ticket-meta">${metaBits.map(m => `<span class="ticket-meta-item">${esc(m)}</span>`).join("")}</div>` : ""}
+      ${calBarHtml}
     </div>
   `;
+  const heroIcsBtn = document.getElementById("hero-export-ics");
+  if (heroIcsBtn) {
+    heroIcsBtn.addEventListener("click", () => downloadIcsEvents(calEvents, `${DATA.trip_id || "waygo"}-reminders.ics`));
+  }
 
   // ---- 2. Render Tabs & Panels ----
   const tabsScroll = document.getElementById("tabs-scroll");
@@ -1029,13 +1197,17 @@
     if (reminders.length) {
       html += `
         <div class="section-card">
-          <div class="section-title"><span>⏰ 关键抢票、预约与出发节点</span></div>
-          ${reminders.map(r => `
+          <div class="section-title">
+            <span>⏰ 关键抢票、预约与出发节点</span>
+            <button class="cal-pill-btn" type="button" id="toolkit-export-all-ics">📅 全部导入日历</button>
+          </div>
+          ${reminders.map((r, idx) => `
             <div class="rem-item">
               <span class="rem-time">${esc((r.start_time || "").slice(5, 16).replace("T", " "))}</span>
               <div>
                 <div class="rem-title">${esc(r.title || "")}</div>
                 ${r.description ? `<div class="rem-desc">${esc(String(r.description).split("\n")[0])}</div>` : ""}
+                <button class="rem-add-btn" type="button" data-rem-idx="${idx}">+ 加入手机日历</button>
               </div>
             </div>
           `).join("")}
@@ -1144,6 +1316,19 @@
       });
     }
 
+    // Bind per-item & bulk .ics calendar export buttons
+    const allIcsBtn = document.getElementById("toolkit-export-all-ics");
+    if (allIcsBtn) {
+      allIcsBtn.addEventListener("click", () => downloadIcsEvents(calEvents, `${DATA.trip_id || "waygo"}-reminders.ics`));
+    }
+    mainPanels.querySelectorAll(".rem-add-btn").forEach(btn => {
+      btn.addEventListener("click", () => {
+        const idx = Number(btn.dataset.remIdx);
+        const rem = (DATA.reminders || [])[idx];
+        if (rem) downloadIcsEvents([rem], `${DATA.trip_id || "waygo"}-${rem.key || idx}.ics`);
+      });
+    });
+
     // Bind card -> map focus interaction
     mainPanels.querySelectorAll(".stop-card").forEach(card => {
       card.addEventListener("click", (ev) => {
@@ -1229,11 +1414,22 @@
     const corePts = stops.filter(s => s.map_lat != null && s.map_lng != null && !s.is_remote_origin && !s.is_suburban_hub);
     const plotted = corePts.length >= 1 ? corePts : stops.filter(s => s.map_lat != null && s.map_lng != null && !s.is_remote_origin);
 
-    if (typeof L === "undefined" || !plotted.length) {
+    if (typeof window.L === "undefined" || !plotted.length) {
       mapSlot.style.display = "none";
       renderFallbackSvg(day, svgSlot);
+      if (plotted.length && leafletState !== "failed") {
+        ensureLeaflet((ok) => {
+          if (ok && activeTab === `day-${dayIndex}`) {
+            svgSlot.style.display = "none";
+            mapSlot.style.display = "block";
+            renderDayMap(dayIndex);
+          }
+        });
+      }
       return;
     }
+    svgSlot.style.display = "none";
+    mapSlot.style.display = "block";
 
     leafletMap = L.map(mapSlot, {
       zoomControl: !posterMode,

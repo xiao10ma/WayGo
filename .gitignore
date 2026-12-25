@@ -16,3 +16,8 @@ Thumbs.db
 config.json
 profile.json
 waygo-openapi.json
+
+# Tencent Cloud EdgeOne
+.env
+.edgeone/*
+.tef_dist/*

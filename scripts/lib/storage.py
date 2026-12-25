@@ -48,8 +48,9 @@ DEFAULT_CONFIG: dict[str, Any] = {
     },
     "publish": {
         "provider": "",  # edgeone | custom
-        "edgeone_project": "waygo-trips",
+        "edgeone_project": "waygo-trips-pub",
         "edgeone_env": "production",
+        "edgeone_area": "overseas",  # overseas gives permanent token-free *.edgeone.dev URL with zero custom domain!
         "edgeone_token": "",
         "custom_command": "",
         "base_url": "",

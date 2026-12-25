@@ -535,6 +535,7 @@ class WayGoTestSuite(unittest.TestCase):
         cfg = {"app_id": "cli_test", "app_secret": "sec_test", "calendar_id": "primary", "chat_id": "oc_123"}
         with (
             mock.patch.object(FeishuClient, "upsert_calendar_event", side_effect=lambda cid, r, existing_event_id="": existing_event_id or f"ev_{r['key']}") as m_cal,
+            mock.patch.object(FeishuClient, "add_calendar_event_attendees", return_value={"attendees": [{"type": "chat"}]}) as m_att,
             mock.patch.object(FeishuClient, "create_document", return_value=("doc_1", "https://feishu.cn/docx/doc_1")),
             mock.patch.object(
                 FeishuClient,
@@ -558,6 +559,8 @@ class WayGoTestSuite(unittest.TestCase):
             self.assertEqual(res1["synced"]["calendar"]["updated"], 0)
             created_n = res1["synced"]["calendar"]["created"]
             self.assertGreater(created_n, 0)
+            self.assertEqual(res1["synced"]["calendar"]["invited"], created_n)
+            self.assertEqual(m_att.call_count, created_n)
             self.assertEqual(res1["synced"]["doc"]["format"], "mobile_rich_handbook")
             self.assertEqual(m_rich_doc.call_count, 1)
             # Card sent after doc+bitable includes mobile handbook primary button
@@ -568,11 +571,53 @@ class WayGoTestSuite(unittest.TestCase):
             self.assertIn("📱 打开手机行程手账", btn_texts)
             self.assertIn("📊 比价与行程多维表", btn_texts)
 
-            # Second sync must update existing calendar events idempotently
+            # Second sync with unchanged reminders skips all calendar API writes (zero spam!)
             res2 = sync_trip_to_feishu(trip, cfg, targets=["calendar"], dry_run=False)
             self.assertEqual(res2["synced"]["calendar"]["created"], 0)
-            self.assertEqual(res2["synced"]["calendar"]["updated"], created_n)
-            self.assertEqual(m_cal.call_count, created_n * 2)
+            self.assertEqual(res2["synced"]["calendar"]["updated"], 0)
+            self.assertEqual(res2["synced"]["calendar"]["unchanged"], created_n)
+            self.assertEqual(m_cal.call_count, created_n)
+
+            # Mutating ONLY the first reminder updates ONLY that 1 event
+            trip["reminders"][0]["title"] += "（已调整）"
+            res3 = sync_trip_to_feishu(trip, cfg, targets=["calendar"], dry_run=False)
+            self.assertEqual(res3["synced"]["calendar"]["created"], 0)
+            self.assertEqual(res3["synced"]["calendar"]["updated"], 1)
+            self.assertEqual(res3["synced"]["calendar"]["unchanged"], created_n - 1)
+            self.assertEqual(m_cal.call_count, created_n + 1)
+
+            # Incremental day poster push: first push sends Day 1 & Day 2; editing Day 2 pushes ONLY Day 2
+            trip["itinerary"] = [
+                {"date": "2026-06-01", "theme": "Day 1", "items": [{"time": "10:00", "type": "spot", "title": "兵马俑"}]},
+                {"date": "2026-06-02", "theme": "Day 2", "items": [{"time": "10:00", "type": "spot", "title": "大雁塔"}]},
+            ]
+            p1 = Path(self._tmp.name) / "p1.png"
+            p2 = Path(self._tmp.name) / "p2.png"
+            p1.write_bytes(b"\x89PNG\r\n\x1a\n" + b"\x00" * 32)
+            p2.write_bytes(b"\x89PNG\r\n\x1a\n" + b"\x00" * 32)
+            trip["journal"] = {
+                "posters": [
+                    {"day_index": 1, "day_label": "Day 1", "png_path": str(p1)},
+                    {"day_index": 2, "day_label": "Day 2", "png_path": str(p2)},
+                ]
+            }
+            with (
+                mock.patch.object(FeishuClient, "upload_image", side_effect=["img_1", "img_2", "img_2_new"]) as m_up,
+                mock.patch.object(FeishuClient, "send_image", return_value={"message_id": "om_p"}) as m_si,
+            ):
+                m1 = sync_trip_to_feishu(trip, cfg, targets=["map"], dry_run=False)
+                self.assertEqual(m1["synced"]["map"]["count"], 2)
+                # Second push with no edits skips sending completely
+                m2 = sync_trip_to_feishu(trip, cfg, targets=["map"], dry_run=False)
+                self.assertEqual(m2["synced"]["map"]["count"], 0)
+                self.assertTrue(m2["synced"]["map"]["skipped_unchanged"])
+                # Edit ONLY Day 2 -> pushes ONLY Day 2 poster (never Day 1!)
+                trip["itinerary"][1]["items"][0]["title"] = "陕西历史博物馆"
+                m3 = sync_trip_to_feishu(trip, cfg, targets=["map"], dry_run=False)
+                self.assertEqual(m3["synced"]["map"]["count"], 1)
+                self.assertEqual(m3["synced"]["map"]["sent"][0]["day_index"], 2)
+                self.assertEqual(m_up.call_count, 3)
+                self.assertEqual(m_si.call_count, 3)
 
             # Cleanup deletes all tracked events
             cl_res = cleanup_feishu_calendar(trip, cfg, dry_run=False)
@@ -1207,6 +1252,7 @@ class WayGoTestSuite(unittest.TestCase):
             }
         ]
         trip["packing_checklist"] = {"证件": [{"item": "身份证", "done": False}]}
+        trip["reminders"] = generate_reminders(trip)
         save_trip(trip)
 
         fake_jpg_path = Path(self._tmp.name) / "kaiyuan.jpg"
@@ -1232,10 +1278,15 @@ class WayGoTestSuite(unittest.TestCase):
         self.assertTrue(j_res["ok"])
         self.assertEqual(j_res["day_count"], 1)
         self.assertGreaterEqual(j_res["photos_attached"], 2)
+        self.assertTrue(Path(j_res["ics_path"]).is_file())
+        ics_txt = Path(j_res["ics_path"]).read_text(encoding="utf-8")
+        self.assertIn("BEGIN:VCALENDAR", ics_txt)
+        self.assertIn("BEGIN:VALARM", ics_txt)
         h5_html = Path(j_res["html_path"]).read_text(encoding="utf-8")
         self.assertIn("data:image/jpeg;base64,/9j/4AAQ", h5_html)
         self.assertIn("xiaohongshu.com/search_result", h5_html)
         self.assertIn("uri.amap.com/marker", h5_html)
+        self.assertIn("一键导入手机日历", h5_html)
         self.assertTrue(Path(j_res["posters"][0]["png_path"]).read_bytes().startswith(b"\x89PNG\r\n\x1a\n"))
 
         # 3. Route B: Tencent Cloud EdgeOne Pages setup & publish flow (mocked CLI)
@@ -1264,6 +1315,14 @@ class WayGoTestSuite(unittest.TestCase):
             pub_res2 = journal.publish_trip_journal(trip, j_res["html_path"])
         self.assertEqual(pub_res2["share_token"], token_first)
         self.assertEqual(pub_res2["url"], pub_res["url"])
+
+        # Signed EdgeOne China temporary URL (?eo_token=...) must NOT append /t/<token>/ after query string
+        signed_url, is_temp = journal._build_live_trip_url(
+            "https://waygo-trips-demo.edgeone.run?eo_token=abc&eo_time=123",
+            "tok123",
+        )
+        self.assertTrue(is_temp)
+        self.assertEqual(signed_url, "https://waygo-trips-demo.edgeone.run?eo_token=abc&eo_time=123")
 
 
 if __name__ == "__main__":

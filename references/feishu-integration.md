@@ -11,13 +11,15 @@ WayGo 不引入 OpenClaw 或后台常驻守护进程，采用 **「飞书日历�
    - **兜底复查节点**：自动写入「行前 3 天复查天气与票价」日程，到点飞书弹窗提醒你回到对话执行 `waygo.py monitor --trip <trip_id>`。
 2. **手机漫游手账（路线 A 竖屏海报 + 路线 B 腾讯云 EdgeOne 互动网页）+ 飞书云文档与卡片**
    - **路线 A（零配置即用）**：运行 `python3 scripts/waygo.py journal --trip <trip_id>` 自动抓取景点与地道美食实拍图，生成**每天一张 430px 2x 暖色竖屏漫游手账海报 PNG**（景点/美食实拍卡片 + 每日顺路地图 + 接驳耗时 + 便签风雨天 Plan B），自动发到个人飞书私聊或嵌进飞书卡片，长按即可存手机相册，彻底告别白底办公文档感。
-   - **路线 B（可选升级：独立可交互手机网页，国内秒开）**：一次配置腾讯云 **EdgeOne Pages**（免费、微信扫码登录一次、国内边缘节点秒开，不碰 GitHub）：
+   - **路线 B（可选升级：独立可交互手机网页 + 一键导入手机日历 `.ics`）**：由 Agent 直接后台代为完成一次配置（**无需用户自己敲命令行**）：
      ```bash
-     npm install -g edgeone && edgeone login   # 微信扫码登录，选择 China 中国站
-     python3 scripts/waygo.py publish setup --provider edgeone --project waygo-trips
+     npm install -g edgeone
+     python3 scripts/waygo.py publish setup --provider edgeone --project waygo-trips-pub
+     edgeone login --site china --interaction auto --browser   # 自动弹出浏览器，用户微信扫码一次即可
      python3 scripts/waygo.py journal --trip <trip_id> --publish
      ```
-     发布后飞书卡片顶部会自动多出一枚 **「✨ 打开手机互动手账网页」** 主按钮，电脑关机后手机随时在飞书内置浏览器里切 Day Tab、拖拽缩放地图、看实拍图、点高德/百度导航、点 **📕 小红书实拍** 并在本地勾选打包清单。
+     - **合规与域名说明**：腾讯云 EdgeOne 针对中国大陆直连 IP 要求绑定已备案的自定义域名才能使用永久直连链接；无自定义域名时，`overseas` 默认 `.edgeone.dev` 域名在海外/代理环境下永久免鉴权秒开（中国大陆直连 IP 会被腾讯云合规拦截报 401），`global` 默认 `.edgeone.run` 仅提供 3 小时临时预览链接。因此**国内无自定义域名场景下，飞书原生实拍手账海报 + 带图云文档 + 飞书日历 + `.ics` 文件直发是最稳的零门槛方案**；若你已有备案域名，只需在 EdgeOne 控制台绑定一次并配置 `--base-url` 即可永久国内秒开。
+     - 网页自带零权限 `.ics` 日历导入（顶部「📅 一键导入手机日历」与单条「+ 加入手机日历」），且支持 `--targets ics` 直接把 `.ics` 文件发到飞书对话框。
    - **飞书云文档（Docx）同步升级**：彩色总览卡、按天内嵌竖屏手账海报/动线图、每站附一键地图导航与 **📕 小红书实拍** 直达链接、雨天 Plan B 高亮块与云端可勾选 Todo 打包清单，再次同步原地刷新。
 3. **飞书多维表格（Bitable）— 结构化比价与每日行程表**
    - 自动建两张表：`跨平台比价表`、`每日行程与备选表`。
@@ -81,8 +83,9 @@ python3 scripts/waygo.py config set \
    ```bash
    python3 scripts/waygo.py feishu sync --trip <trip_id> --targets calendar,doc,bitable,card --confirm
    ```
-   - 所有创建出的 `event_id`、`doc_id`、`bitable_app_token` 均按 `trip_id` 持久记录在 `~/.config/waygo/trips/<trip_id>.json`。
-   - 后续修改行程再次运行 `sync --confirm` 时，已存在的日历节点执行 `PATCH` 幂等更新，避免产生重复闹钟。
+   - 所有创建出的 `event_id`、`doc_id`、`bitable_app_token` 以及**每日行程指纹（`sent_day_hashes`）与提醒指纹（`calendar_event_hashes`）**均按 `trip_id` 持久记录在 `~/.config/waygo/trips/<trip_id>.json`。
+   - **自动邀请日程参与人**：创建飞书日历事件时自动将用户本人（`open_id`）或同行群（`chat_id`）加为参与人，确保日程直接出现在用户手机飞书日历并准点提醒。
+   - **增量变更防刷屏**：后续修改某天行程再次同步时，**自动跳过未变动的日历闹钟和未改动天数的海报/地图，只更新和发送有变动的那一天**（如需强制重发全部天数可显式加 `--all-days`，或用 `--days 2` 指定天数）。
 4. **一键撤销/清理日历提醒**
    - 预览将删除的事件：`python3 scripts/waygo.py feishu cleanup --trip <trip_id>`
    - 确认删除：`python3 scripts/waygo.py feishu cleanup --trip <trip_id> --confirm`

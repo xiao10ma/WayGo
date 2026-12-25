@@ -22,6 +22,8 @@ from lib.feishu import (
     auto_send_map_images_to_personal_dm,
     build_trip_card,
     cleanup_feishu_calendar,
+    record_sent_day_hashes,
+    select_incremental_day_images,
     send_map_image_to_feishu,
     send_map_images_to_feishu,
     sync_trip_to_feishu,
@@ -551,40 +553,73 @@ def cmd_journal(args: argparse.Namespace) -> None:
 
     save_trip(trip)
 
-    # Route A + B delivery to Feishu
+    # Route A + B delivery to Feishu (incremental: only push changed days on subsequent updates!)
     poster_entries = [p for p in res.get("posters", []) if p.get("png_path")]
+    day_filter_list = [args.day] if args.day else None
+    all_days_flag = bool(getattr(args, "all_days", False))
+    to_send_posters, sent_day_indices, is_inc = select_incremental_day_images(
+        trip, poster_entries, day_filter=day_filter_list, all_days=all_days_flag
+    )
     if args.send_feishu:
-        if poster_entries:
+        if to_send_posters:
             res["feishu_send"] = send_map_images_to_feishu(
-                poster_entries,
+                to_send_posters,
                 cfg["feishu"],
                 dry_run=not args.confirm,
             )
+            res["feishu_send"]["incremental_only"] = is_inc
+            if args.confirm and res["feishu_send"].get("ok"):
+                record_sent_day_hashes(trip, [int(e["day_index"]) for e in to_send_posters])
+                save_trip(trip)
+        elif is_inc:
+            res["feishu_send"] = {
+                "ok": True,
+                "count": 0,
+                "skipped_unchanged": True,
+                "message": "各天行程无变动，跳过重复发图（强制全量重发请加 --all-days）。",
+            }
         if res.get("published_url") and args.confirm:
             res["feishu_card"] = sync_trip_to_feishu(
                 trip,
                 cfg["feishu"],
                 targets=["card"],
                 dry_run=False,
-                extra_note="✨ 手机互动手账网页已发布，点上方按钮可直接打开带实拍图与地图的网页版！",
+                day_filter=day_filter_list,
+                all_days=all_days_flag,
+                extra_note="✨ 手机互动手账网页已更新，点上方按钮即可查看最新变动！",
             )
             save_trip(trip)
     elif not getattr(args, "no_feishu", False) and poster_entries:
-        auto_res = auto_send_map_images_to_personal_dm(poster_entries, cfg["feishu"])
-        if auto_res is not None:
-            res["feishu_send"] = auto_res
-        if res.get("published_url") and auto_res and auto_res.get("ok"):
-            try:
-                res["feishu_card"] = sync_trip_to_feishu(
-                    trip,
-                    cfg["feishu"],
-                    targets=["card"],
-                    dry_run=False,
-                    extra_note="✨ 手机互动手账网页已上线（国内秒开），点上方按钮即可在手机打开！",
-                )
-                save_trip(trip)
-            except FeishuError as exc:
-                res["feishu_card_warning"] = str(exc)
+        if to_send_posters:
+            auto_res = auto_send_map_images_to_personal_dm(to_send_posters, cfg["feishu"])
+            if auto_res is not None:
+                auto_res["incremental_only"] = is_inc
+                res["feishu_send"] = auto_res
+                if auto_res.get("ok"):
+                    record_sent_day_hashes(trip, [int(e["day_index"]) for e in to_send_posters])
+                    save_trip(trip)
+            if res.get("published_url") and auto_res and auto_res.get("ok"):
+                try:
+                    res["feishu_card"] = sync_trip_to_feishu(
+                        trip,
+                        cfg["feishu"],
+                        targets=["card"],
+                        dry_run=False,
+                        day_filter=day_filter_list,
+                        all_days=all_days_flag,
+                        extra_note="✨ 手机互动手账网页已上线，点上方按钮即可查看！",
+                    )
+                    save_trip(trip)
+                except FeishuError as exc:
+                    res["feishu_card_warning"] = str(exc)
+        elif is_inc:
+            res["feishu_send"] = {
+                "ok": True,
+                "auto": True,
+                "count": 0,
+                "skipped_unchanged": True,
+                "message": "各天行程无变动，未重复向飞书发图。",
+            }
 
     _emit(res)
 
@@ -608,6 +643,7 @@ def cmd_publish(args: argparse.Namespace) -> None:
             provider=args.provider,
             edgeone_project=args.project or "",
             edgeone_env=args.env or "production",
+            edgeone_area=args.area or "overseas",
             edgeone_token=args.token or "",
             custom_command=args.custom_command or "",
             base_url=args.base_url or "",
@@ -620,17 +656,43 @@ def cmd_feishu(args: argparse.Namespace) -> None:
     trip = load_trip(args.trip)
     cfg = load_config()
     targets = _split_csv(args.targets) or ["calendar", "doc", "bitable", "card"]
+    day_filter = [int(x) for x in _split_csv(getattr(args, "days", None)) or []] or None
+    all_days = bool(getattr(args, "all_days", False))
 
     if args.action == "preview":
-        plan = sync_trip_to_feishu(trip, cfg["feishu"], targets=targets, dry_run=True, extra_note=args.note or "")
+        plan = sync_trip_to_feishu(
+            trip,
+            cfg["feishu"],
+            targets=targets,
+            dry_run=True,
+            extra_note=args.note or "",
+            day_filter=day_filter,
+            all_days=all_days,
+        )
         _emit(plan)
     elif args.action == "sync":
         if not args.confirm:
-            plan = sync_trip_to_feishu(trip, cfg["feishu"], targets=targets, dry_run=True, extra_note=args.note or "")
+            plan = sync_trip_to_feishu(
+                trip,
+                cfg["feishu"],
+                targets=targets,
+                dry_run=True,
+                extra_note=args.note or "",
+                day_filter=day_filter,
+                all_days=all_days,
+            )
             plan["notice"] = "安全保护：当前为 Dry-run 预览，确认无误后请加上 --confirm 执行实际写入。"
             _emit(plan)
             return
-        res = sync_trip_to_feishu(trip, cfg["feishu"], targets=targets, dry_run=False, extra_note=args.note or "")
+        res = sync_trip_to_feishu(
+            trip,
+            cfg["feishu"],
+            targets=targets,
+            dry_run=False,
+            extra_note=args.note or "",
+            day_filter=day_filter,
+            all_days=all_days,
+        )
         save_trip(trip)
         _emit(res)
     elif args.action == "cleanup":
@@ -979,6 +1041,7 @@ def build_parser() -> argparse.ArgumentParser:
     s_jrn.add_argument("--no-publish", action="store_true", help="即使已配置托管也跳过本次发布")
     s_jrn.add_argument("--no-feishu", action="store_true", help="跳过自动推送手账海报到飞书个人私聊")
     s_jrn.add_argument("--send-feishu", action="store_true", help="显式按天推送竖屏手账海报到飞书（加 --confirm 执行）")
+    s_jrn.add_argument("--all-days", action="store_true", help="强制推送全部天数（默认增量仅推有变动的当天，避免刷屏）")
     s_jrn.add_argument("--confirm", action="store_true", help="确认发送到飞书")
     s_jrn.set_defaults(func=cmd_journal)
 
@@ -990,8 +1053,14 @@ def build_parser() -> argparse.ArgumentParser:
 
     pub_set = pub_sub.add_parser("setup", help="一键配置腾讯云 EdgeOne Pages 或自定义上传命令")
     pub_set.add_argument("--provider", choices=["edgeone", "custom"], default="edgeone")
-    pub_set.add_argument("--project", default="waygo-trips", help="EdgeOne Pages 项目名（默认 waygo-trips）")
+    pub_set.add_argument("--project", default="waygo-trips-pub", help="EdgeOne 项目名（默认 waygo-trips-pub）")
     pub_set.add_argument("--env", default="production", choices=["production", "preview"])
+    pub_set.add_argument(
+        "--area",
+        default="overseas",
+        choices=["overseas", "global", "chinese-mainland"],
+        help="加速区域（默认 overseas：香港/新加坡边缘节点，永久免鉴权 .edgeone.dev 链接，无需绑定自定义域名）",
+    )
     pub_set.add_argument("--token", help="可选：EdgeOne API Token（无界面环境使用）")
     pub_set.add_argument("--custom-command", help="custom 模式下的上传命令模板，支持 {dir}/{html}/{slug}/{trip_id}")
     pub_set.add_argument("--base-url", help="自定义域名或公开访问根 URL（如 https://trips.example.com）")
@@ -1004,7 +1073,9 @@ def build_parser() -> argparse.ArgumentParser:
     for act in ("preview", "sync", "cleanup"):
         sub_p = fs_sub.add_parser(act)
         sub_p.add_argument("--trip", required=True)
-        sub_p.add_argument("--targets", help="逗号分隔：calendar,doc,bitable,card,map")
+        sub_p.add_argument("--targets", help="逗号分隔：calendar,doc,bitable,card,map,ics")
+        sub_p.add_argument("--days", help="仅推送指定天数，逗号分隔如 2 或 2,3（默认首次全量，后续增量仅推变动天数）")
+        sub_p.add_argument("--all-days", action="store_true", help="强制推送全部天数海报/地图（忽略增量差异过滤）")
         sub_p.add_argument("--note")
         if act in ("sync", "cleanup"):
             sub_p.add_argument("--confirm", action="store_true")
