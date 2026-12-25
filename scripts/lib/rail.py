@@ -15,7 +15,8 @@ from typing import Any
 
 from . import __version__
 from .deeplinks import generate_links
-from .storage import load_trip, now_iso, save_trip
+from .pricing import save_live_quotes
+from .storage import load_trip, now_iso
 
 _DEFAULT_SERVER = Path.home() / ".local/share/waygo/12306-mcp-0.3.11/node_modules/12306-mcp/build/index.js"
 _SOURCE = "12306-mcp/get-tickets"
@@ -112,10 +113,14 @@ def _available_quotes(
             if type(price) not in (int, float) or not math.isfinite(price) or price <= 0:
                 continue
             key = f"12306:{date}:{code}:{origin}:{dest}:{seat}"
-            # Travel time between stations alone is not door-to-door time.
+            duration = re.fullmatch(r"([0-9]+):([0-5][0-9])", train["lishi"])
+            if not duration:
+                raise ValueError("Invalid train duration")
             quotes[key] = {
                 "id": key, "source": _SOURCE, "checked_at": checked_at,
-                "label": f"{code} {origin}→{dest} {seat}（单人票面，未计接驳）",
+                "label": f"{code} {origin}→{dest} {seat}（单人）",
+                "from_stop": origin, "to_stop": dest,
+                "main_leg_min": 60 * int(duration[1]) + int(duration[2]),
                 "platform": "12306", "mode": "train",
                 "base_fare": price, "currency": "CNY", "availability": left,
                 "departure": train["start_time"], "arrival": train["arrive_time"],
@@ -174,11 +179,6 @@ def train_quotes(
     if not quotes:
         result["message"] = "未查到符合条件且有余票的有效报价，原报价未更新，请在 12306 核实。"
     elif save:
-        # Reload after network I/O so an intervening edit is not silently discarded.
-        if load_trip(trip_id) != trip:
-            raise ValueError("查询期间行程已变更，未保存本次报价，请重新查询。")
-        manual = [q for q in trip["price_quotes"] if q.get("source") != _SOURCE]
-        trip["price_quotes"] = manual + quotes
-        save_trip(trip)
+        save_live_quotes(trip, _SOURCE, quotes)
         result["saved"] = True
     return result

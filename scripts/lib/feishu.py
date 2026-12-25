@@ -20,7 +20,7 @@ from pathlib import Path
 from typing import Any
 
 from .ledger import settle_expenses, tally_votes
-from .pricing import compare_quotes
+from .pricing import compare_quotes, current_quotes
 
 
 class FeishuError(RuntimeError):
@@ -302,7 +302,7 @@ def build_trip_card(
     image_keys: list[dict[str, Any]] | None = None,
 ) -> dict[str, Any]:
     """Build a Feishu interactive message card for trip overview or monitor alerts."""
-    comparison = compare_quotes(trip.get("price_quotes") or [])
+    comparison = compare_quotes(current_quotes(trip))
     cheapest = comparison.get("lowest_true_cash")
     fastest = comparison.get("fastest_door_to_door")
     sync = trip.get("feishu_sync") or {}
@@ -313,13 +313,19 @@ def build_trip_card(
         f"**同行与预算**：{trip.get('companion', 'solo')}｜成员 {', '.join(trip.get('travelers') or ['我'])}"
         + (f"｜总预算 ¥{trip['budget_cny']:.0f}" if trip.get("budget_cny") else ""),
     ]
-    if cheapest:
+    if cheapest and cheapest["mode"] != "hotel":
         summary_lines.append(
-            f"**最低真实落地价**：{cheapest['label']}（¥{cheapest['true_cash_total']:.0f}，门到门 {cheapest['door_to_door_display']}）"
+            f"**已核算方案中的最低落地价**：{cheapest['label']}（{cheapest['cash_display']}，门到门 {cheapest['door_to_door_display']}）"
         )
+    base = comparison.get("lowest_base_fare")
+    if base and base["true_cash_total"] is None:
+        summary_lines.append(f"**最低票面价**：{base['label']}（¥{base['base_fare']:g}，接驳费待补）")
+    hotel = comparison.get("lowest_hotel")
+    if hotel:
+        summary_lines.append(f"**最低住宿报价**：{hotel['label']}（{hotel['cash_display']}）")
     if fastest and (not cheapest or fastest["label"] != cheapest["label"]):
         summary_lines.append(
-            f"**门到门最快**：{fastest['label']}（{fastest['door_to_door_display']}，真实落地 ¥{fastest['true_cash_total']:.0f}）"
+            f"**门到门最快**：{fastest['label']}（{fastest['door_to_door_display']}，{fastest['cash_display']}）"
         )
 
     upcoming = (trip.get("reminders") or [])[:5]
@@ -380,14 +386,14 @@ def build_doc_lines(trip: dict[str, Any]) -> list[str]:
     if trip.get("budget_cny") is not None:
         lines.append(f"预算目标：¥{trip['budget_cny']:.0f}")
 
-    comp = compare_quotes(trip.get("price_quotes") or [])
+    comp = compare_quotes(current_quotes(trip))
     if comp["items"]:
         lines.append("## 跨平台透明比价（真实落地总现金 vs 门到门耗时）")
         for it in comp["items"]:
             lines.append(
                 f"- {it['label']} ({it['platform'] or '-'} / {it['mode']})："
                 f"裸价 ¥{it['base_fare']:.0f} + 隐性现金 ¥{it['hidden_cash_total']:.0f} - 优惠 ¥{it['discount_total']:.0f} "
-                f"= 真实落地 ¥{it['true_cash_total']:.0f} ｜ 门到门耗时 {it['door_to_door_display']}"
+                f"｜ 落地总额 {it['cash_display']} ｜ 门到门耗时 {it['door_to_door_display']}"
             )
         for w in comp["warnings"]:
             lines.append(f"提示：{w}")
@@ -422,7 +428,7 @@ def build_doc_lines(trip: dict[str, Any]) -> list[str]:
 
 def build_bitable_payload(trip: dict[str, Any]) -> dict[str, Any]:
     """Prepare the 3 structured Bitable tables (Quotes, Votes, Expenses)."""
-    comp = compare_quotes(trip.get("price_quotes") or [])
+    comp = compare_quotes(current_quotes(trip))
     votes = tally_votes(trip.get("candidates") or [])
     settlement = settle_expenses(
         trip.get("expenses") or [],
@@ -452,9 +458,11 @@ def build_bitable_payload(trip: dict[str, Any]) -> dict[str, Any]:
                         "方式": it["mode"],
                         "票面裸价": it["base_fare"],
                         "硬性隐性现金": it["hidden_cash_total"],
-                        "真实落地总现金": it["true_cash_total"],
+                        **({"真实落地总现金": it["true_cash_total"]} if it["true_cash_total"] is not None else {}),
                         "门到门耗时": it["door_to_door_display"],
-                        "退改与备注": " / ".join(x for x in (it["refund_policy"], it["notes"]) if x),
+                        "退改与备注": " / ".join(x for x in (
+                            it["refund_policy"], it["notes"], it["cash_display"] if it["true_cash_total"] is None else ""
+                        ) if x),
                     }
                     for it in comp["items"]
                 ],

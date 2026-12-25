@@ -21,10 +21,10 @@ from lib.deeplinks import generate_links
 from lib.feishu import FeishuError, send_map_image_to_feishu, send_map_images_to_feishu, sync_trip_to_feishu
 from lib.feishu_auth import begin_qr_registration, poll_qr_registration
 from lib.ledger import settle_expenses, tally_votes
-from lib.pricing import compare_offpeak_windows, compare_quotes, diff_price_snapshots, render_comparison_markdown
+from lib.pricing import compare_offpeak_windows, compare_quotes, current_quotes, diff_price_snapshots, previous_prices, render_comparison_markdown
 from lib.rail import rail_configured, train_quotes
 from lib.reminders import generate_packing_checklist, generate_reminders
-from lib.routemap import geocode_place, render_route_map, render_trip_route_map
+from lib.routemap import geocode_place, render_route_map, render_trip_route_map, transfer_route
 from lib.storage import (
     capability_status,
     create_trip,
@@ -38,9 +38,18 @@ from lib.storage import (
     update_trip,
 )
 from lib.weather import fetch_weather
+from lib.wego import wego_quotes
 
 PROTOCOL_VERSION = "2024-11-05"
 PROTOCOL_VERSIONS = (PROTOCOL_VERSION, "2025-06-18", "2025-11-25")
+
+WEGO_FIELDS = {
+    "trip_id": {"type": "string"},
+    "destination": {"type": "string"},
+    "start_date": {"type": "string", "description": "YYYY-MM-DD"},
+    "limit": {"type": "integer", "minimum": 1, "maximum": 20, "default": 5},
+    "save": {"type": "boolean", "default": False},
+}
 
 TOOLS: list[dict[str, Any]] = [
     {
@@ -157,6 +166,25 @@ TOOLS: list[dict[str, Any]] = [
         },
     },
     {
+        "name": "waygo_flight_quotes",
+        "description": "Search Wego for one-way nonstop economy fares in CNY for one adult. Use trip_id OR origin, destination, start_date. Check complete before comparing. Only save=true updates local quotes.",
+        "inputSchema": {
+            "type": "object", "additionalProperties": False,
+            "properties": {**WEGO_FIELDS, "origin": {"type": "string"}},
+        },
+    },
+    {
+        "name": "waygo_hotel_quotes",
+        "description": "Search Wego only after stay preferences are confirmed. Use trip_id OR destination, start_date, end_date. One room, tax-inclusive CNY totals for all nights. Only save=true updates local quotes.",
+        "inputSchema": {
+            "type": "object", "additionalProperties": False,
+            "properties": {
+                **WEGO_FIELDS, "end_date": {"type": "string", "description": "Check-out YYYY-MM-DD"},
+                "adults": {"type": "integer", "minimum": 1, "maximum": 2, "default": 1},
+            },
+        },
+    },
+    {
         "name": "waygo_compare_quotes",
         "description": "Compare supplied quotes or a saved trip's quotes by cash cost and separate door-to-door time. Provide quotes OR trip_id. Train fares alone exclude station transfers.",
         "inputSchema": {
@@ -164,6 +192,18 @@ TOOLS: list[dict[str, Any]] = [
             "properties": {
                 "trip_id": {"type": "string"},
                 "quotes": {"type": "array", "items": {"type": "object"}},
+                "transfers": {
+                    "type": "object",
+                    "description": "Optional per-stop access details keyed by exact station name or IATA airport code. Supply both cash amounts, including explicit zero for free transfers. buffer_min is at departure only.",
+                    "additionalProperties": {
+                        "type": "object",
+                        "properties": {
+                            "cash": {"type": "number", "minimum": 0},
+                            "minutes": {"type": "integer", "minimum": 0},
+                            "buffer_min": {"type": "integer", "minimum": 0},
+                        },
+                    },
+                },
                 "include_markdown": {"type": "boolean", "default": True},
             },
         },
@@ -273,6 +313,20 @@ TOOLS: list[dict[str, Any]] = [
         },
     },
     {
+        "name": "waygo_transfer_route",
+        "description": "Look up walking or driving time between two named places in the same city, e.g. a public landmark and a train station. Use minutes in waygo_compare_quotes.transfers. Driving cash is unknown until separately confirmed.",
+        "inputSchema": {
+            "type": "object",
+            "required": ["city", "origin", "destination"],
+            "properties": {
+                "city": {"type": "string"},
+                "origin": {"type": "string"},
+                "destination": {"type": "string"},
+                "scope": {"type": "string", "enum": ["domestic", "international"], "default": "domestic"},
+            },
+        },
+    },
+    {
         "name": "waygo_geocode_place",
         "description": "Look up a place for waygo_render_route_map. Returns lat, lng, coordinate system and source. Uses Amap when configured for China or keyless OpenStreetMap providers.",
         "inputSchema": {
@@ -372,15 +426,23 @@ def dispatch_tool(name: str, args: dict[str, Any]) -> Any:
             destination=args.get("destination", ""), depart_date=args.get("depart_date", ""),
             seat=args.get("seat", "二等座"), limit=args.get("limit", 5), save=args.get("save", False),
         )
+    if name in ("waygo_flight_quotes", "waygo_hotel_quotes"):
+        return wego_quotes(
+            "flight" if name == "waygo_flight_quotes" else "hotel",
+            trip_id=args.get("trip_id", ""), origin=args.get("origin", ""),
+            destination=args.get("destination", ""), start_date=args.get("start_date", ""),
+            end_date=args.get("end_date", ""), adults=args.get("adults", 1),
+            limit=args.get("limit", 5), save=args.get("save", False),
+        )
     if name == "waygo_compare_quotes":
         if ("quotes" in args) == ("trip_id" in args):
             raise ValueError("请提供 quotes 或 trip_id，二选一。")
         if "trip_id" in args and not isinstance(args["trip_id"], str):
             raise ValueError("行程编号须为字符串。")
-        quotes = args["quotes"] if "quotes" in args else load_trip(args["trip_id"])["price_quotes"]
+        quotes = args["quotes"] if "quotes" in args else current_quotes(load_trip(args["trip_id"]))
         if not isinstance(quotes, list) or not all(isinstance(q, dict) for q in quotes):
             raise ValueError("quotes 必须是报价对象数组。")
-        res = compare_quotes(quotes)
+        res = compare_quotes(quotes, args.get("transfers"))
         if args.get("include_markdown", True):
             res["markdown"] = render_comparison_markdown(res)
         return res
@@ -436,7 +498,7 @@ def dispatch_tool(name: str, args: dict[str, Any]) -> Any:
         price_diff = None
         if args.get("price_snapshot"):
             snaps = trip.setdefault("price_snapshots", [])
-            prev = snaps[-1]["items"] if snaps else []
+            prev = previous_prices(snaps, args["price_snapshot"])
             price_diff = diff_price_snapshots(prev, args["price_snapshot"], target_price=args.get("target_price"))
             alerts.extend(price_diff["alerts"])
             snaps.append({"recorded_at": now_iso(), "items": args["price_snapshot"]})
@@ -461,6 +523,8 @@ def dispatch_tool(name: str, args: dict[str, Any]) -> Any:
         )
     if name == "waygo_feishu_auth_poll":
         return poll_qr_registration(wait=bool(args.get("wait", False)), timeout_sec=int(args.get("timeout_sec", 30)))
+    if name == "waygo_transfer_route":
+        return transfer_route(args["city"], args["origin"], args["destination"], args.get("scope", "domestic"))
     if name == "waygo_geocode_place":
         if not all(isinstance(args.get(k), str) and args[k].strip() for k in ("place", "city")):
             raise ValueError("请提供地名和所在城市。")
@@ -569,7 +633,8 @@ def handle_rpc(msg: dict[str, Any]) -> dict[str, Any] | None:
             payload = dispatch_tool(tool_name, tool_args)
             result = {
                 "content": [{"type": "text", "text": json.dumps(payload, ensure_ascii=False, indent=2)}],
-                "isError": tool_name == "waygo_train_quotes" and not payload["ok"],
+                "isError": tool_name in ("waygo_train_quotes", "waygo_flight_quotes", "waygo_hotel_quotes")
+                and not payload["ok"],
             }
         else:
             return {

@@ -29,12 +29,14 @@ from lib.ledger import settle_expenses, tally_votes
 from lib.pricing import (
     compare_offpeak_windows,
     compare_quotes,
+    current_quotes,
     diff_price_snapshots,
+    previous_prices,
     render_comparison_markdown,
 )
 from lib.rail import rail_configured, train_quotes
 from lib.reminders import generate_packing_checklist, generate_reminders
-from lib.routemap import render_route_map, render_trip_route_map
+from lib.routemap import render_route_map, render_trip_route_map, transfer_route
 from lib.storage import (
     add_trip_review,
     capability_status,
@@ -50,6 +52,7 @@ from lib.storage import (
     update_trip,
 )
 from lib.weather import fetch_weather
+from lib.wego import wego_quotes
 from lib.wizard import run_interactive_menu
 
 
@@ -233,6 +236,21 @@ def cmd_trains(args: argparse.Namespace) -> None:
         raise SystemExit(1)
 
 
+def cmd_wego(args: argparse.Namespace) -> None:
+    result = wego_quotes(
+        args.kind, trip_id=args.trip, destination=args.destination, start_date=args.start,
+        origin=getattr(args, "origin", ""), end_date=getattr(args, "end", ""),
+        adults=getattr(args, "adults", 1), limit=args.limit, save=args.save,
+    )
+    _emit(result)
+    if not result["ok"]:
+        raise SystemExit(1)
+
+
+def cmd_transfer(args: argparse.Namespace) -> None:
+    _emit(transfer_route(args.city, args.origin, args.destination, args.scope))
+
+
 def cmd_compare(args: argparse.Namespace) -> None:
     inline = args.json
     if not args.file and not inline and not sys.stdin.isatty():
@@ -245,14 +263,15 @@ def cmd_compare(args: argparse.Namespace) -> None:
         if not isinstance(quotes, list) or not all(isinstance(q, dict) for q in quotes):
             raise ValueError("报价应为数组或包含 quotes 数组的对象。")
         if args.trip and isinstance(data, dict) and "price_snapshot" in data:
-            raise ValueError("请用 trains --trip <id> --save 保存车票，避免覆盖已有手动报价。")
+            raise ValueError("请在查价命令上使用 --trip <id> --save，避免覆盖已有报价。")
     elif args.trip:
         trip = load_trip(args.trip)
-        quotes = trip.get("price_quotes") or []
+        quotes = current_quotes(trip)
     else:
         raise ValueError("请通过 --trip 或 --file/--json 提供待比价方案。")
 
-    res = compare_quotes(quotes)
+    transfers = json.loads(args.transfers) if args.transfers else None
+    res = compare_quotes(quotes, transfers)
     if args.trip and (args.file or inline):
         trip = load_trip(args.trip)
         trip["price_quotes"] = quotes
@@ -378,16 +397,21 @@ def cmd_monitor(args: argparse.Namespace) -> None:
     if args.snapshot_file or args.snapshot_json:
         current_items = _read_json_arg(args.snapshot_file, args.snapshot_json)
         if isinstance(current_items, dict):
-            # Accept a complete 'trains' result without copying fares by hand.
-            query = (current_items.get("origin"), current_items.get("destination"), current_items.get("depart_date"))
-            route = (trip["origin"].strip(), trip["destination"].strip(), trip["start_date"])
-            if current_items.get("ok") is not True or query != route or not current_items.get("price_snapshot"):
-                raise ValueError("车票查询无有效报价或路线日期与行程不符，未记录快照。")
+            # Accept full provider results without mixing dates or routes.
+            hotel = current_items.get("source") == "wego/hotel"
+            matches = (
+                current_items.get("destination") == trip["destination"].strip()
+                and current_items.get("depart_date") == trip["start_date"]
+                and (current_items.get("check_out") == trip["end_date"] if hotel
+                     else current_items.get("origin") == trip["origin"].strip())
+            )
+            if current_items.get("ok") is not True or not matches or not current_items.get("price_snapshot"):
+                raise ValueError("查询无有效报价或路线日期与行程不符，未记录快照。")
             current_items = current_items["price_snapshot"]
         if not isinstance(current_items, list) or not all(isinstance(item, dict) for item in current_items):
-            raise ValueError("价格快照应为数组或 trains 的完整查询结果。")
+            raise ValueError("价格快照应为数组或查价命令的完整结果。")
         snapshots = trip.setdefault("price_snapshots", [])
-        prev_items = snapshots[-1]["items"] if snapshots else []
+        prev_items = previous_prices(snapshots, current_items)
         diff = diff_price_snapshots(prev_items, current_items, target_price=args.target_price)
         report["price_diff"] = diff
         report["alerts"].extend(diff["alerts"])
@@ -675,11 +699,33 @@ def build_parser() -> argparse.ArgumentParser:
     s_trains.add_argument("--save", action="store_true", help="更新行程中的自动车票报价，保留手动报价")
     s_trains.set_defaults(func=cmd_trains)
 
+    for kind, help_text in (("flight", "查询单人单程直飞经济舱票价"), ("hotel", "查询一间房全程含税房价")):
+        query = sub.add_parser(kind + "s", help=help_text)
+        query.add_argument("--trip", default="")
+        query.add_argument("--destination", default="")
+        query.add_argument("--start", default="")
+        if kind == "flight":
+            query.add_argument("--origin", default="")
+        else:
+            query.add_argument("--end", default="", help="退房日期")
+            query.add_argument("--adults", type=int, choices=[1, 2], default=1)
+        query.add_argument("--limit", type=int, default=5)
+        query.add_argument("--save", action="store_true", help="仅更新行程中的该来源报价")
+        query.set_defaults(func=cmd_wego, kind=kind)
+
+    s_transfer = sub.add_parser("transfer", help="查询市内接驳路线距离和估时")
+    s_transfer.add_argument("--city", required=True)
+    s_transfer.add_argument("--origin", required=True)
+    s_transfer.add_argument("--destination", required=True)
+    s_transfer.add_argument("--scope", choices=["domestic", "international"], default="domestic")
+    s_transfer.set_defaults(func=cmd_transfer)
+
     # compare
     s_cmp = sub.add_parser("compare", help="计算真实落地总现金并对比门到门耗时")
     s_cmp.add_argument("--trip")
     s_cmp.add_argument("--file")
     s_cmp.add_argument("--json")
+    s_cmp.add_argument("--transfers", help="本次比价的接驳 JSON，按车站或机场代码提供 cash、minutes 和出发前 buffer_min")
     s_cmp.add_argument("--format", choices=["json", "markdown"], default="json")
     s_cmp.set_defaults(func=cmd_compare)
 

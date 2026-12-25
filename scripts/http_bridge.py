@@ -30,7 +30,7 @@ from lib import __version__
 from lib.deeplinks import generate_links
 from lib.feishu import FeishuError, sync_trip_to_feishu
 from lib.ledger import settle_expenses, tally_votes
-from lib.pricing import compare_offpeak_windows, compare_quotes, diff_price_snapshots, render_comparison_markdown
+from lib.pricing import compare_offpeak_windows, compare_quotes, diff_price_snapshots, previous_prices, render_comparison_markdown
 from lib.reminders import generate_packing_checklist, generate_reminders
 from lib.storage import capability_status, load_config, load_trip, now_iso, save_trip
 from lib.weather import fetch_weather
@@ -306,7 +306,7 @@ def handle_api_post(path: str, payload: dict[str, Any]) -> dict[str, Any]:
         price_diff = None
         if payload.get("price_snapshot"):
             snaps = trip.setdefault("price_snapshots", [])
-            prev = snaps[-1]["items"] if snaps else []
+            prev = previous_prices(snaps, payload["price_snapshot"])
             price_diff = diff_price_snapshots(prev, payload["price_snapshot"], target_price=payload.get("target_price"))
             alerts.extend(price_diff["alerts"])
             snaps.append({"recorded_at": now_iso(), "items": payload["price_snapshot"]})

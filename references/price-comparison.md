@@ -22,6 +22,36 @@
    - **第二优先**：公开网页搜索或浏览器工具打开深链查看实时票价与酒店挂牌价。
    - **风控与登录红线**：携程/飞猪/美团/12306 普遍存在登录态、千人千面会员价（黑钻/88VIP/黑金）与验证码。**严禁尝试破解或绕过验证码/风控**；遇到拦截时立即暂停，请用户在自己的浏览器中点开上述深链查看并把截图或价格粘贴回来，由 WayGo 统一结构化录入计算。
 
+### Wego 机票和住宿报价
+
+WayGo 按需调用 [Wego 官方公开 MCP](https://agents.wego.com/mcp/)。查询需要联网，无需额外安装。只向 Wego 提供查价所需的城市、日期、成人数及查询选项，不发送行程标题、同行人姓名或飞书凭证。只在用户需要查价时调用。
+
+| 查价阶段 | MCP 工具 | 命令行 | 计价口径 |
+|---|---|---|---|
+| 日期确认后 | `waygo_flight_quotes` | `python3 scripts/waygo.py flights --trip <trip_id>` | 中国市场、单人单程直飞经济舱，核实托运费和退改条件 |
+| 住宿偏好确认后 | `waygo_hotel_quotes` | `python3 scripts/waygo.py hotels --trip <trip_id> --adults 2` | 一间房，1 或 2 名成人。只采纳明确含税的人民币报价，每晚价乘入住晚数 |
+
+两项查询也可直接传 `destination` 和 `start_date`，机票另传 `origin`，住宿另传 `end_date`。命令行对应 `--destination`、`--start`、`--origin`、`--end`。城市无法识别时可传城市三字码，如上海 SHA、北京 BJS。住宿搜索覆盖全城，低价结果可能是青旅床位。家庭、多人多间、往返或经停需求请使用平台链接单独核实。
+
+查询默认只读。供应商通常需几十秒汇总结果。`complete=false` 时只能展示阶段性报价，不记录快照。确认需要保存时用 `trip_id` 配合 `save=true` 或命令行 `--trip <trip_id> --save`。完整有效的查询只刷新同一来源的同类自动报价。手动录入的报价保留，行程改期或更换城市后不再用原路线的自动报价排名。报价以查询时间为准，下单前通过返回的 `url` 核价。
+
+### 按机场或车站补齐接驳
+
+用 `waygo_transfer_route` 或 `python3 scripts/waygo.py transfer --city 上海 --origin 人民广场 --destination 上海虹桥站` 查询市内距离与分钟数。只传用户选定的地点，优先使用公共地标。高德不可用时会尝试免密钥地图服务。路线估时不包含实时拥堵、安检和候车，驾车结果的 `cash` 留空。
+
+把 `waygo_train_quotes` 和 `waygo_flight_quotes` 返回的 `quotes` 合并传入 `waygo_compare_quotes`，或者用 `trip_id` 读取已保存的报价。可选参数 `transfers` 按实际的 `from_stop` 和 `to_stop` 填写，示例数字仅供测试。
+
+```json
+{
+  "上海虹桥": {"cash": 6, "minutes": 40, "buffer_min": 35},
+  "北京南": {"cash": 20, "minutes": 25},
+  "PVG": {"cash": 70, "minutes": 55, "buffer_min": 100},
+  "PKX": {"cash": 45, "minutes": 45}
+}
+```
+
+命令行使用 `compare --trip <trip_id> --transfers '<JSON>'`。接驳参数仅用于本次试算，不改动已保存的报价。两端费用都确认后，自动票价才参与最低落地价比较；免费接驳需显式填 0。缺少费用时 `true_cash_total` 为 `null`。两端用时、出发缓冲和在途时间都齐全后才比较门到门耗时。交通和住宿分别排名，混合比价时 `lowest_hotel` 是全程住宿最低报价。
+
 ### 可选的 12306 实时车票查询
 
 先看 `waygo_status` 或 `python3 scripts/waygo.py status` 的 `rail_mcp_configured`。它只检查本机是否装好了查询工具，实际余票以本次查询为准。

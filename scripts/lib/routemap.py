@@ -15,6 +15,7 @@ Features:
 
 from __future__ import annotations
 
+import http.client
 import json
 import math
 import os
@@ -22,7 +23,6 @@ import shutil
 import struct
 import subprocess
 import time
-import urllib.error
 import urllib.parse
 import urllib.request
 import zlib
@@ -32,6 +32,7 @@ from typing import Any
 from .storage import get_waygo_home, load_config, trip_path
 
 TEMPLATE_PATH = Path(__file__).resolve().parent.parent.parent / "assets" / "route-map-template.html"
+_PROVIDER_ERRORS = (OSError, http.client.HTTPException, ValueError, KeyError, IndexError, TypeError, AttributeError)
 
 # ---------------------------------------------------------------------------
 # Coordinate math (WGS-84 <-> GCJ-02 for accurate China Amap tile alignment)
@@ -201,20 +202,19 @@ def geocode_place(
     if cache is not None and key in cache:
         return cache[key]
 
-    found: dict[str, Any] | None = None
-    try:
-        if amap_key and scope == "domestic":
-            found = _geocode_amap(place, city, amap_key)
-        if not found:
-            found = _geocode_photon(place, city)
-        if not found:
-            found = _geocode_nominatim(place, city)
-    except (urllib.error.URLError, TimeoutError, ValueError, KeyError):
-        found = None
-
-    if found and cache is not None:
-        cache[key] = found
-    return found
+    providers = [_geocode_photon, _geocode_nominatim]
+    if amap_key and scope == "domestic":
+        providers.insert(0, lambda name, area: _geocode_amap(name, area, amap_key))
+    for provider in providers:
+        try:
+            found = provider(place, city)
+            if found and -90 <= found["lat"] <= 90 and -180 <= found["lng"] <= 180:
+                if cache is not None:
+                    cache[key] = found
+                return found
+        except _PROVIDER_ERRORS:
+            continue
+    return None
 
 
 # ---------------------------------------------------------------------------
@@ -269,6 +269,8 @@ def _fetch_osrm_leg(
     if not routes:
         return None
     r0 = routes[0]
+    if float(r0.get("duration", 0)) <= 0 or float(r0.get("distance", 0)) <= 0:
+        return None
     coords = (r0.get("geometry") or {}).get("coordinates") or []
     pts: list[list[float]] = []
     for lon, lat in coords:
@@ -329,6 +331,17 @@ def _fetch_amap_leg(
     }
 
 
+def _gps(point: dict[str, Any]) -> tuple[float, float]:
+    """OSRM expects WGS-84, including when Amap supplied the original point."""
+    lat, lng = point["lat"], point["lng"]
+    if point.get("coord_sys") == "gcj02":
+        for _ in range(3):
+            x, y = wgs84_to_gcj02(lat, lng)
+            lat += point["lat"] - x
+            lng += point["lng"] - y
+    return lat, lng
+
+
 def fetch_route_leg(
     a: dict[str, Any],
     b: dict[str, Any],
@@ -336,27 +349,62 @@ def fetch_route_leg(
     use_amap_tiles: bool,
     amap_key: str = "",
     cache: dict[str, dict[str, Any]] | None = None,
+    max_distance_km: float = 45.0,
 ) -> dict[str, Any] | None:
     """Fetch and cache a real street-following leg between two local stops."""
-    if straight_km < 0.08 or straight_km > 45.0:
+    if straight_km < 0.08 or straight_km > max_distance_km:
         return None
     mode = "walking" if straight_km <= 1.6 else "driving"
-    ckey = f"{mode}|{use_amap_tiles}|{a['lat']:.4f},{a['lng']:.4f}->{b['lat']:.4f},{b['lng']:.4f}"
+    start, end = _gps(a), _gps(b)
+    ckey = f"{mode}|{use_amap_tiles}|{start[0]:.4f},{start[1]:.4f}->{end[0]:.4f},{end[1]:.4f}"
     if cache is not None and ckey in cache:
         return cache[ckey]
 
     leg: dict[str, Any] | None = None
-    try:
-        if amap_key and use_amap_tiles:
+    if amap_key and use_amap_tiles:
+        try:
             leg = _fetch_amap_leg(a["map_lat"], a["map_lng"], b["map_lat"], b["map_lng"], mode, amap_key)
-        if not leg:
-            leg = _fetch_osrm_leg(a["lat"], a["lng"], b["lat"], b["lng"], mode, use_amap_tiles)
-    except (urllib.error.URLError, TimeoutError, ValueError, KeyError):
-        leg = None
+        except _PROVIDER_ERRORS:
+            pass
+    if not leg or not leg.get("duration_min"):
+        try:
+            leg = _fetch_osrm_leg(*start, *end, mode, use_amap_tiles)
+        except _PROVIDER_ERRORS:
+            return None
 
     if leg and cache is not None:
         cache[ckey] = leg
     return leg
+
+
+def transfer_route(city: str, origin: str, destination: str, scope: str = "domestic") -> dict[str, Any]:
+    """Look up an access leg without guessing taxi fares or using private profile locations."""
+    if not all(isinstance(s, str) and s.strip() for s in (city, origin, destination)):
+        raise ValueError("请提供城市及两个具体地点。")
+    if scope not in ("domestic", "international"):
+        raise ValueError("请指定境内或境外行程。")
+    domestic = scope == "domestic"
+    key = load_config().get("amap_api_key", "") if domestic else ""
+    points = []
+    for place in (origin, destination):
+        geo = geocode_place(place, city, scope, key)
+        if not geo:
+            raise ValueError(f"无法定位「{place}」，请提供更具体的地名。")
+        coords = geo["lat"], geo["lng"]
+        if domestic and geo["coord_sys"] == "wgs84":
+            coords = wgs84_to_gcj02(*coords)
+        points.append({**geo, "map_lat": coords[0], "map_lng": coords[1]})
+    a, b = points
+    distance = haversine_km(*_gps(a), *_gps(b))
+    leg = fetch_route_leg(a, b, distance, domestic, key, max_distance_km=150.0)
+    if not leg or not leg.get("duration_min") or not leg.get("distance_km"):
+        raise ValueError("无法核实接驳路线，请核对起终点或手动提供接驳时间。")
+    return {
+        "origin": origin, "destination": destination, "mode": leg["mode"], "source": leg["source"],
+        "distance_km": leg["distance_km"], "minutes": leg["duration_min"],
+        "cash": 0 if leg["mode"] == "walking" else None,
+        "notes": "路线估时，不含候车、安检和实时拥堵。车费请按实际报价补充。",
+    }
 
 
 def _compass_dir_zh(from_lat: float, from_lng: float, to_lat: float, to_lng: float) -> tuple[str, str]:
@@ -466,6 +514,7 @@ def enrich_stops(
             lat_f, lng_f = float(lat), float(lng)
             stop["lat"] = lat_f
             stop["lng"] = lng_f
+            stop["coord_sys"] = coord_sys
             if use_amap_tiles and coord_sys == "wgs84":
                 mlat, mlng = wgs84_to_gcj02(lat_f, lng_f)
             else:
