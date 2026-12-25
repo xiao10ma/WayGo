@@ -20,6 +20,7 @@ from pathlib import Path
 from typing import Any
 
 from .pricing import compare_quotes
+from .storage import format_item_time, resolve_planning_style
 
 
 class FeishuError(RuntimeError):
@@ -369,8 +370,9 @@ def build_trip_card(
     }
 
 
-def build_doc_lines(trip: dict[str, Any]) -> list[str]:
+def build_doc_lines(trip: dict[str, Any], planning_style: str | None = None) -> list[str]:
     """Build structured sections for the Feishu Cloud Doc."""
+    style = resolve_planning_style(trip=trip, override=planning_style)
     lines = [
         f"## 行程总览：{trip.get('title', trip['trip_id'])}",
         f"出发地：{trip.get('origin', '-')} → 目的地：{trip.get('destination', '-')}（{trip.get('start_date')} 至 {trip.get('end_date')}）",
@@ -395,11 +397,17 @@ def build_doc_lines(trip: dict[str, Any]) -> list[str]:
         lines.append("## 每日动线与雨天 Plan B")
         for idx, day in enumerate(trip["itinerary"], start=1):
             lines.append(f"### Day {idx} ({day.get('date', '')}) {day.get('theme', '')}")
-            for item in day.get("items", []):
-                t = item.get("time", "")
+            for stop_idx, item in enumerate(day.get("items", []), start=1):
+                t = format_item_time(item, style)
                 title = item.get("title", "")
                 note = item.get("note", "")
-                lines.append(f"- {t} {title}" + (f"（{note}）" if note else ""))
+                suffix = f"（{note}）" if note else ""
+                if style == "p":
+                    prefix = f"{stop_idx}. " + (f"{t} " if t else "")
+                    lines.append(f"{prefix}{title}{suffix}")
+                else:
+                    prefix = f"- {t} " if t else "- "
+                    lines.append(f"{prefix}{title}{suffix}")
             if day.get("plan_b"):
                 lines.append(f"- 雨天/闭馆室内 Plan B：{day['plan_b']}")
 

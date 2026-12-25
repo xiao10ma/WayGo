@@ -76,9 +76,19 @@ def run_profile_setup() -> None:
         default={"relaxed": "1", "balanced": "2", "commando": "3"}.get(prof.get("default_pace", "balanced"), "2"),
     )
     pace = {"1": "relaxed", "2": "balanced", "3": "commando"}[pace_choice]
+    style_choice = _ask_choice(
+        "你是 J人 还是 P人？（决定行程要不要列具体时间）",
+        [
+            ("1", "J人（精准时刻表）— 列出每天各行程的具体时间与衔接缓冲，按表推进更有掌控感"),
+            ("2", "混合型（弹性时段，默认）— 景点/餐饮只列上午/下午/晚上大块，大交通与预约保留精确钟点"),
+            ("3", "P人（随性顺路单）— 只列各地点位置与顺路顺序，不列游玩时间（仅保留高铁/航班/预约等硬时间）"),
+        ],
+        default={"j": "1", "flexible": "2", "p": "3"}.get(prof.get("planning_style", "flexible"), "2"),
+    )
+    planning_style = {"1": "j", "2": "flexible", "3": "p"}[style_choice]
     dietary = _ask("饮食禁忌/偏好（逗号分隔，可留空）", default=",".join(prof.get("dietary_restrictions") or []))
 
-    patch: dict[str, Any] = {"default_pace": pace}
+    patch: dict[str, Any] = {"default_pace": pace, "planning_style": planning_style}
     if home_city:
         patch["home_city"] = home_city
     if dietary:
@@ -152,8 +162,12 @@ def run_interactive_menu(first_run: bool = False) -> int:
 
     st = capability_status()
     prof = load_profile()
+    style_label = {"j": "J人·时刻表", "flexible": "混合·弹性时段", "p": "P人·顺路单"}.get(
+        prof.get("planning_style", "flexible"), "混合·弹性时段"
+    )
     print(
         f"常住地: {_c(prof.get('home_city') or '未设置', BOLD)} ｜ "
+        f"排程风格: {_c(style_label, BOLD)} ｜ "
         f"天气: {_c('Open-Meteo 就绪', GREEN)} ｜ "
         f"飞书: {_c('已绑定 ' + st['feishu_app_id'], GREEN) if st['feishu_tier'] else _c('未绑定(可选)', DIM)}"
     )

@@ -61,6 +61,11 @@ TOOLS: list[dict[str, Any]] = [
             "properties": {
                 "home_city": {"type": "string"},
                 "default_pace": {"type": "string", "enum": ["relaxed", "balanced", "commando"]},
+                "planning_style": {
+                    "type": "string",
+                    "enum": ["j", "flexible", "p"],
+                    "description": "MBTI J/P schedule style: j (exact times), flexible (coarse periods + hard times), p (order/locations only + hard times).",
+                },
                 "default_companion": {
                     "type": "string",
                     "enum": ["solo", "couple", "parents", "kids", "friends", "commando"],
@@ -86,6 +91,7 @@ TOOLS: list[dict[str, Any]] = [
                 "end_date": {"type": "string", "description": "YYYY-MM-DD"},
                 "scope": {"type": "string", "enum": ["domestic", "international"], "default": "domestic"},
                 "companion": {"type": "string", "default": "solo"},
+                "planning_style": {"type": "string", "enum": ["j", "flexible", "p"]},
                 "travelers": {"type": "array", "items": {"type": "string"}},
                 "budget_cny": {"type": "number"},
                 "trip_id": {"type": "string"},
@@ -108,7 +114,7 @@ TOOLS: list[dict[str, Any]] = [
     },
     {
         "name": "waygo_trip_update",
-        "description": "Update an existing trip's dates (e.g., rescheduling after rain warning), destination, budget, companion, or status.",
+        "description": "Update an existing trip's dates (e.g., rescheduling after rain warning), destination, budget, companion, planning_style, or status.",
         "inputSchema": {
             "type": "object",
             "required": ["trip_id"],
@@ -121,6 +127,7 @@ TOOLS: list[dict[str, Any]] = [
                 "end_date": {"type": "string", "description": "YYYY-MM-DD"},
                 "scope": {"type": "string", "enum": ["domestic", "international"]},
                 "companion": {"type": "string"},
+                "planning_style": {"type": "string", "enum": ["j", "flexible", "p"]},
                 "travelers": {"type": "array", "items": {"type": "string"}},
                 "budget_cny": {"type": "number"},
                 "status": {"type": "string", "enum": ["planning", "booked", "ongoing", "completed"]},
@@ -338,6 +345,7 @@ TOOLS: list[dict[str, Any]] = [
                 "stops": {"type": "array", "items": {"type": "object"}},
                 "day_index": {"type": "integer"},
                 "combined": {"type": "boolean", "default": False},
+                "planning_style": {"type": "string", "enum": ["j", "flexible", "p"]},
                 "send_feishu": {"type": "boolean", "default": False},
                 "confirm": {"type": "boolean", "default": False},
             },
@@ -366,6 +374,8 @@ TOOLS: list[dict[str, Any]] = [
 def dispatch_tool(name: str, args: dict[str, Any]) -> Any:
     if name == "waygo_status":
         st = capability_status()
+        prof = load_profile()
+        st["planning_style"] = prof.get("planning_style", "flexible")
         st["saved_trips"] = len(list_trips())
         return st
     if name == "waygo_profile_get":
@@ -384,6 +394,7 @@ def dispatch_tool(name: str, args: dict[str, Any]) -> Any:
             travelers=args.get("travelers"),
             budget_cny=args.get("budget_cny"),
             trip_id=args.get("trip_id"),
+            planning_style=args.get("planning_style"),
         )
     if name == "waygo_trip_list":
         return {"trips": list_trips()}
@@ -548,6 +559,7 @@ def dispatch_tool(name: str, args: dict[str, Any]) -> Any:
     if name == "waygo_render_route_map":
         split_by_day = not bool(args.get("combined", False))
         day_filter = args.get("day_index")
+        planning_style = args.get("planning_style")
         if args.get("trip_id"):
             trip = load_trip(args["trip_id"])
             res = render_trip_route_map(
@@ -555,6 +567,7 @@ def dispatch_tool(name: str, args: dict[str, Any]) -> Any:
                 override_stops=args.get("stops"),
                 split_by_day=split_by_day,
                 day_filter=day_filter,
+                planning_style=planning_style,
             )
             trip["route_map"] = {
                 "per_day": res.get("per_day", True),
@@ -583,6 +596,7 @@ def dispatch_tool(name: str, args: dict[str, Any]) -> Any:
                 scope=args.get("scope", "domestic"),
                 split_by_day=split_by_day,
                 day_filter=day_filter,
+                planning_style=planning_style,
             )
         if args.get("send_feishu"):
             cfg = load_config()

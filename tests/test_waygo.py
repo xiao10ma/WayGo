@@ -20,6 +20,7 @@ from lib import amap, feishu_auth, rail12306
 from lib.deeplinks import generate_links
 from lib.feishu import (
     FeishuClient,
+    build_doc_lines,
     build_sync_plan,
     cleanup_feishu_calendar,
     send_map_image_to_feishu,
@@ -29,9 +30,21 @@ from lib.feishu import (
 from lib.itinerary import patch_itinerary
 from lib.pricing import compare_offpeak_windows, compare_quotes, diff_price_snapshots, render_comparison_markdown
 from lib.reminders import generate_packing_checklist, generate_reminders
-from lib.routemap import detect_backtracking, render_route_map, wgs84_to_gcj02
-from lib.storage import add_trip_review, create_trip, load_config, load_profile, load_trip, save_trip, update_profile
+from lib.routemap import detect_backtracking, render_route_map, render_trip_route_map, wgs84_to_gcj02
+from lib.storage import (
+    add_trip_review,
+    create_trip,
+    format_item_time,
+    load_config,
+    load_profile,
+    load_trip,
+    normalize_planning_style,
+    save_trip,
+    update_profile,
+    update_trip,
+)
 from lib.weather import evaluate_date_change_options, evaluate_plan_b, fetch_weather
+from lib import wizard
 import http_bridge
 import mcp_server
 
@@ -780,6 +793,152 @@ class WayGoTestSuite(unittest.TestCase):
             self.assertEqual(len(live["sent"]), 2)
             self.assertEqual(m_up.call_count, 2)
             self.assertEqual(m_send.call_count, 2)
+
+    def test_mbti_planning_style_inheritance_formatting_map_and_feishu_doc(self) -> None:
+        # 1. Default profile style is 'flexible' (also covers legacy profiles without the key)
+        self.assertEqual(load_profile()["planning_style"], "flexible")
+        self.assertEqual(normalize_planning_style("J人"), "j")
+        self.assertEqual(normalize_planning_style("混合型"), "flexible")
+        self.assertEqual(normalize_planning_style("P人"), "p")
+        with self.assertRaises(ValueError):
+            normalize_planning_style("unknown")
+
+        # 2. Profile default propagates to new trips and supports per-trip override
+        update_profile({"home_city": "上海", "planning_style": "p"})
+        self.assertEqual(load_profile()["planning_style"], "p")
+
+        trip_p = create_trip("上海→临海", "上海", "临海", "2026-12-28", "2026-12-28", trip_id="style-p")
+        self.assertEqual(trip_p["planning_style"], "p")
+
+        trip_j = create_trip(
+            "上海→临海(J)",
+            "上海",
+            "临海",
+            "2026-12-28",
+            "2026-12-28",
+            trip_id="style-j",
+            planning_style="j",
+        )
+        self.assertEqual(trip_j["planning_style"], "j")
+
+        # 3. Time formatting rules: J (exact), flexible (coarse soft + exact hard), P (hidden soft + exact hard)
+        soft_spot = {"time": "14:40", "type": "spot", "title": "台州府城墙"}
+        soft_food = {"time": "18:00", "type": "food", "title": "白塔桥饭店"}
+        soft_hotel = {"time": "13:25", "type": "hotel", "title": "紫阳街酒店"}
+        coarse_spot = {"time": "上午", "type": "spot", "title": "东湖公园"}
+        hard_train = {"time": "10:30", "type": "station", "title": "上海虹桥站"}
+        hard_reserved = {
+            "time": "15:00",
+            "type": "spot",
+            "title": "临海市博物馆",
+            "reservation": {"advance_days": 3, "release_time": "20:00"},
+        }
+        hard_omakase = {"time": "19:00", "type": "food", "title": "预约制日料", "hard_time": True}
+        soft_override_station = {"time": "13:00", "type": "station", "title": "到达站", "hard_time": False}
+
+        self.assertEqual(format_item_time(soft_spot, "j"), "14:40")
+        self.assertEqual(format_item_time(soft_spot, "flexible"), "下午")
+        self.assertEqual(format_item_time(soft_spot, "p"), "")
+
+        self.assertEqual(format_item_time(soft_food, "flexible"), "傍晚")
+        self.assertEqual(format_item_time(soft_food, "p"), "")
+        self.assertEqual(format_item_time(soft_hotel, "flexible"), "中午")
+        self.assertEqual(format_item_time(soft_hotel, "p"), "")
+        self.assertEqual(format_item_time(coarse_spot, "flexible"), "上午")
+        self.assertEqual(format_item_time(coarse_spot, "p"), "")
+
+        for item, expected in (
+            (hard_train, "10:30"),
+            (hard_reserved, "15:00"),
+            (hard_omakase, "19:00"),
+        ):
+            self.assertEqual(format_item_time(item, "j"), expected)
+            self.assertEqual(format_item_time(item, "flexible"), expected)
+            self.assertEqual(format_item_time(item, "p"), expected)
+        self.assertEqual(format_item_time(soft_override_station, "p"), "")
+
+        # 4. Non-destructive route map & Feishu doc rendering across P -> flexible -> J
+        trip_p["itinerary"] = [
+            {
+                "date": "2026-12-28",
+                "theme": "古城漫游",
+                "plan_b": "临海市博物馆",
+                "items": [
+                    {"time": "10:30", "type": "station", "title": "临海站", "lat": 28.875, "lng": 121.028, "note": "高铁抵达"},
+                    {"time": "13:25", "type": "hotel", "title": "紫阳街酒店", "lat": 28.847, "lng": 121.122, "note": "放行李"},
+                    {"time": "14:40", "type": "spot", "title": "台州府城墙", "lat": 28.852, "lng": 121.115, "note": "17:00停止入园"},
+                    {
+                        "time": "16:00",
+                        "type": "spot",
+                        "title": "临海市博物馆",
+                        "lat": 28.841,
+                        "lng": 121.147,
+                        "reservation": {"advance_days": 3, "release_time": "20:00"},
+                        "note": "周一闭馆",
+                    },
+                    {"time": "18:00", "type": "food", "title": "白塔桥饭店", "lat": 28.849, "lng": 121.125, "note": "顺路吃晚饭"},
+                ],
+            }
+        ]
+        save_trip(trip_p)
+
+        with mock.patch("lib.routemap.capture_html_screenshot", return_value=(False, "test_mock")):
+            map_p = render_trip_route_map(trip_p, allow_network_geocode=False, render_png=True)
+            map_flex = render_trip_route_map(trip_p, allow_network_geocode=False, render_png=True, planning_style="flexible")
+            map_j = render_trip_route_map(trip_p, allow_network_geocode=False, render_png=True, planning_style="j")
+
+        self.assertEqual([s["time"] for s in map_p["stops"]], ["10:30", "", "", "16:00", ""])
+        self.assertEqual([s["time"] for s in map_flex["stops"]], ["10:30", "中午", "下午", "16:00", "傍晚"])
+        self.assertEqual([s["time"] for s in map_j["stops"]], ["10:30", "13:25", "14:40", "16:00", "18:00"])
+        # Raw trip itinerary remains untouched (non-destructive)
+        self.assertEqual(trip_p["itinerary"][0]["items"][2]["time"], "14:40")
+
+        # Feishu Cloud Doc reflects P / flexible / J silently without J/P badge text
+        doc_p = "\n".join(build_doc_lines(trip_p))
+        self.assertIn("1. 10:30 临海站（高铁抵达）", doc_p)
+        self.assertIn("3. 台州府城墙（17:00停止入园）", doc_p)
+        self.assertIn("4. 16:00 临海市博物馆（周一闭馆）", doc_p)
+        self.assertNotIn("14:40", doc_p)
+        self.assertNotIn("P人随性版", doc_p)
+
+        update_trip("style-p", {"planning_style": "flexible"})
+        doc_flex = "\n".join(build_doc_lines(load_trip("style-p")))
+        self.assertIn("- 10:30 临海站（高铁抵达）", doc_flex)
+        self.assertIn("- 下午 台州府城墙（17:00停止入园）", doc_flex)
+        self.assertIn("- 16:00 临海市博物馆（周一闭馆）", doc_flex)
+        self.assertIn("- 傍晚 白塔桥饭店（顺路吃晚饭）", doc_flex)
+
+        # 5. CLI, MCP, and interactive wizard onboarding
+        env = dict(os.environ, WAYGO_HOME=self._tmp.name)
+        cli = [sys.executable, str(SCRIPTS_DIR / "waygo.py")]
+        subprocess.run(cli + ["profile", "set", "--planning-style", "j"], env=env, capture_output=True, text=True, check=True)
+        st_cli = json.loads(subprocess.run(cli + ["status"], env=env, capture_output=True, text=True, check=True).stdout)
+        self.assertEqual(st_cli["planning_style"], "j")
+
+        mcp_upd = mcp_server.handle_rpc(
+            {
+                "jsonrpc": "2.0",
+                "id": 21,
+                "method": "tools/call",
+                "params": {"name": "waygo_profile_update", "arguments": {"planning_style": "p"}},
+            }
+        )
+        self.assertFalse(mcp_upd["result"]["isError"])
+        self.assertEqual(json.loads(mcp_upd["result"]["content"][0]["text"])["planning_style"], "p")
+
+        mcp_st = mcp_server.handle_rpc(
+            {"jsonrpc": "2.0", "id": 22, "method": "tools/call", "params": {"name": "waygo_status", "arguments": {}}}
+        )
+        self.assertEqual(json.loads(mcp_st["result"]["content"][0]["text"])["planning_style"], "p")
+
+        # Interactive onboarding wizard saves home_city + pace + planning_style
+        with mock.patch("builtins.input", side_effect=["北京", "1", "3", "不吃香菜"]):
+            wizard.run_profile_setup()
+        prof_after = load_profile()
+        self.assertEqual(prof_after["home_city"], "北京")
+        self.assertEqual(prof_after["default_pace"], "relaxed")
+        self.assertEqual(prof_after["planning_style"], "p")
+        self.assertIn("不吃香菜", prof_after["dietary_restrictions"])
 
 
 if __name__ == "__main__":

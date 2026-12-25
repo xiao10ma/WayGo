@@ -29,7 +29,7 @@ import zlib
 from pathlib import Path
 from typing import Any
 
-from .storage import get_waygo_home, load_config, trip_path
+from .storage import format_item_time, get_waygo_home, load_config, resolve_planning_style, trip_path
 
 TEMPLATE_PATH = Path(__file__).resolve().parent.parent.parent / "assets" / "route-map-template.html"
 
@@ -408,6 +408,8 @@ def extract_stops_from_trip(trip: dict[str, Any]) -> list[dict[str, Any]]:
                     "day_theme": theme,
                     "day_label": day_label,
                     "time": item.get("time", ""),
+                    "hard_time": item.get("hard_time"),
+                    "reservation": item.get("reservation"),
                     "type": item.get("type", "spot"),
                     "name": item.get("title") or item.get("name") or "",
                     "short_name": item.get("short_name") or _shorten_name(item.get("title") or item.get("name") or ""),
@@ -867,6 +869,7 @@ def render_route_map(
     render_png: bool = True,
     split_by_day: bool = True,
     day_filter: int | None = None,
+    planning_style: str | None = None,
 ) -> dict[str, Any]:
     """Build interactive HTML route map(s) + high-DPI PNG screenshot(s) from ordered stops.
 
@@ -875,12 +878,15 @@ def render_route_map(
     a single canvas. Pass `day_filter=N` to render only Day N, or `split_by_day=False`
     to merge all days onto one overview map.
     """
+    effective_style = resolve_planning_style(override=planning_style)
     enriched, warnings = enrich_stops(
         stops,
         destination=destination,
         scope=scope,
         allow_network_geocode=allow_network_geocode,
     )
+    for s in enriched:
+        s["time"] = format_item_time(s, effective_style)
 
     hotel_stop = next((s for s in enriched if s.get("type") == "hotel"), None)
     hotel_name = hotel_stop["name"] if hotel_stop else ""
@@ -961,6 +967,7 @@ def render_route_map(
     return {
         "ok": True,
         "title": title,
+        "planning_style": effective_style,
         "per_day": split_by_day,
         "day_count": len(day_maps),
         "stop_count": len(enriched),
@@ -996,12 +1003,14 @@ def render_trip_route_map(
     render_png: bool = True,
     split_by_day: bool = True,
     day_filter: int | None = None,
+    planning_style: str | None = None,
 ) -> dict[str, Any]:
     """Render per-day (default) or combined route map HTML & PNG for a saved WayGo trip."""
     stops = override_stops if override_stops is not None else extract_stops_from_trip(trip)
     if not stops:
         raise ValueError("该行程尚无可用动线站点，请先导入行程（trip import-itinerary）或通过 --file 传入站点清单。")
     stem = f"{trip['trip_id']}-map"
+    effective_style = resolve_planning_style(trip=trip, override=planning_style)
     return render_route_map(
         title=trip.get("title") or f"{trip.get('origin', '')}→{trip.get('destination', '')} 行程动线图",
         stops=stops,
@@ -1016,4 +1025,5 @@ def render_trip_route_map(
         render_png=render_png,
         split_by_day=split_by_day,
         day_filter=day_filter,
+        planning_style=effective_style,
     )

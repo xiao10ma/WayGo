@@ -87,6 +87,7 @@ def cmd_status(_args: argparse.Namespace) -> None:
     profile = load_profile()
     status["profile_initialized"] = bool(profile.get("home_city") or profile.get("updated_at"))
     status["home_city"] = profile.get("home_city", "")
+    status["planning_style"] = profile.get("planning_style", "flexible")
     status["saved_trips"] = len(list_trips())
     _emit(status)
 
@@ -98,6 +99,7 @@ def cmd_profile(args: argparse.Namespace) -> None:
         patch = {
             "home_city": args.home_city,
             "default_pace": args.pace,
+            "planning_style": args.planning_style,
             "default_companion": args.companion,
             "dietary_restrictions": _split_csv(args.dietary),
             "airline_memberships": _split_csv(args.airlines),
@@ -162,6 +164,7 @@ def cmd_trip(args: argparse.Namespace) -> None:
             budget_cny=args.budget,
             trip_id=args.trip_id,
             currency=args.currency,
+            planning_style=args.planning_style,
         )
         _emit(trip)
     elif args.action == "list":
@@ -179,6 +182,7 @@ def cmd_trip(args: argparse.Namespace) -> None:
                 "end_date": args.end,
                 "scope": args.scope,
                 "companion": args.companion,
+                "planning_style": args.planning_style,
                 "travelers": _split_csv(args.travelers),
                 "budget_cny": args.budget,
                 "status": args.status,
@@ -444,6 +448,7 @@ def cmd_map(args: argparse.Namespace) -> None:
 
     split_by_day = not bool(getattr(args, "combined", False))
     day_filter = getattr(args, "day", None)
+    planning_style = getattr(args, "planning_style", None)
 
     if args.trip:
         trip = load_trip(args.trip)
@@ -454,6 +459,7 @@ def cmd_map(args: argparse.Namespace) -> None:
             render_png=not args.no_png,
             split_by_day=split_by_day,
             day_filter=day_filter,
+            planning_style=planning_style,
         )
         trip["route_map"] = {
             "per_day": res.get("per_day", True),
@@ -487,6 +493,7 @@ def cmd_map(args: argparse.Namespace) -> None:
             render_png=not args.no_png,
             split_by_day=split_by_day,
             day_filter=day_filter,
+            planning_style=planning_style,
         )
 
     if args.send_feishu:
@@ -598,6 +605,11 @@ def build_parser() -> argparse.ArgumentParser:
     p_set = prof_sub.add_parser("set")
     p_set.add_argument("--home-city")
     p_set.add_argument("--pace", choices=["relaxed", "balanced", "commando"])
+    p_set.add_argument(
+        "--planning-style",
+        choices=["j", "flexible", "p"],
+        help="MBTI 排程风格：j（J人精准时刻表）/ flexible（混合型模糊时段）/ p（P人随性顺路单）",
+    )
     p_set.add_argument("--companion", choices=["solo", "couple", "parents", "kids", "friends", "commando"])
     p_set.add_argument("--dietary", help="逗号分隔饮食禁忌")
     p_set.add_argument("--airlines", help="逗号分隔航司会员")
@@ -645,6 +657,11 @@ def build_parser() -> argparse.ArgumentParser:
     t_create.add_argument("--end", required=True, help="YYYY-MM-DD")
     t_create.add_argument("--scope", choices=["domestic", "international"], default="domestic")
     t_create.add_argument("--companion", choices=["solo", "couple", "parents", "kids", "friends", "commando"])
+    t_create.add_argument(
+        "--planning-style",
+        choices=["j", "flexible", "p"],
+        help="覆盖个人档案的 MBTI 排程风格（j / flexible / p）",
+    )
     t_create.add_argument("--travelers", help="逗号分隔同行人姓名")
     t_create.add_argument("--budget", type=float)
     t_create.add_argument("--trip-id")
@@ -667,6 +684,11 @@ def build_parser() -> argparse.ArgumentParser:
     t_upd.add_argument("--end", help="YYYY-MM-DD")
     t_upd.add_argument("--scope", choices=["domestic", "international"])
     t_upd.add_argument("--companion", choices=["solo", "couple", "parents", "kids", "friends", "commando"])
+    t_upd.add_argument(
+        "--planning-style",
+        choices=["j", "flexible", "p"],
+        help="更新本行程的 MBTI 排程风格（j / flexible / p）",
+    )
     t_upd.add_argument("--travelers", help="逗号分隔同行人姓名")
     t_upd.add_argument("--budget", type=float)
     t_upd.add_argument("--status", choices=["planning", "booked", "ongoing", "completed"])
@@ -816,6 +838,11 @@ def build_parser() -> argparse.ArgumentParser:
     s_map.add_argument("--output-stem", help="输出文件名前缀")
     s_map.add_argument("--day", type=int, help="仅生成并发送指定天数（如 --day 1）")
     s_map.add_argument("--combined", action="store_true", help="将多天合并画到一张总图（默认按每天一张分开生成）")
+    s_map.add_argument(
+        "--planning-style",
+        choices=["j", "flexible", "p"],
+        help="覆盖本次动线地图的时间展示风格（默认继承行程或个人档案）",
+    )
     s_map.add_argument("--no-geocode", action="store_true", help="跳过在线地理编码，仅使用已有 lat/lng")
     s_map.add_argument("--no-png", action="store_true", help="仅生成交互式 HTML，不截 PNG 图")
     s_map.add_argument("--send-feishu", action="store_true", help="按天将地图 PNG 上传并依次发送到飞书（默认 Dry-run，加 --confirm 执行）")
