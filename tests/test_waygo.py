@@ -552,6 +552,7 @@ class WayGoTestSuite(unittest.TestCase):
             mock.patch.object(FeishuClient, "create_bitable_app", return_value=("app_1", "https://feishu.cn/base/app_1")),
             mock.patch.object(FeishuClient, "create_bitable_table", side_effect=["tbl_1", "tbl_2"]),
             mock.patch.object(FeishuClient, "add_bitable_records", return_value=0),
+            mock.patch.object(FeishuClient, "grant_doc_permission", return_value={"granted": True, "member_type": "openchat", "perm": "edit"}) as m_perm,
             mock.patch.object(FeishuClient, "send_card", return_value={"message_id": "msg_1"}) as m_card,
             mock.patch.object(FeishuClient, "delete_calendar_event", return_value=None) as m_del,
         ):
@@ -562,6 +563,9 @@ class WayGoTestSuite(unittest.TestCase):
             self.assertEqual(res1["synced"]["calendar"]["invited"], created_n)
             self.assertEqual(m_att.call_count, created_n)
             self.assertEqual(res1["synced"]["doc"]["format"], "mobile_rich_handbook")
+            self.assertTrue(res1["synced"]["doc"]["permission"]["granted"])
+            self.assertTrue(res1["synced"]["bitable"]["permission"]["granted"])
+            self.assertEqual(m_perm.call_count, 2)
             self.assertEqual(m_rich_doc.call_count, 1)
             # Card sent after doc+bitable includes mobile handbook primary button
             sent_card = m_card.call_args[0][2]
@@ -760,11 +764,53 @@ class WayGoTestSuite(unittest.TestCase):
         self.assertEqual(w_fallback["todos_written"], 2)
         self.assertEqual(len(w_fallback["warnings"]), 2)
 
-        # Verify QR registration URL with 13 scopes still fits inside 450-char QR payload budget
+        # Verify QR registration URL with 14 scopes still fits inside 450-char QR payload budget
         qr_url = feishu_auth.decorate_registration_url("https://open.feishu.cn/page/launcher?user_code=ABCD-1234")
         self.assertLessEqual(len(qr_url), 450)
         self.assertIn("docs:document.media:upload", feishu_auth.WAYGO_FEISHU_ADDONS["scopes"]["tenant"])
+        self.assertIn("docs:permission.member:create", feishu_auth.WAYGO_FEISHU_ADDONS["scopes"]["tenant"])
         self.assertIn("docx:document:readonly", feishu_auth.WAYGO_FEISHU_ADDONS["scopes"]["tenant"])
+
+        # 4. Bidirectional pull-before-push: user checks off Todo & adds notes in Feishu Doc -> preserved!
+        from lib.feishu import pull_user_edits_from_doc
+
+        trip["feishu_sync"]["last_written_doc_lines"] = spec["written_text_lines"]
+        fake_remote_blocks = [
+            {"block_type": 4, "heading2": {"elements": [{"text_run": {"content": "🗓️ 每日漫游手账（附实拍与导航）"}}]}},
+            {"block_type": 5, "heading3": {"elements": [{"text_run": {"content": "Day 1｜2026-12-28 · 古城日落"}}]}},
+            {"block_type": 2, "text": {"elements": [{"text_run": {"content": "记得顺路买蛋清羊尾！"}}]}},
+            {"block_type": 4, "heading2": {"elements": [{"text_run": {"content": "🧳 行前打包与证件清单（手机可直接勾选）"}}]}},
+            {"block_type": 17, "todo": {"elements": [{"text_run": {"content": "身份证"}}], "style": {"done": True}}},
+            {"block_type": 17, "todo": {"elements": [{"text_run": {"content": "充电宝"}}], "style": {"done": True}}},
+            {"block_type": 17, "todo": {"elements": [{"text_run": {"content": "带墨镜"}}], "style": {"done": False}}},
+            {"block_type": 4, "heading2": {"elements": [{"text_run": {"content": "📝 我的随手记（修改行程时自动保留）"}}]}},
+            {"block_type": 12, "bullet": {"elements": [{"text_run": {"content": "想在紫阳街多逛半小时"}}]}},
+        ]
+        with mock.patch.object(client, "list_doc_children", return_value=fake_remote_blocks):
+            pull_res = pull_user_edits_from_doc(client, "doc_demo", trip)
+        self.assertTrue(pull_res["pulled"])
+        self.assertEqual(pull_res["todos_updated"], 1)  # 充电宝 flipped False -> True
+        self.assertEqual(pull_res["todos_added"], 1)  # 带墨镜 added into 我的补充清单
+        self.assertEqual(pull_res["inline_edits_captured"], 1)  # 记得顺路买蛋清羊尾！
+        self.assertTrue(trip["packing_checklist"]["证件"][1]["done"])
+        self.assertEqual(trip["packing_checklist"]["我的补充清单"][0]["item"], "带墨镜")
+        self.assertIn("想在紫阳街多逛半小时", trip["feishu_sync"]["user_doc_notes"])
+        self.assertTrue(any("蛋清羊尾" in n for n in trip["feishu_sync"]["user_doc_notes"]))
+
+        # Rebuilding the doc spec preserves the newly checked Todo state & user notes
+        spec_after = build_rich_doc_spec(trip)
+        todo_after = {
+            b["todo"]["elements"][0]["text_run"]["content"]: b["todo"]["style"]["done"]
+            for op in spec_after["ops"]
+            if op["kind"] == "block" and op["block"].get("block_type") == 17
+            for b in [op["block"]]
+        }
+        self.assertEqual(todo_after["身份证"], True)
+        self.assertEqual(todo_after["充电宝"], True)
+        self.assertEqual(todo_after["带墨镜"], False)
+        spec_after_json = json.dumps(spec_after, ensure_ascii=False)
+        self.assertIn("想在紫阳街多逛半小时", spec_after_json)
+        self.assertIn("蛋清羊尾", spec_after_json)
 
     def test_mcp_server_protocol_and_http_bridge_openapi(self) -> None:
         init_resp = mcp_server.handle_rpc({"jsonrpc": "2.0", "id": 1, "method": "initialize", "params": {}})

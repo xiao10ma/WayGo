@@ -11,7 +11,7 @@ WayGo 不引入 OpenClaw 或后台常驻守护进程，采用 **「飞书日历�
    - **兜底复查节点**：自动写入「行前 3 天复查天气与票价」日程，到点飞书弹窗提醒你回到对话执行 `waygo.py monitor --trip <trip_id>`。
 2. **手机漫游手账海报 + 飞书富媒体云文档与卡片**
    - **竖屏实拍手账海报（零配置即用）**：运行 `python3 scripts/waygo.py journal --trip <trip_id>` 自动抓取景点与地道美食实拍图，生成**每天一张 430px 2x 暖色竖屏漫游手账海报 PNG**（景点/美食实拍卡片 + 每日顺路地图 + 接驳耗时 + 便签风雨天 Plan B），自动发到个人飞书私聊并可内嵌进飞书云文档，长按即可存手机相册，彻底告别白底纯文字办公文档感。
-   - **飞书云文档（Docx）同步升级**：彩色总览卡、按天内嵌竖屏手账海报/动线图、每站附一键地图导航与 **📕 小红书实拍** 直达链接、雨天 Plan B 高亮块与云端可勾选 Todo 打包清单，再次同步原地刷新。
+   - **飞书云文档（Docx）同步升级（可编辑 + 双向保留用户改动）**：彩色总览卡、按天内嵌竖屏手账海报/动线图、每站附一键地图导航与 **📕 小红书实拍** 直达链接、雨天 Plan B 高亮块与云端可勾选 Todo 打包清单；创建时自动授予用户本人完全管理/可编辑权限（`docs:permission.member:create`），每次原地刷新前都会**先回读云文档中你勾选的打包清单状态、新增的待办项以及「📝 我的随手记」/正文补充内容**并同步回本地档案，绝不覆盖你的手动记录。
    - **暖橙色旅行卡片**：每日路线速览 + 一键打开飞书手机行程手账与多维表格按钮。
 3. **飞书多维表格（Bitable）— 结构化比价与每日行程表**
    - 自动建两张表：`跨平台比价表`、`每日行程与备选表`。
@@ -27,7 +27,7 @@ WayGo 不引入 OpenClaw 或后台常驻守护进程，采用 **「飞书日历�
    ```bash
    python3 scripts/waygo.py feishu-auth begin
    ```
-   - 自动通过飞书官方 `addons` 机制在建应用的同时一次性预填 WayGo 所需的 **13 项精细权限**（日历读写/创建更新删除、富媒体云文档创建读写与原地更新、`docs:document.media:upload` 文档内嵌海报/实拍图上传、多维表格 `base:app/table/record:create`、机器人发卡片与 `im:resource` 发图），一次确认即可直接同步，无需再去开发者后台手动勾权限与发版本。
+   - 自动通过飞书官方 `addons` 机制在建应用的同时一次性预填 WayGo 所需的 **14 项精细权限**（日历读写/创建更新删除、富媒体云文档创建读写与原地更新、`docs:document.media:upload` 文档内嵌海报/实拍图上传、`docs:permission.member:create` 自动授予云文档与多维表格编辑权限、多维表格 `base:app/table/record:create`、机器人发卡片与 `im:resource` 发图），一次确认即可直接同步，无需再去开发者后台手动勾权限与发版本。
    - **三级引导顺位**：
      1. **默认自动打开网页**：在桌面环境下自动用系统默认浏览器打开飞书官方授权页（`browser_opened: true`），用户在浏览器点一下确认即可（未登录时飞书页面自带官方扫码登录）。
      2. **其次二维码**：同时生成本地高清矢量 SVG 二维码页（`qr_page_path`，授权完成后自动删除）并向 `stderr` 打印终端二维码；若用户更习惯手机飞书直接扫码，可帮用户用浏览器打开 `qr_page_path`，或在真实终端直接运行 `python3 scripts/waygo.py feishu-auth qr` 扫码。**严禁大模型在回复正文里手抄 `█▀▄ ` 字符块二维码**。
@@ -44,7 +44,7 @@ WayGo 不引入 OpenClaw 或后台常驻守护进程，采用 **「飞书日历�
 在[飞书开放平台](https://open.feishu.cn/app)创建企业自建应用并启用机器人能力，开通以下最小权限集合（按需勾选）：
 - **机器人卡片与地图发图**：`im:message`、`im:message:send_as_bot`、`im:resource`（用于上传动线地图 PNG 图片）
 - **飞书日历**：`calendar:calendar`、`calendar:calendar.event:create`、`calendar:calendar.event:update`、`calendar:calendar.event:delete`
-- **飞书云文档（含内嵌实拍手账海报/动线图）**：`docx:document`、`docx:document:create`、`docs:document.media:upload`（若旧应用未开 `docs:document.media:upload`，文档内嵌图会自动优雅降级跳过，卡片仍正常发大图）
+- **飞书云文档（含内嵌实拍手账海报/动线图与自动授予编辑权限）**：`docx:document`、`docx:document:create`、`docs:document.media:upload`、`docs:permission.member:create`（若旧应用未开 `docs:document.media:upload` 或 `docs:permission.member:create`，同步会自动优雅降级并给出权限开通链接）
 - **飞书多维表格**：`bitable:app`
 
 将凭证写入本地私有配置（权限自动设为 `600`，或直接通过环境变量注入）：

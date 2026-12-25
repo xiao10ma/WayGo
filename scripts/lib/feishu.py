@@ -228,6 +228,58 @@ class FeishuClient:
     def web_base_url(self) -> str:
         return "https://larksuite.com" if "larksuite" in self.base_url else "https://feishu.cn"
 
+    # ---- Cloud Doc / Bitable Collaborator Permission ----
+    def grant_doc_permission(
+        self,
+        token: str,
+        doc_type: str,
+        receive_id: str,
+        receive_id_type: str = "open_id",
+        perm: str = "",
+    ) -> dict[str, Any]:
+        """Grant edit/manage permission on a bot-created Docx or Bitable to the user or chat.
+
+        Without this call, documents created via tenant_access_token are owned solely by the bot
+        and appear read-only to the user (preventing them from checking off Todo items or editing).
+        Requires `docs:permission.member:create` (or `drive:drive` / `docs:doc`).
+        """
+        rid = str(receive_id or "").strip()
+        if not token or not rid:
+            return {"granted": False, "skipped": True}
+        rtype = str(receive_id_type or "open_id").strip()
+        if rtype == "open_id" or rid.startswith("ou_"):
+            member_type = "openid"
+            default_perm = "full_access"
+        elif rtype == "user_id":
+            member_type = "userid"
+            default_perm = "full_access"
+        elif rtype == "email":
+            member_type = "email"
+            default_perm = "full_access"
+        elif rtype == "chat_id" or rid.startswith("oc_"):
+            member_type = "openchat"
+            default_perm = "edit"
+        else:
+            return {"granted": False, "skipped": True}
+
+        final_perm = perm or default_perm
+        data = self._request(
+            "POST",
+            f"/open-apis/drive/v1/permissions/{token}/members",
+            query={"type": doc_type, "need_notification": "false"},
+            body={
+                "member_type": member_type,
+                "member_id": rid,
+                "perm": final_perm,
+            },
+        )
+        return {
+            "granted": True,
+            "member_type": member_type,
+            "perm": final_perm,
+            "member": data.get("member") or {},
+        }
+
     # ---- Cloud Doc (Docx) ----
     def create_document(self, title: str, folder_token: str = "") -> tuple[str, str]:
         body: dict[str, Any] = {"title": title}
@@ -1023,6 +1075,28 @@ def build_rich_doc_spec(
                     continue
                 _add_block(_doc_todo_block([_doc_run(label)], done=bool(it.get("done"))))
 
+    # Capture normalized plain-text lines written by WayGo before the user-notes section
+    # so pull_user_edits_from_doc() can detect any inline edits the user made anywhere in the doc.
+    written_text_lines = sorted(
+        {
+            txt
+            for op in ops
+            if op["kind"] == "block" and op["block"].get("block_type") in (2, 12, 13, 15)
+            for txt in [_extract_block_plain_text(op["block"])]
+            if txt
+        }
+    )
+
+    # 6. Dedicated User Notes Section (Always Preserved Across Refreshes!)
+    _add_block(_doc_divider_block())
+    _add_heading(_USER_NOTES_HEADING, level=2)
+    _add_block(_doc_text_block([_doc_run(_USER_NOTES_HINT, italic=True)]))
+    user_notes = ((trip.get("feishu_sync") or {}).get("user_doc_notes") or [])
+    for note in user_notes:
+        text = str(note or "").strip()
+        if text:
+            _add_block(_doc_bullet_block([_doc_run(text)]))
+
     flat_block_count = sum(
         len(op.get("children") or []) if op["kind"] == "callout" else 1
         for op in ops
@@ -1030,6 +1104,7 @@ def build_rich_doc_spec(
     return {
         "format": "mobile_rich_handbook",
         "ops": ops,
+        "written_text_lines": written_text_lines,
         "stats": {
             "block_count": flat_block_count,
             "callout_count": callout_count,
@@ -1039,6 +1114,153 @@ def build_rich_doc_spec(
             "headings": headings,
         },
     }
+
+
+_USER_NOTES_HEADING = "📝 我的随手记（修改行程时自动保留）"
+_USER_NOTES_HINT = "💬 可在此自由记录改动想法、备忘或打卡心得；下次 WayGo 更新行程时，你在上方勾选的打包清单状态和这里的笔记都会自动保留。"
+_BLOCK_TEXT_FIELD_BY_TYPE: dict[int, str] = {
+    2: "text",
+    3: "heading1",
+    4: "heading2",
+    5: "heading3",
+    6: "heading4",
+    7: "heading5",
+    8: "heading6",
+    9: "heading7",
+    10: "heading8",
+    11: "heading9",
+    12: "bullet",
+    13: "ordered",
+    15: "quote",
+    17: "todo",
+}
+
+
+def _extract_block_plain_text(block: dict[str, Any]) -> str:
+    """Extract normalized plain text from a Feishu Docx v1 block dict."""
+    if not isinstance(block, dict):
+        return ""
+    btype = block.get("block_type")
+    field = _BLOCK_TEXT_FIELD_BY_TYPE.get(btype) if isinstance(btype, int) else None
+    container = block.get(field) if field else None
+    if not isinstance(container, dict):
+        return ""
+    parts: list[str] = []
+    for el in container.get("elements") or []:
+        if not isinstance(el, dict):
+            continue
+        tr = el.get("text_run")
+        if isinstance(tr, dict) and tr.get("content"):
+            parts.append(str(tr["content"]))
+    return "".join(parts).strip()
+
+
+def pull_user_edits_from_doc(
+    client: FeishuClient,
+    doc_id: str,
+    trip: dict[str, Any],
+) -> dict[str, Any]:
+    """Pull user edits (Todo checkboxes, custom notes, inline additions) from Feishu Doc before refreshing.
+
+    Ensures user changes made on mobile/desktop Feishu are persisted back into local `trip.json`
+    and never wiped when WayGo updates the itinerary:
+    1. All `todo` (block_type=17) checked/unchecked states sync bidirectionally into `trip["packing_checklist"]`.
+       Brand-new Todo items added by the user are appended under `"我的补充清单"`.
+    2. All lines under `📝 我的随手记` sync verbatim into `trip["feishu_sync"]["user_doc_notes"]`.
+    3. Any text/bullet lines the user edited or added elsewhere in the doc (compared against
+       `feishu_sync["last_written_doc_lines"]`) are safely captured into `user_doc_notes` with context.
+    """
+    summary: dict[str, Any] = {
+        "pulled": False,
+        "todos_updated": 0,
+        "todos_added": 0,
+        "notes_preserved": 0,
+        "inline_edits_captured": 0,
+    }
+    if not doc_id:
+        return summary
+
+    try:
+        blocks = client.list_doc_children(doc_id)
+    except FeishuError as exc:
+        summary["warning"] = f"未能回读飞书文档已有勾选/笔记（将继续更新）：{exc}"
+        return summary
+
+    summary["pulled"] = True
+    sync_state = trip.setdefault("feishu_sync", {})
+    checklist = trip.setdefault("packing_checklist", {})
+
+    # Build lookup of existing packing checklist items by stripped label
+    item_lookup: dict[str, list[dict[str, Any]]] = {}
+    for group_items in checklist.values():
+        if not isinstance(group_items, list):
+            continue
+        for it in group_items:
+            if isinstance(it, dict):
+                lbl = str(it.get("item") or "").strip()
+                if lbl:
+                    item_lookup.setdefault(lbl, []).append(it)
+
+    seen_notes_section = False
+    section_notes: list[str] = []
+    inline_edits: list[str] = []
+    current_heading = ""
+    known_written = set(sync_state.get("last_written_doc_lines") or [])
+
+    for blk in blocks:
+        if not isinstance(blk, dict):
+            continue
+        btype = blk.get("block_type")
+        txt = _extract_block_plain_text(blk)
+
+        # Heading blocks (heading1..heading9 => block_type 3..11)
+        if isinstance(btype, int) and 3 <= btype <= 11:
+            if "我的随手记" in txt:
+                seen_notes_section = True
+            elif seen_notes_section and btype <= 4:
+                seen_notes_section = False
+            current_heading = txt
+            continue
+
+        # Native Todo blocks (block_type == 17)
+        if btype == 17:
+            if not txt:
+                continue
+            done_val = bool(((blk.get("todo") or {}).get("style") or {}).get("done"))
+            matched = item_lookup.get(txt)
+            if matched:
+                for it in matched:
+                    if bool(it.get("done")) != done_val:
+                        it["done"] = done_val
+                        summary["todos_updated"] += 1
+            else:
+                extra_bucket = checklist.setdefault("我的补充清单", [])
+                new_entry = {"item": txt, "done": done_val}
+                extra_bucket.append(new_entry)
+                item_lookup.setdefault(txt, []).append(new_entry)
+                summary["todos_added"] += 1
+            continue
+
+        # Text / bullet / ordered / quote blocks
+        if btype in (2, 12, 13, 15):
+            if not txt or txt == _USER_NOTES_HINT:
+                continue
+            if seen_notes_section:
+                section_notes.append(txt)
+            elif known_written and txt not in known_written:
+                prefix = f"[{current_heading}] " if current_heading else ""
+                inline_edits.append(f"{prefix}{txt}")
+
+    existing_notes = list(sync_state.get("user_doc_notes") or [])
+    merged_notes = section_notes if seen_notes_section else existing_notes
+    for ed in inline_edits:
+        if ed not in merged_notes:
+            merged_notes.append(ed)
+            summary["inline_edits_captured"] += 1
+
+    sync_state["user_doc_notes"] = merged_notes
+    summary["notes_preserved"] = len(merged_notes)
+    return summary
 
 
 def _build_card_day_digest(trip: dict[str, Any], max_days: int = 5) -> list[str]:
@@ -1629,12 +1851,39 @@ def sync_trip_to_feishu(
                 sync_state["bitable_tables"][tkey] = table_id
             inserted = client.add_bitable_records(app_token, table_id, tdef["records"])
             table_summary[tkey] = {"table_id": table_id, "inserted": inserted}
-        results["synced"]["bitable"] = {"app_token": app_token, "url": app_url, "tables": table_summary}
+
+        bt_perm_res: dict[str, Any] = {"granted": bool(sync_state.get("bitable_permission_granted_for"))}
+        target_rid = str(feishu_cfg.get("chat_id") or "").strip()
+        target_rtype = str(feishu_cfg.get("receive_id_type") or "chat_id").strip()
+        if app_token and target_rid and sync_state.get("bitable_permission_granted_for") != target_rid:
+            try:
+                bt_perm_res = client.grant_doc_permission(app_token, "bitable", target_rid, target_rtype)
+                if bt_perm_res.get("granted"):
+                    sync_state["bitable_permission_granted_for"] = target_rid
+            except FeishuError as exc:
+                console = "https://open.larksuite.com" if "larksuite" in client.base_url else "https://open.feishu.cn"
+                bt_perm_res = {
+                    "granted": False,
+                    "warning": (
+                        f"未能自动授予多维表格编辑权限（需开通 docs:permission.member:create）："
+                        f"{console}/app/{app_id}/auth?q=docs:permission.member:create&op_from=openapi&token_type=tenant"
+                        f" （{exc}）"
+                    ),
+                }
+        results["synced"]["bitable"] = {
+            "app_token": app_token,
+            "url": app_url,
+            "tables": table_summary,
+            "permission": bt_perm_res,
+        }
 
     if "doc" in targets:
         doc_id = sync_state.get("doc_id", "")
         doc_url = sync_state.get("doc_url", "")
         existed = bool(doc_id)
+        pulled_edits: dict[str, Any] = {}
+        if existed:
+            pulled_edits = pull_user_edits_from_doc(client, doc_id, trip)
         if not doc_id:
             doc_id, doc_url = client.create_document(
                 f"WayGo手机行程手账｜{trip.get('title', trip['trip_id'])}",
@@ -1644,12 +1893,36 @@ def sync_trip_to_feishu(
             sync_state["doc_url"] = doc_url
         doc_spec = build_rich_doc_spec(trip, bitable_url=sync_state.get("bitable_url", ""))
         write_res = client.write_rich_doc(doc_id, doc_spec, replace_existing=existed)
-        results["synced"]["doc"] = {
+        sync_state["last_written_doc_lines"] = doc_spec.get("written_text_lines") or []
+
+        doc_perm_res: dict[str, Any] = {"granted": bool(sync_state.get("doc_permission_granted_for"))}
+        target_rid = str(feishu_cfg.get("chat_id") or "").strip()
+        target_rtype = str(feishu_cfg.get("receive_id_type") or "chat_id").strip()
+        if doc_id and target_rid and sync_state.get("doc_permission_granted_for") != target_rid:
+            try:
+                doc_perm_res = client.grant_doc_permission(doc_id, "docx", target_rid, target_rtype)
+                if doc_perm_res.get("granted"):
+                    sync_state["doc_permission_granted_for"] = target_rid
+            except FeishuError as exc:
+                console = "https://open.larksuite.com" if "larksuite" in client.base_url else "https://open.feishu.cn"
+                doc_perm_res = {
+                    "granted": False,
+                    "warning": (
+                        f"未能自动授予云文档编辑权限（需开通 docs:permission.member:create）："
+                        f"{console}/app/{app_id}/auth?q=docs:permission.member:create&op_from=openapi&token_type=tenant"
+                        f" （{exc}）"
+                    ),
+                }
+        doc_out: dict[str, Any] = {
             "doc_id": doc_id,
             "doc_url": doc_url,
             "format": doc_spec["format"],
             **write_res,
+            "permission": doc_perm_res,
         }
+        if pulled_edits:
+            doc_out["user_edits_synced"] = pulled_edits
+        results["synced"]["doc"] = doc_out
 
     uploaded_map_keys: list[dict[str, Any]] = []
     all_map_entries = [e for e in _collect_route_map_images(trip) if Path(e["png_path"]).is_file()]
