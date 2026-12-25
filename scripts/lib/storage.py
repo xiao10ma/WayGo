@@ -267,13 +267,11 @@ def create_trip(
         "travelers": travelers or ["我"],
         "budget_cny": budget_cny,
         "status": "planning",  # planning | booked | ongoing | completed
-        "candidates": [],
         "price_quotes": [],
         "price_snapshots": [],
         "itinerary": [],
         "reminders": [],
         "packing_checklist": [],
-        "expenses": [],
         "feishu_sync": {
             "calendar_events": {},  # reminder_key -> event_id
             "doc_id": "",

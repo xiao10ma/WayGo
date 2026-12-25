@@ -27,10 +27,12 @@ if str(SCRIPT_DIR) not in sys.path:
     sys.path.insert(0, str(SCRIPT_DIR))
 
 from lib import __version__
+from lib.amap import estimate_route, search_poi
 from lib.deeplinks import generate_links
 from lib.feishu import FeishuError, sync_trip_to_feishu
-from lib.ledger import settle_expenses, tally_votes
+from lib.itinerary import patch_itinerary
 from lib.pricing import compare_offpeak_windows, compare_quotes, diff_price_snapshots, render_comparison_markdown
+from lib.rail12306 import merge_quotes_into_trip, query_12306_trains
 from lib.reminders import generate_packing_checklist, generate_reminders
 from lib.storage import capability_status, load_config, load_trip, now_iso, save_trip
 from lib.weather import fetch_weather
@@ -43,7 +45,7 @@ def build_openapi_spec(server_url: str = "https://your-waygo-host.example.com") 
         "info": {
             "title": "WayGo Travel Planner Plugin API",
             "version": __version__,
-            "description": "Cross-platform domestic & international travel planning plugin (deep links, true landed cash comparison, off-peak savings, Open-Meteo weather Plan B, checklist, AA bill splitting, and Feishu sync).",
+            "description": "Cross-platform domestic & international travel planning plugin (12306 live train query, Amap POI & multi-modal commute estimation, deep links, true landed cash comparison, off-peak savings, Open-Meteo weather Plan B, incremental itinerary editing, checklist, and Feishu sync).",
         },
         "servers": [{"url": server_url}],
         "components": {
@@ -165,27 +167,142 @@ def build_openapi_spec(server_url: str = "https://your-waygo-host.example.com") 
                     "responses": {"200": {"description": "Categorized checklist"}},
                 }
             },
-            "/api/settle": {
+            "/api/12306/query": {
                 "post": {
-                    "operationId": "settleGroupExpenses",
-                    "summary": "Compute budget usage and minimum-transfer AA bill splitting.",
+                    "operationId": "query12306Trains",
+                    "summary": "Query live 12306 direct trains (schedule, availability, exact seat fares) and optionally convert to transparent compare quotes.",
                     "requestBody": {
                         "required": True,
                         "content": {
                             "application/json": {
                                 "schema": {
                                     "type": "object",
-                                    "required": ["expenses"],
                                     "properties": {
-                                        "expenses": {"type": "array", "items": {"type": "object"}},
-                                        "travelers": {"type": "array", "items": {"type": "string"}},
-                                        "budget_cny": {"type": "number"},
+                                        "trip_id": {"type": "string"},
+                                        "origin": {"type": "string"},
+                                        "destination": {"type": "string"},
+                                        "depart_date": {"type": "string", "description": "YYYY-MM-DD"},
+                                        "train_types": {"type": "array", "items": {"type": "string"}},
+                                        "depart_after": {"type": "string"},
+                                        "depart_before": {"type": "string"},
+                                        "only_available": {"type": "boolean", "default": False},
+                                        "sort_by": {"type": "string", "enum": ["depart", "duration", "price"], "default": "depart"},
+                                        "limit": {"type": "integer", "default": 15},
+                                        "to_quotes": {"type": "boolean", "default": False},
+                                        "quote_train_codes": {"type": "array", "items": {"type": "string"}},
+                                        "save_to_trip": {"type": "string"},
                                     },
                                 }
                             }
                         },
                     },
-                    "responses": {"200": {"description": "Settlement transfers"}},
+                    "responses": {"200": {"description": "12306 live trains, summary, and optional compare quotes"}},
+                }
+            },
+            "/api/amap/poi": {
+                "post": {
+                    "operationId": "searchAmapPoi",
+                    "summary": "Search and verify POIs via Amap (with zero-key OSM fallback when AMAP_API_KEY is unset).",
+                    "requestBody": {
+                        "required": True,
+                        "content": {
+                            "application/json": {
+                                "schema": {
+                                    "type": "object",
+                                    "required": ["keywords"],
+                                    "properties": {
+                                        "keywords": {"type": "string"},
+                                        "city": {"type": "string"},
+                                        "types": {"type": "string"},
+                                        "limit": {"type": "integer", "default": 5},
+                                    },
+                                }
+                            }
+                        },
+                    },
+                    "responses": {"200": {"description": "Verified POI list"}},
+                }
+            },
+            "/api/amap/route": {
+                "post": {
+                    "operationId": "estimateAmapRoute",
+                    "summary": "Estimate walking, transit/metro, and driving/taxi commute time & cost via Amap (with zero-key OSRM fallback).",
+                    "requestBody": {
+                        "required": True,
+                        "content": {
+                            "application/json": {
+                                "schema": {
+                                    "type": "object",
+                                    "required": ["origin", "destination"],
+                                    "properties": {
+                                        "origin": {"type": "string"},
+                                        "destination": {"type": "string"},
+                                        "city": {"type": "string"},
+                                        "dest_city": {"type": "string"},
+                                        "mode": {"type": "string", "enum": ["all", "walking", "transit", "driving"], "default": "all"},
+                                    },
+                                }
+                            }
+                        },
+                    },
+                    "responses": {"200": {"description": "Multi-modal commute estimates"}},
+                }
+            },
+            "/api/trip/get": {
+                "post": {
+                    "operationId": "getTrip",
+                    "summary": "Read the full persisted state of a saved trip.",
+                    "requestBody": {
+                        "required": True,
+                        "content": {
+                            "application/json": {
+                                "schema": {
+                                    "type": "object",
+                                    "required": ["trip_id"],
+                                    "properties": {"trip_id": {"type": "string"}},
+                                }
+                            }
+                        },
+                    },
+                    "responses": {"200": {"description": "Full trip JSON"}},
+                }
+            },
+            "/api/trip/itinerary/patch": {
+                "post": {
+                    "operationId": "patchTripItinerary",
+                    "summary": "Import or incrementally update a trip itinerary (replace_day, add_item, update_item, remove_item, move_item, switch_plan_b).",
+                    "requestBody": {
+                        "required": True,
+                        "content": {
+                            "application/json": {
+                                "schema": {
+                                    "type": "object",
+                                    "required": ["trip_id", "operation"],
+                                    "properties": {
+                                        "trip_id": {"type": "string"},
+                                        "operation": {
+                                            "type": "string",
+                                            "enum": ["import", "replace_day", "add_item", "update_item", "remove_item", "move_item", "switch_plan_b"],
+                                        },
+                                        "itinerary": {"type": "array", "items": {"type": "object"}},
+                                        "day_index": {"type": "integer"},
+                                        "day_data": {"type": "object"},
+                                        "item": {"type": "object"},
+                                        "item_id": {"type": "string"},
+                                        "item_index": {"type": "integer"},
+                                        "title": {"type": "string"},
+                                        "patch": {"type": "object"},
+                                        "position": {"type": "integer"},
+                                        "target_day_index": {"type": "integer"},
+                                        "target_position": {"type": "integer"},
+                                        "plan_b_items": {"type": "array", "items": {"type": "object"}},
+                                        "restore_plan_a": {"type": "boolean", "default": False},
+                                    },
+                                }
+                            }
+                        },
+                    },
+                    "responses": {"200": {"description": "Updated itinerary day and stale hints"}},
                 }
             },
             "/api/monitor": {
@@ -271,14 +388,79 @@ def handle_api_post(path: str, payload: dict[str, Any]) -> dict[str, Any]:
             tags=payload.get("tags"),
             weather_hints=payload.get("weather_hints"),
         )
-    if path == "/api/vote":
-        return {"ranked": tally_votes(payload["candidates"])}
-    if path == "/api/settle":
-        return settle_expenses(
-            payload["expenses"],
-            travelers=payload.get("travelers"),
-            budget_cny=payload.get("budget_cny"),
+    if path == "/api/12306/query":
+        trip = load_trip(payload["trip_id"]) if payload.get("trip_id") else None
+        origin = payload.get("origin") or (trip["origin"] if trip else "")
+        destination = payload.get("destination") or (trip["destination"] if trip else "")
+        depart_date = payload.get("depart_date") or (trip["start_date"] if trip else "")
+        if not (origin and destination and depart_date):
+            raise ValueError("Provide trip_id or origin + destination + depart_date.")
+        save_to_trip = payload.get("save_to_trip") or ""
+        need_quotes = bool(payload.get("to_quotes") or payload.get("quote_train_codes") or save_to_trip)
+        res = query_12306_trains(
+            origin=origin,
+            destination=destination,
+            depart_date=depart_date,
+            train_types=payload.get("train_types"),
+            depart_after=payload.get("depart_after", ""),
+            depart_before=payload.get("depart_before", ""),
+            only_available=bool(payload.get("only_available", False)),
+            sort_by=payload.get("sort_by", "depart"),
+            limit=int(payload.get("limit", 15)),
+            seat_preference=payload.get("seat_preference"),
+            to_quotes=need_quotes,
+            quote_train_codes=payload.get("quote_train_codes"),
+            origin_transfer_cny=float(payload.get("origin_transfer_cny", 25.0)),
+            dest_transfer_cny=float(payload.get("dest_transfer_cny", 20.0)),
+            origin_transfer_min=int(payload.get("origin_transfer_min", 30)),
+            dest_transfer_min=int(payload.get("dest_transfer_min", 25)),
+            buffer_min=int(payload.get("buffer_min", 35)),
         )
+        if save_to_trip and res.get("ok") and res.get("compare_quotes"):
+            target_trip = trip if (trip and trip["trip_id"] == save_to_trip) else load_trip(save_to_trip)
+            merged = merge_quotes_into_trip(target_trip, res["compare_quotes"])
+            save_trip(target_trip)
+            res["saved_to_trip"] = target_trip["trip_id"]
+            res["trip_total_quotes"] = len(merged)
+        return res
+    if path == "/api/amap/poi":
+        return search_poi(
+            keywords=payload["keywords"],
+            city=payload.get("city", ""),
+            types=payload.get("types", ""),
+            limit=int(payload.get("limit", 5)),
+        )
+    if path == "/api/amap/route":
+        return estimate_route(
+            origin=payload["origin"],
+            destination=payload["destination"],
+            city=payload.get("city", ""),
+            dest_city=payload.get("dest_city", ""),
+            mode=payload.get("mode", "all"),
+        )
+    if path == "/api/trip/get":
+        return load_trip(payload["trip_id"])
+    if path == "/api/trip/itinerary/patch":
+        trip = load_trip(payload["trip_id"])
+        res = patch_itinerary(
+            trip,
+            payload["operation"],
+            itinerary=payload.get("itinerary"),
+            day_index=payload.get("day_index"),
+            day_data=payload.get("day_data"),
+            item=payload.get("item"),
+            item_id=payload.get("item_id", ""),
+            item_index=payload.get("item_index"),
+            title=payload.get("title", ""),
+            patch=payload.get("patch"),
+            position=payload.get("position"),
+            target_day_index=payload.get("target_day_index"),
+            target_position=payload.get("target_position"),
+            plan_b_items=payload.get("plan_b_items"),
+            restore_plan_a=bool(payload.get("restore_plan_a", False)),
+        )
+        save_trip(trip)
+        return res
     if path == "/api/reminders":
         trip = load_trip(payload["trip_id"])
         rems = generate_reminders(trip)
@@ -311,7 +493,7 @@ def handle_api_post(path: str, payload: dict[str, Any]) -> dict[str, Any]:
             alerts.extend(price_diff["alerts"])
             snaps.append({"recorded_at": now_iso(), "items": payload["price_snapshot"]})
             save_trip(trip)
-        quick_actions = ["切换雨天 Plan B", "同步最新行程到飞书", "记录一笔行中花销"]
+        quick_actions = ["切换雨天 Plan B", "同步最新行程到飞书", "微调今日行程动线"]
         if should_offer_reschedule:
             quick_actions.insert(0, "改期到附近晴天日期")
         return {

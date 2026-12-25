@@ -15,6 +15,7 @@ SCRIPT_DIR = Path(__file__).resolve().parent
 if str(SCRIPT_DIR) not in sys.path:
     sys.path.insert(0, str(SCRIPT_DIR))
 
+from lib.amap import estimate_route, search_poi
 from lib.deeplinks import generate_links
 from lib.feishu import (
     FeishuError,
@@ -25,13 +26,14 @@ from lib.feishu import (
     sync_trip_to_feishu,
 )
 from lib.feishu_auth import begin_qr_registration, poll_qr_registration
-from lib.ledger import settle_expenses, tally_votes
+from lib.itinerary import patch_itinerary
 from lib.pricing import (
     compare_offpeak_windows,
     compare_quotes,
     diff_price_snapshots,
     render_comparison_markdown,
 )
+from lib.rail12306 import merge_quotes_into_trip, query_12306_trains
 from lib.reminders import generate_packing_checklist, generate_reminders
 from lib.routemap import render_route_map, render_trip_route_map
 from lib.storage import (
@@ -187,13 +189,40 @@ def cmd_trip(args: argparse.Namespace) -> None:
         trip = load_trip(args.trip)
         payload = _read_json_arg(args.file, args.json)
         if isinstance(payload, dict) and "itinerary" in payload:
-            trip["itinerary"] = payload["itinerary"]
+            itin = payload["itinerary"]
         elif isinstance(payload, list):
-            trip["itinerary"] = payload
+            itin = payload
         else:
             raise ValueError("行程 JSON 需为数组或包含 'itinerary' 键的对象。")
+        res = patch_itinerary(trip, "import", itinerary=itin)
         save_trip(trip)
-        _emit({"ok": True, "trip_id": trip["trip_id"], "days": len(trip["itinerary"])})
+        res["days"] = res["total_days"]
+        _emit(res)
+    elif args.action == "patch-itinerary":
+        trip = load_trip(args.trip)
+        payload = _read_json_arg(args.file, args.json) if (args.file or args.json) else None
+        op = args.op
+        kwargs: dict[str, Any] = {
+            "day_index": args.day,
+            "item_id": args.item_id or "",
+            "item_index": args.item_index,
+            "title": args.title or "",
+            "position": args.position,
+            "target_day_index": args.target_day,
+            "target_position": args.target_position,
+            "restore_plan_a": bool(args.restore_plan_a),
+        }
+        if op == "replace_day":
+            kwargs["day_data"] = payload
+        elif op == "add_item":
+            kwargs["item"] = payload
+        elif op == "update_item":
+            kwargs["patch"] = payload
+        elif op == "switch_plan_b" and payload is not None:
+            kwargs["plan_b_items"] = payload.get("plan_b_items") if isinstance(payload, dict) else payload
+        res = patch_itinerary(trip, op, **kwargs)
+        save_trip(trip)
+        _emit(res)
 
 
 def cmd_links(args: argparse.Namespace) -> None:
@@ -298,36 +327,60 @@ def cmd_checklist(args: argparse.Namespace) -> None:
     _emit(cl)
 
 
-def cmd_vote(args: argparse.Namespace) -> None:
-    trip = load_trip(args.trip)
-    if args.file or args.json:
-        candidates = _read_json_arg(args.file, args.json)
-        trip["candidates"] = candidates
-        save_trip(trip)
-    ranked = tally_votes(trip.get("candidates") or [])
-    _emit({"trip_id": trip["trip_id"], "ranked": ranked})
+def cmd_12306(args: argparse.Namespace) -> None:
+    trip = load_trip(args.trip) if args.trip else None
+    origin = args.origin or (trip["origin"] if trip else "")
+    destination = args.destination or (trip["destination"] if trip else "")
+    depart_date = args.date or (trip["start_date"] if trip else "")
+    if not (origin and destination and depart_date):
+        raise ValueError("请指定 --trip，或同时提供 --origin、--destination 和 --date。")
+
+    save_trip_id = args.save_to_trip or (args.trip if args.save_quotes else "")
+    need_quotes = bool(args.to_quotes or args.train_codes or save_trip_id)
+    res = query_12306_trains(
+        origin=origin,
+        destination=destination,
+        depart_date=depart_date,
+        train_types=_split_csv(args.types),
+        depart_after=args.after or "",
+        depart_before=args.before or "",
+        only_available=bool(args.only_available),
+        sort_by=args.sort,
+        limit=args.limit,
+        seat_preference=_split_csv(args.seat),
+        to_quotes=need_quotes,
+        quote_train_codes=_split_csv(args.train_codes),
+        origin_transfer_cny=args.origin_transfer,
+        dest_transfer_cny=args.dest_transfer,
+        origin_transfer_min=args.origin_transfer_min,
+        dest_transfer_min=args.dest_transfer_min,
+        buffer_min=args.buffer_min,
+    )
+    if save_trip_id and res.get("ok") and res.get("compare_quotes"):
+        target_trip = trip if (trip and trip["trip_id"] == save_trip_id) else load_trip(save_trip_id)
+        merged = merge_quotes_into_trip(target_trip, res["compare_quotes"])
+        save_trip(target_trip)
+        res["saved_to_trip"] = target_trip["trip_id"]
+        res["trip_total_quotes"] = len(merged)
+    _emit(res)
 
 
-def cmd_expense(args: argparse.Namespace) -> None:
-    trip = load_trip(args.trip)
-    if args.action == "add":
-        item = {
-            "title": args.title,
-            "category": args.category,
-            "payer": args.payer,
-            "amount": args.amount,
-            "participants": _split_csv(args.participants) or trip.get("travelers") or [args.payer],
-            "note": args.note or "",
-            "recorded_at": now_iso(),
-        }
-        trip.setdefault("expenses", []).append(item)
-        save_trip(trip)
-        _emit({"ok": True, "added": item, "total_expenses": len(trip["expenses"])})
-    elif args.action == "settle":
-        res = settle_expenses(
-            trip.get("expenses") or [],
-            travelers=trip.get("travelers"),
-            budget_cny=trip.get("budget_cny"),
+def cmd_amap(args: argparse.Namespace) -> None:
+    if args.action == "poi":
+        res = search_poi(
+            keywords=args.keywords,
+            city=args.city or "",
+            types=args.types or "",
+            limit=args.limit,
+        )
+        _emit(res)
+    elif args.action == "route":
+        res = estimate_route(
+            origin=args.origin,
+            destination=args.destination,
+            city=args.city or "",
+            dest_city=args.dest_city or "",
+            mode=args.mode,
         )
         _emit(res)
 
@@ -619,11 +672,30 @@ def build_parser() -> argparse.ArgumentParser:
     t_upd.add_argument("--status", choices=["planning", "booked", "ongoing", "completed"])
     t_upd.set_defaults(func=cmd_trip)
 
-    t_imp = trip_sub.add_parser("import-itinerary")
+    t_imp = trip_sub.add_parser("import-itinerary", help="整份导入行程并自动分配稳定 item_id")
     t_imp.add_argument("--trip", required=True)
     t_imp.add_argument("--file")
     t_imp.add_argument("--json")
     t_imp.set_defaults(func=cmd_trip)
+
+    t_patch = trip_sub.add_parser("patch-itinerary", help="增量编辑行程（按天替换 / 单站增改删调序 / 一键切换雨天 Plan B）")
+    t_patch.add_argument("--trip", required=True)
+    t_patch.add_argument(
+        "--op",
+        required=True,
+        choices=["replace_day", "add_item", "update_item", "remove_item", "move_item", "switch_plan_b"],
+    )
+    t_patch.add_argument("--day", type=int, required=True, help="目标天数（从 1 开始）")
+    t_patch.add_argument("--item-id", help="站点稳定 item_id")
+    t_patch.add_argument("--item-index", type=int, help="站点当日序号（从 1 开始，兼容旧无 ID 数据）")
+    t_patch.add_argument("--title", help="按站点标题匹配定位")
+    t_patch.add_argument("--position", type=int, help="add_item 插入位置（从 1 开始）")
+    t_patch.add_argument("--target-day", type=int, help="move_item 目标天数（默认当天）")
+    t_patch.add_argument("--target-position", type=int, help="move_item 目标位置（从 1 开始）")
+    t_patch.add_argument("--restore-plan-a", action="store_true", help="switch_plan_b 时恢复原行程 Plan A")
+    t_patch.add_argument("--file", help="day_data / item / patch / plan_b_items JSON 文件")
+    t_patch.add_argument("--json", help="内联 JSON")
+    t_patch.set_defaults(func=cmd_trip)
 
     # links
     s_links = sub.add_parser("links", help="生成各平台预填直达查价与攻略深链")
@@ -677,29 +749,47 @@ def build_parser() -> argparse.ArgumentParser:
     s_cl.add_argument("--save", action="store_true")
     s_cl.set_defaults(func=cmd_checklist)
 
-    # vote
-    s_vote = sub.add_parser("vote", help="汇总多人候选点投票结果")
-    s_vote.add_argument("--trip", required=True)
-    s_vote.add_argument("--file")
-    s_vote.add_argument("--json")
-    s_vote.set_defaults(func=cmd_vote)
+    # 12306 live query
+    s_rail = sub.add_parser("12306", help="12306 零 Key 实时余票、时刻与全席别票价查询（支持一键转透明比价）")
+    s_rail.add_argument("--trip", help="已建档的 trip_id（自动读取出发地、目的地与出发日期）")
+    s_rail.add_argument("--origin", help="出发城市或车站名（如 上海 / 上海虹桥）")
+    s_rail.add_argument("--destination", help="到达城市或车站名（如 杭州 / 成都东）")
+    s_rail.add_argument("--date", help="出发日期 YYYY-MM-DD")
+    s_rail.add_argument("--types", help="逗号分隔车型过滤，如 G,D,C")
+    s_rail.add_argument("--after", help="最早出发时间，如 08:00")
+    s_rail.add_argument("--before", help="最晚出发时间，如 18:00")
+    s_rail.add_argument("--only-available", action="store_true", help="仅显示有余票车次")
+    s_rail.add_argument("--sort", choices=["depart", "duration", "price"], default="depart")
+    s_rail.add_argument("--limit", type=int, default=15)
+    s_rail.add_argument("--seat", help="逗号分隔优先席别，如 ze,zy,yw")
+    s_rail.add_argument("--to-quotes", action="store_true", help="自动提炼代表车次转为 compare 透明比价格式")
+    s_rail.add_argument("--train-codes", help="逗号分隔指定要转为比价方案的车次号，如 G12,D3201")
+    s_rail.add_argument("--save-to-trip", help="将生成的比价方案合并保存到指定 trip_id")
+    s_rail.add_argument("--save-quotes", action="store_true", help="配合 --trip 使用，直接合并保存到该行程")
+    s_rail.add_argument("--origin-transfer", type=float, default=25.0)
+    s_rail.add_argument("--dest-transfer", type=float, default=20.0)
+    s_rail.add_argument("--origin-transfer-min", type=int, default=30)
+    s_rail.add_argument("--dest-transfer-min", type=int, default=25)
+    s_rail.add_argument("--buffer-min", type=int, default=35)
+    s_rail.set_defaults(func=cmd_12306)
 
-    # expense
-    s_exp = sub.add_parser("expense", help="行中预算记账与最少转账 AA 分账")
-    exp_sub = s_exp.add_subparsers(dest="action", required=True)
-    e_add = exp_sub.add_parser("add")
-    e_add.add_argument("--trip", required=True)
-    e_add.add_argument("--title", required=True)
-    e_add.add_argument("--category", default="food")
-    e_add.add_argument("--payer", required=True)
-    e_add.add_argument("--amount", type=float, required=True)
-    e_add.add_argument("--participants", help="逗号分隔参与分摊成员，默认全员")
-    e_add.add_argument("--note")
-    e_add.set_defaults(func=cmd_expense)
+    # amap POI & multi-modal commute route
+    s_amap = sub.add_parser("amap", help="高德 POI 核验与多模式通勤耗时/打车估价测算（无 Key 自动优雅降级）")
+    amap_sub = s_amap.add_subparsers(dest="action", required=True)
+    a_poi = amap_sub.add_parser("poi", help="搜索并核验景点/餐厅/酒店真实位置、评分、人均与营业时间")
+    a_poi.add_argument("--keywords", required=True, help="搜索关键词")
+    a_poi.add_argument("--city", help="限定城市（如 成都 / 临海）")
+    a_poi.add_argument("--types", help="高德 POI 类型码（可选）")
+    a_poi.add_argument("--limit", type=int, default=5)
+    a_poi.set_defaults(func=cmd_amap)
 
-    e_set = exp_sub.add_parser("settle")
-    e_set.add_argument("--trip", required=True)
-    e_set.set_defaults(func=cmd_expense)
+    a_route = amap_sub.add_parser("route", help="测算两点间步行/公交地铁/驾车（含打车估价）耗时与距离")
+    a_route.add_argument("--origin", required=True, help="起点地名或 lng,lat 坐标")
+    a_route.add_argument("--destination", required=True, help="终点地名或 lng,lat 坐标")
+    a_route.add_argument("--city", help="起点所在城市")
+    a_route.add_argument("--dest-city", help="终点所在城市（跨城公交时使用）")
+    a_route.add_argument("--mode", choices=["all", "walking", "transit", "driving"], default="all")
+    a_route.set_defaults(func=cmd_amap)
 
     # monitor
     s_mon = sub.add_parser("monitor", help="手动触发天气复查与价格快照涨跌检测")

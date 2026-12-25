@@ -12,7 +12,7 @@ WayGo 原生遵循「**一套核心逻辑，三种通用接入面**」设计：
 | 平台 | 接入自由度 | 推荐接入方式 | 说明 |
 |---|---|---|---|
 | **字节 扣子（Coze）** | ★★★★★ 高 | **方式 A（完整版）**：导入 `openapi.json` 为自定义插件 + 配置飞书发布渠道<br>**方式 B（零部署轻量版）**：直接复用 WayGo 提示词 + Coze 内置联网搜索/飞书官方插件 | 手机端体验最好，支持飞书/豆包/独立 App 多端对话 |
-| **蚂蚁 灵光 2.0** | ★★★★☆ 中高 | **MCP 接入（`scripts/mcp_server.py`）** 或 **Skill + CLI** / HTTP 工具 | 契合其跨平台比价、记账、生活事务定位；按需挂载 WayGo 工具集 |
+| **蚂蚁 灵光 2.0** | ★★★★☆ 中高 | **MCP 接入（`scripts/mcp_server.py`）** 或 **Skill + CLI** / HTTP 工具 | 契合其跨平台比价、行程查询与生活事务定位；按需挂载 WayGo 工具集 |
 | **OpenAI 系手机 Agent（ChatGPT Actions / Dots / Muse 等）** | ★★★★☆ 中高 | **OpenAPI Schema（`--dump-openapi`）** 或 **MCP** | 通过标准 OpenAPI 3.0 插件规范或 MCP 协议复用全部 WayGo 工具 |
 | **美团 小美** | ★☆☆☆☆ 封闭 | **仅作本地生活核价与下单/取号终点（不可导入第三方 Skill）** | 平台内置 DeepSkill 封闭闭环，不支持用户自建 `SKILL.md`；由 WayGo 生成美团酒店/大众点评深链与取号时间提醒，在美团 App / 小美中完成最终领券与取号 |
 
@@ -20,7 +20,7 @@ WayGo 原生遵循「**一套核心逻辑，三种通用接入面**」设计：
 
 ## 二、接入字节 扣子（Coze）步骤
 
-### 方式 A：完整插件接入（解锁透明比价、天气 Plan B、AA 分账与飞书三件套）
+### 方式 A：完整插件接入（解锁 12306 实时查票、高德通勤核验、透明比价、天气 Plan B、增量改行程与飞书三件套）
 1. **导出 OpenAPI 3.0 协议文件**：
    ```bash
    python3 scripts/http_bridge.py --dump-openapi --public-url "https://<你的HTTPS公网域名>" > waygo-openapi.json
@@ -35,7 +35,7 @@ WayGo 原生遵循「**一套核心逻辑，三种通用接入面**」设计：
    - 鉴权方式选择 **Service / Header Token（`Authorization: Bearer <WAYGO_BRIDGE_TOKEN>`）**。
 4. **在扣子智能体中配置人设与工作流**：
    - 将 `SKILL.md` 的六阶段交互规则（4 张灵感卡、只算硬性现金隐性成本、时间独立展示、写飞书前必先 `confirm=false` Dry-run 预览）填入 Coze「人设与回复逻辑」。
-   - 在 Coze「发布」页面一键勾选 **飞书 / 豆包 / 扣子手机端**，即可在手机上随时规划行程、复查天气与 AA 记账。
+   - 在 Coze「发布」页面一键勾选 **飞书 / 豆包 / 扣子手机端**，即可在手机上随时查票比价、复查天气与微调行程。
 
 ### 方式 B：零服务器纯提示词轻量版（不想部署任何 HTTP 服务时）
 - 在 Coze 新建智能体 → 开启 Coze 内置插件（联网搜索、高德地图、飞书日历/飞书文档官方插件）→ 直接复制 `SKILL.md` + `references/discovery-funnel.md` + `references/price-comparison.md` 的方法论规则到 Coze 提示词即可运行 80% 核心体验。
@@ -58,11 +58,11 @@ WayGo 原生遵循「**一套核心逻辑，三种通用接入面**」设计：
      }
    }
    ```
-2. **暴露的 MCP 工具列表（14 个）**：
-   - 档案与行程：`waygo_status`、`waygo_profile_get`、`waygo_profile_update`、`waygo_trip_create`、`waygo_trip_list`
-   - 查价与错峰：`waygo_generate_links`、`waygo_compare_quotes`、`waygo_compare_offpeak`
-   - 天气与打包：`waygo_check_weather`、`waygo_generate_reminders`、`waygo_generate_checklist`
-   - 协同与飞书：`waygo_tally_votes`、`waygo_settle_expenses`、`waygo_feishu_sync`（默认 `confirm=false` Dry-run 保护）
+2. **暴露的 MCP 工具列表（22 个）**：
+   - 档案与行程：`waygo_status`、`waygo_profile_get`、`waygo_profile_update`、`waygo_trip_create`、`waygo_trip_list`、`waygo_trip_get`、`waygo_trip_update`、`waygo_trip_itinerary_patch`
+   - 实时查询与比价：`waygo_12306_query`、`waygo_amap_poi`、`waygo_amap_route`、`waygo_generate_links`、`waygo_compare_quotes`、`waygo_compare_offpeak`
+   - 天气、地图与打包：`waygo_check_weather`、`waygo_render_route_map`、`waygo_generate_reminders`、`waygo_generate_checklist`、`waygo_monitor_trip`
+   - 飞书扫码与同步：`waygo_feishu_auth_begin`、`waygo_feishu_auth_poll`、`waygo_feishu_sync`（默认 `confirm=false` Dry-run 保护）
 
 ---
 
@@ -84,16 +84,16 @@ WayGo 原生遵循「**一套核心逻辑，三种通用接入面**」设计：
 |---|---|---|---|
 | **行前天气与 Plan B 预警** | 出发前 3 天起，每天早 `08:30` | 调用 `monitorTripStatus` / `waygo_monitor_trip` | 仅当 `should_notify == true`（降雨概率 ≥50% 或温差 ≥12°C）时推送，并附「一键切换室内 Plan B」按钮/快捷回复 |
 | **票价/酒店降价复查** | 锁定前每天早 `09:00` 与晚 `20:00`（夜间 22:00-08:00 静默） | 结合 App 联网搜索或新报价快照调用 `monitorTripStatus` | 仅当跌破 `target_price`、降价 ≥ ¥30 或涨价预警 ≥ ¥80 时推送 |
-| **行中每日晨报与取号提醒** | 行程期间每天早 `08:00` | 读取当日 `itinerary` 与 `reminders` | 推送今日动线、天气穿衣提示、必预约/线上取号时间窗，支持用户直接语音回复“帮我记一笔晚餐 260 元，我和 Bob AA” |
+| **行中每日晨报与取号提醒** | 行程期间每天早 `08:00` | 读取当日 `itinerary` 与 `reminders` | 推送今日动线、天气穿衣提示、必预约/线上取号时间窗，支持用户直接回复“明天预报下雨，帮我切到室内 Plan B”或微调当日站点 |
 
 ### 2. 扣子（Coze）定时触发器配置示例
 - 在扣子智能体编排页开启 **触发器（Trigger）→ 定时触发**，填写任务指令：
   > “每天早上 08:30 调用 `monitorTripStatus` 检查当前进行中或 7 天内出发的行程 `trip_id`。若 `should_notify` 为 `true`，用简洁清单推送到手机/飞书并询问是否切换 Plan B；若为 `false` 则静默不打扰。”
 
 ### 3. 蚂蚁灵光 2.0 长期事务配置示例
-- 挂载 WayGo MCP（`waygo_monitor_trip`、`waygo_compare_quotes`、`waygo_settle_expenses`）后，直接在手机端用自然语言创建长期任务：
+- 挂载 WayGo MCP（`waygo_12306_query`、`waygo_amap_route`、`waygo_monitor_trip`、`waygo_compare_quotes`、`waygo_trip_itinerary_patch`）后，直接在手机端用自然语言创建长期任务：
   > “帮我每天上午 9 点用 WayGo 复查下周去成都的天气和酒店价格快照，有下雨预警或低于 450/晚就提醒我。”
 
 ### 4. 与飞书日历的职责分工（双保险）
 - **精准到分钟的硬节点**（12306 放票、博物馆 20:00 抢票、航班值机、出发去机场、餐厅提前 90 分钟取号）→ **优先写飞书日历**，由飞书原生闹钟准点强提醒。
-- **需要联网判断与连续对话的弹性事务**（查天气切 Plan B、查降价、语音记账算 AA、临时改行程）→ **交给手机端 Personal Agent（扣子 / 灵光 2.0 / OpenAI Agent）定时触发与交互**。
+- **需要联网判断与连续对话的弹性事务**（查 12306 余票、查天气切 Plan B、查降价、临时改行程）→ **交给手机端 Personal Agent（扣子 / 灵光 2.0 / OpenAI Agent）定时触发与交互**。
