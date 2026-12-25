@@ -535,6 +535,7 @@ class WayGoTestSuite(unittest.TestCase):
         cfg = {"app_id": "cli_test", "app_secret": "sec_test", "calendar_id": "primary", "chat_id": "oc_123"}
         with (
             mock.patch.object(FeishuClient, "upsert_calendar_event", side_effect=lambda cid, r, existing_event_id="": existing_event_id or f"ev_{r['key']}") as m_cal,
+            mock.patch.object(FeishuClient, "add_calendar_event_attendees", return_value={"attendees": [{"type": "chat"}]}) as m_att,
             mock.patch.object(FeishuClient, "create_document", return_value=("doc_1", "https://feishu.cn/docx/doc_1")),
             mock.patch.object(
                 FeishuClient,
@@ -558,6 +559,8 @@ class WayGoTestSuite(unittest.TestCase):
             self.assertEqual(res1["synced"]["calendar"]["updated"], 0)
             created_n = res1["synced"]["calendar"]["created"]
             self.assertGreater(created_n, 0)
+            self.assertEqual(res1["synced"]["calendar"]["invited"], created_n)
+            self.assertEqual(m_att.call_count, created_n)
             self.assertEqual(res1["synced"]["doc"]["format"], "mobile_rich_handbook")
             self.assertEqual(m_rich_doc.call_count, 1)
             # Card sent after doc+bitable includes mobile handbook primary button
@@ -568,11 +571,53 @@ class WayGoTestSuite(unittest.TestCase):
             self.assertIn("📱 打开手机行程手账", btn_texts)
             self.assertIn("📊 比价与行程多维表", btn_texts)
 
-            # Second sync must update existing calendar events idempotently
+            # Second sync with unchanged reminders skips all calendar API writes (zero spam!)
             res2 = sync_trip_to_feishu(trip, cfg, targets=["calendar"], dry_run=False)
             self.assertEqual(res2["synced"]["calendar"]["created"], 0)
-            self.assertEqual(res2["synced"]["calendar"]["updated"], created_n)
-            self.assertEqual(m_cal.call_count, created_n * 2)
+            self.assertEqual(res2["synced"]["calendar"]["updated"], 0)
+            self.assertEqual(res2["synced"]["calendar"]["unchanged"], created_n)
+            self.assertEqual(m_cal.call_count, created_n)
+
+            # Mutating ONLY the first reminder updates ONLY that 1 event
+            trip["reminders"][0]["title"] += "（已调整）"
+            res3 = sync_trip_to_feishu(trip, cfg, targets=["calendar"], dry_run=False)
+            self.assertEqual(res3["synced"]["calendar"]["created"], 0)
+            self.assertEqual(res3["synced"]["calendar"]["updated"], 1)
+            self.assertEqual(res3["synced"]["calendar"]["unchanged"], created_n - 1)
+            self.assertEqual(m_cal.call_count, created_n + 1)
+
+            # Incremental day poster push: first push sends Day 1 & Day 2; editing Day 2 pushes ONLY Day 2
+            trip["itinerary"] = [
+                {"date": "2026-06-01", "theme": "Day 1", "items": [{"time": "10:00", "type": "spot", "title": "兵马俑"}]},
+                {"date": "2026-06-02", "theme": "Day 2", "items": [{"time": "10:00", "type": "spot", "title": "大雁塔"}]},
+            ]
+            p1 = Path(self._tmp.name) / "p1.png"
+            p2 = Path(self._tmp.name) / "p2.png"
+            p1.write_bytes(b"\x89PNG\r\n\x1a\n" + b"\x00" * 32)
+            p2.write_bytes(b"\x89PNG\r\n\x1a\n" + b"\x00" * 32)
+            trip["journal"] = {
+                "posters": [
+                    {"day_index": 1, "day_label": "Day 1", "png_path": str(p1)},
+                    {"day_index": 2, "day_label": "Day 2", "png_path": str(p2)},
+                ]
+            }
+            with (
+                mock.patch.object(FeishuClient, "upload_image", side_effect=["img_1", "img_2", "img_2_new"]) as m_up,
+                mock.patch.object(FeishuClient, "send_image", return_value={"message_id": "om_p"}) as m_si,
+            ):
+                m1 = sync_trip_to_feishu(trip, cfg, targets=["map"], dry_run=False)
+                self.assertEqual(m1["synced"]["map"]["count"], 2)
+                # Second push with no edits skips sending completely
+                m2 = sync_trip_to_feishu(trip, cfg, targets=["map"], dry_run=False)
+                self.assertEqual(m2["synced"]["map"]["count"], 0)
+                self.assertTrue(m2["synced"]["map"]["skipped_unchanged"])
+                # Edit ONLY Day 2 -> pushes ONLY Day 2 poster (never Day 1!)
+                trip["itinerary"][1]["items"][0]["title"] = "陕西历史博物馆"
+                m3 = sync_trip_to_feishu(trip, cfg, targets=["map"], dry_run=False)
+                self.assertEqual(m3["synced"]["map"]["count"], 1)
+                self.assertEqual(m3["synced"]["map"]["sent"][0]["day_index"], 2)
+                self.assertEqual(m_up.call_count, 3)
+                self.assertEqual(m_si.call_count, 3)
 
             # Cleanup deletes all tracked events
             cl_res = cleanup_feishu_calendar(trip, cfg, dry_run=False)
@@ -667,14 +712,6 @@ class WayGoTestSuite(unittest.TestCase):
         self.assertIn("临海站 → 紫阳街酒店 → 台州府城墙", card_json)
         self.assertIn("📱 打开手机行程手账", card_json)
         self.assertEqual(card["header"]["template"], "orange")
-
-        # When Route B EdgeOne H5 URL is published, card promotes H5 web button to primary
-        trip["journal"] = {"published_url": "https://waygo-trips.edgeone.app/t/abc1234567/"}
-        card_h5 = build_trip_card(trip)
-        action_btns = [el for el in card_h5["elements"] if el.get("tag") == "action"][0]["actions"]
-        self.assertEqual(action_btns[0]["text"]["content"], "✨ 打开手机互动手账网页")
-        self.assertEqual(action_btns[0]["type"], "primary")
-        self.assertEqual(action_btns[1]["type"], "default")
 
         # 3. Exercise FeishuClient.write_rich_doc (idempotent clear + callout + 3-step image + graceful fallback)
         client = FeishuClient("cli_demo", "sec_demo")
@@ -1175,14 +1212,14 @@ class WayGoTestSuite(unittest.TestCase):
         self.assertEqual(prof_after["planning_style"], "p")
         self.assertIn("不吃香菜", prof_after["dietary_restrictions"])
 
-    def test_photos_mobile_journal_posters_and_edgeone_publish(self) -> None:
+    def test_photos_and_mobile_journal_posters(self) -> None:
         # 1. Clean query extraction & Xiaohongshu real-photo search URL
         qs = photos.extract_photo_queries("返回古城吃斯丹姜母鸭（总店）", place="泉州斯丹姜母鸭", city="泉州")
         self.assertTrue(any("姜母鸭" in q for q in qs))
         xhs = photos.build_xiaohongshu_search_url("泉州开元寺", city="泉州")
         self.assertIn("xiaohongshu.com/search_result", xhs)
 
-        # 2. Build mobile journal H5 + per-day vertical posters with mocked real photo fetch
+        # 2. Build per-day vertical mobile journal posters with mocked real photo fetch
         trip = create_trip(
             "上海→泉州漫游",
             "上海",
@@ -1204,9 +1241,18 @@ class WayGoTestSuite(unittest.TestCase):
                     {"time": "18:00", "type": "spot", "title": "泉州开元寺", "place": "泉州开元寺", "note": "看东西双塔", "lat": 24.914, "lng": 118.582},
                     {"time": "19:30", "type": "food", "title": "斯丹姜母鸭", "place": "泉州斯丹姜母鸭", "note": "麻油老姜慢炖", "lat": 24.908, "lng": 118.587},
                 ],
-            }
+            },
+            {
+                "date": "2027-01-05",
+                "theme": "西街慢逛与簪花",
+                "plan_b": "海外交通史博物馆",
+                "items": [
+                    {"time": "09:30", "type": "spot", "title": "西街", "place": "泉州西街", "lat": 24.913, "lng": 118.584},
+                ],
+            },
         ]
         trip["packing_checklist"] = {"证件": [{"item": "身份证", "done": False}]}
+        trip["reminders"] = generate_reminders(trip)
         save_trip(trip)
 
         fake_jpg_path = Path(self._tmp.name) / "kaiyuan.jpg"
@@ -1230,40 +1276,31 @@ class WayGoTestSuite(unittest.TestCase):
                 render_posters=True,
             )
         self.assertTrue(j_res["ok"])
-        self.assertEqual(j_res["day_count"], 1)
-        self.assertGreaterEqual(j_res["photos_attached"], 2)
-        h5_html = Path(j_res["html_path"]).read_text(encoding="utf-8")
-        self.assertIn("data:image/jpeg;base64,/9j/4AAQ", h5_html)
-        self.assertIn("xiaohongshu.com/search_result", h5_html)
-        self.assertIn("uri.amap.com/marker", h5_html)
+        self.assertEqual(j_res["day_count"], 2)
+        self.assertGreaterEqual(j_res["photos_attached"], 3)
+        self.assertNotIn("ics_path", j_res)
+        self.assertNotIn("html_path", j_res)
+        poster_html = Path(j_res["posters"][0]["html_path"]).read_text(encoding="utf-8")
+        self.assertIn("data:image/jpeg;base64,/9j/4AAQ", poster_html)
+        self.assertIn("xiaohongshu.com/search_result", poster_html)
+        self.assertIn("uri.amap.com/marker", poster_html)
         self.assertTrue(Path(j_res["posters"][0]["png_path"]).read_bytes().startswith(b"\x89PNG\r\n\x1a\n"))
 
-        # 3. Route B: Tencent Cloud EdgeOne Pages setup & publish flow (mocked CLI)
-        setup_res = journal.setup_publish_provider("edgeone", edgeone_project="waygo-demo")
-        self.assertTrue(setup_res["ok"])
-        self.assertEqual(load_config()["publish"]["provider"], "edgeone")
-        self.assertEqual(load_config()["publish"]["edgeone_project"], "waygo-demo")
-
-        fake_proc = mock.Mock(returncode=0, stdout="Deploy succeeded!\nProduction URL: https://waygo-demo.edgeone.app\n", stderr="")
+        # 3. Single-day re-render (--day 2) preserves Day 1 poster metadata in trip["journal"]["posters"]
         with (
-            mock.patch.object(journal, "detect_edgeone_cli", return_value={"installed": True, "edgeone_bin": "/usr/local/bin/edgeone", "npx_available": False, "npx_bin": ""}),
-            mock.patch.object(journal.subprocess, "run", return_value=fake_proc) as m_run,
+            mock.patch.object(photos, "resolve_stop_photo", return_value=fake_photo),
+            mock.patch.object(journal, "capture_vertical_poster_png", return_value=(False, "test_mock")),
         ):
-            pub_res = journal.publish_trip_journal(trip, j_res["html_path"])
-        self.assertTrue(pub_res["ok"])
-        self.assertEqual(pub_res["provider"], "edgeone")
-        self.assertTrue(pub_res["url"].startswith("https://waygo-demo.edgeone.app/t/"))
-        self.assertEqual(trip["journal"]["published_url"], pub_res["url"])
-        self.assertEqual(m_run.call_count, 1)
-        # Re-publishing preserves the exact same share_token URL
-        token_first = pub_res["share_token"]
-        with (
-            mock.patch.object(journal, "detect_edgeone_cli", return_value={"installed": True, "edgeone_bin": "/usr/local/bin/edgeone", "npx_available": False, "npx_bin": ""}),
-            mock.patch.object(journal.subprocess, "run", return_value=fake_proc),
-        ):
-            pub_res2 = journal.publish_trip_journal(trip, j_res["html_path"])
-        self.assertEqual(pub_res2["share_token"], token_first)
-        self.assertEqual(pub_res2["url"], pub_res["url"])
+            j_day2 = journal.render_trip_journal(
+                trip,
+                allow_network_geocode=False,
+                allow_network_photos=True,
+                render_posters=True,
+                day_filter=2,
+            )
+        self.assertEqual(j_day2["day_count"], 1)
+        self.assertEqual(j_day2["posters"][0]["day_index"], 2)
+        self.assertEqual([p["day_index"] for p in trip["journal"]["posters"]], [1, 2])
 
 
 if __name__ == "__main__":
