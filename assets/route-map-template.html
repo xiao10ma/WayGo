@@ -142,23 +142,30 @@
     width: 100%;
     height: 100%;
   }
-  /* Warm editorial Muji/Apple-Maps tint on clean decluttered Retina tiles */
+  /* Soft warm editorial tint while keeping rivers, parks & roads crisp */
   .leaflet-tile-pane {
-    filter: grayscale(0.42) sepia(0.24) brightness(1.06) contrast(0.93);
+    filter: grayscale(0.22) sepia(0.12) brightness(1.02) contrast(1.03);
+  }
+  #route-overlay {
+    position: absolute;
+    top: 0;
+    left: 0;
+    pointer-events: none;
+    overflow: visible;
   }
   .suburban-hub-pill {
     position: absolute;
     z-index: 650;
-    background: rgba(255, 252, 247, 0.96);
+    background: rgba(255, 253, 249, 0.97);
     backdrop-filter: blur(8px);
-    border: 1.5px solid #d5e2ec;
+    border: 1.5px solid #bfd3e4;
     border-radius: 14px;
-    padding: 7px 12px;
+    padding: 8px 13px;
     display: inline-flex;
     align-items: center;
     gap: 8px;
-    font-size: 11.5px;
-    color: #354d63;
+    font-size: 12px;
+    color: #2f485e;
     box-shadow: 0 6px 20px rgba(72, 95, 118, 0.16);
   }
   .suburban-hub-badge {
@@ -357,45 +364,68 @@
 
   /* Custom Leaflet Marker & Warm Callout Styles */
   .wg-pin-circle {
-    min-width: 26px;
-    height: 26px;
-    padding: 0 5px;
+    min-width: 30px;
+    height: 30px;
+    padding: 0 6px;
     border-radius: 999px;
-    border: 2.5px solid #fffdf9;
+    border: 3px solid #fffdf9;
     color: #ffffff;
     font-weight: 800;
-    font-size: 11.5px;
+    font-size: 13px;
     display: inline-flex;
     align-items: center;
     justify-content: center;
-    box-shadow: 0 3px 10px rgba(86, 52, 30, 0.28);
+    box-shadow: 0 4px 12px rgba(86, 52, 30, 0.30);
     transform: translate(-50%, -50%);
     white-space: nowrap;
+  }
+  .wg-pin-start {
+    box-shadow: 0 0 0 5px rgba(223, 154, 60, 0.28), 0 4px 12px rgba(86, 52, 30, 0.32);
   }
   .wg-callout {
-    background: rgba(255, 253, 249, 0.96);
-    color: #3a2e28;
-    border: 1px solid #e7d4be;
-    border-radius: 9px;
-    padding: 3px 8px;
-    font-size: 11px;
+    background: rgba(255, 253, 249, 0.97);
+    color: #352720;
+    border: 1.5px solid #e4cfb8;
+    border-radius: 10px;
+    padding: 4px 9px;
+    font-size: 11.5px;
     font-weight: 700;
     white-space: nowrap;
-    box-shadow: 0 3px 10px rgba(105, 65, 38, 0.14);
+    box-shadow: 0 4px 12px rgba(105, 65, 38, 0.14);
     pointer-events: none;
+    display: inline-flex;
+    align-items: center;
+    gap: 4px;
   }
-  .wg-dist-label {
-    background: rgba(68, 50, 40, 0.88);
-    color: #fff8f0;
-    padding: 2.5px 8px;
-    border-radius: 999px;
+  .wg-callout-seq {
     font-size: 10px;
-    font-weight: 600;
+    font-weight: 800;
+    color: #fff;
+    padding: 0 5px;
+    height: 16px;
+    line-height: 16px;
+    border-radius: 999px;
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+  }
+  .wg-leg-chip {
+    background: rgba(255, 253, 249, 0.94);
+    color: #6b4e3d;
+    padding: 2px 8px;
+    border-radius: 999px;
+    font-size: 10.5px;
+    font-weight: 700;
     white-space: nowrap;
-    border: 1px solid rgba(255, 248, 240, 0.35);
+    border: 1px solid #e4ceb7;
     transform: translate(-50%, -50%);
     display: inline-block;
-    box-shadow: 0 2px 6px rgba(68, 50, 40, 0.22);
+    box-shadow: 0 2px 8px rgba(105, 65, 38, 0.12);
+  }
+  .wg-leg-chip-hub {
+    background: rgba(244, 249, 253, 0.96);
+    color: #3b5d7a;
+    border-color: #bfd3e4;
   }
 </style>
 </head>
@@ -528,17 +558,22 @@ timelineEl.innerHTML = timelineHtml;
 
 // 3. Map Legend
 const legendEl = document.getElementById("map-legend");
-const legendItems = [
-  `<span class="legend-item"><span class="legend-dot" style="background:#5a7d9a"></span>🚄 车站/机场</span>`,
-  `<span class="legend-item"><span class="legend-dot" style="background:#df9a3c"></span>🏨 酒店锚点</span>`,
-];
-let dIdx = 0;
-for (const grp of byDay.values()) {
-  const dColor = DAY_COLORS[(grp.dayIndex - 1) % DAY_COLORS.length];
-  legendItems.push(`<span class="legend-item"><span class="legend-dot" style="background:${dColor}"></span>Day ${grp.dayIndex} 动线</span>`);
-  dIdx++;
-  if (dIdx >= 4) break;
+const primaryDayColor = focusDay
+  ? DAY_COLORS[(focusDay - 1) % DAY_COLORS.length]
+  : DAY_COLORS[0];
+const hasHotelOnMap = allStops.some(s => s.type === "hotel");
+const hasHubOnMap = allStops.some(s => s.type === "station" || s.type === "airport" || s.type === "train" || s.type === "flight");
+const legendItems = [];
+if (hasHotelOnMap) {
+  legendItems.push(`<span class="legend-item"><span class="legend-dot" style="background:#df9a3c"></span>🏨 酒店锚点</span>`);
 }
+if (hasHubOnMap) {
+  legendItems.push(`<span class="legend-item"><span class="legend-dot" style="background:#5a7d9a"></span>🚄 车站/机场</span>`);
+}
+legendItems.push(
+  `<span class="legend-item"><svg width="26" height="10" style="vertical-align:middle"><line x1="1" y1="5" x2="18" y2="5" stroke="${primaryDayColor}" stroke-width="2.6" stroke-dasharray="4 3" stroke-linecap="round"/><path d="M16 1.5 L24 5 L16 8.5 Z" fill="${primaryDayColor}"/></svg>步行</span>`,
+  `<span class="legend-item"><svg width="26" height="10" style="vertical-align:middle"><line x1="1" y1="5" x2="18" y2="5" stroke="${primaryDayColor}" stroke-width="2.6" stroke-linecap="round"/><path d="M16 1.5 L24 5 L16 8.5 Z" fill="${primaryDayColor}"/></svg>打车/乘车</span>`
+);
 legendEl.innerHTML = legendItems.join("");
 
 // 4. Interactive Map: Focus tightly on destination city core + show suburban hubs on map edge + real road polylines
@@ -553,6 +588,7 @@ const plotted = useCoreOnly ? corePlotted : (localFallback.length >= 1 ? localFa
 
 // Render directional edge pill for any suburban station/airport only when the main canvas focuses on the core city
 const suburbanHubs = useCoreOnly ? allStops.filter(s => s.is_suburban_hub) : [];
+const hubPillElements = new Map(); // stop.seq -> pill DOM element
 if (suburbanHubs.length) {
   const hubGroups = new Map();
   for (const h of suburbanHubs) {
@@ -564,7 +600,6 @@ if (suburbanHubs.length) {
     "top-left": "↖", "top": "↑", "top-right": "↗", "right": "→",
     "bottom-right": "↘", "bottom": "↓", "bottom-left": "↙", "left": "←",
   };
-  // Place suburban hub pills cleanly in top corners so they never cover city-core pins
   const slotPos = {
     "top-left": "top:14px;left:14px;",
     "left": "top:14px;left:14px;",
@@ -587,6 +622,7 @@ if (suburbanHubs.length) {
     pill.style.cssText = slotPos[slot] || slotPos["top-left"];
     pill.innerHTML = `<span style="font-size:14px;font-weight:800;color:#5a7d9a">${arrow}</span><span class="suburban-hub-badge">${grp.seqs.join("/")}</span><div><div style="font-weight:700">${icon} ${escapeHtml(h.short_name || h.name)}</div><div class="suburban-hub-meta">${escapeHtml(h.hub_direction_zh || "")}约 ${h.hub_distance_km || ""} km · 打车约 ${estMin} 分钟</div></div>`;
     mapWrap.appendChild(pill);
+    for (const sq of grp.seqs) hubPillElements.set(sq, pill);
   }
 }
 
@@ -640,76 +676,31 @@ if (typeof L === "undefined" || !plotted.length) {
     const tileUrl = DATA.tile_url || "https://tile.openstreetmap.org/{z}/{x}/{y}.png";
     L.tileLayer(tileUrl, { maxZoom: 18, subdomains: DATA.tile_subdomains || "abc" }).addTo(map);
 
+    map.invalidateSize(false);
     const bounds = plotted.map(s => [s.map_lat, s.map_lng]);
     if (bounds.length === 1) {
-      map.setView(bounds[0], 15);
+      map.setView(bounds[0], 15, { animate: false });
     } else {
       map.fitBounds(bounds, {
-        paddingTopLeft: [58, suburbanHubs.length ? 92 : 68],
-        paddingBottomRight: [115, 76],
+        paddingTopLeft: [46, suburbanHubs.length ? 78 : 56],
+        paddingBottomRight: [108, 60],
         maxZoom: 16,
+        animate: false,
       });
     }
 
-    const distLabelCandidates = [];
-    // Draw real street-following polylines (from OSRM / Amap v5) or smooth fallback segments
-    for (let i = 0; i < plotted.length - 1; i++) {
-      const a = plotted[i], b = plotted[i + 1];
-      // Only connect stops that are consecutive in the full itinerary (or skip over suburban hub cleanly)
-      const dColor = DAY_COLORS[((b.day_index || 1) - 1) % DAY_COLORS.length];
-      const sameDay = a.day_index === b.day_index;
-      const lineCoords = (Array.isArray(a.route_polyline) && a.route_polyline.length >= 2)
-        ? a.route_polyline
-        : [[a.map_lat, a.map_lng], [b.map_lat, b.map_lng]];
+    // Mount SVG route overlay inside Leaflet's overlayPane (z-index 400, strictly above
+    // tilePane 200 and strictly below markerPane 600) so pins, callouts & leg chips NEVER get crossed by lines!
+    const overlaySvg = document.createElementNS("http://www.w3.org/2000/svg", "svg");
+    overlaySvg.id = "route-overlay";
+    map.getPanes().overlayPane.appendChild(overlaySvg);
 
-      // Soft white halo under route line for crisp editorial readability
-      L.polyline(lineCoords, {
-        color: "#fffdf9",
-        weight: sameDay ? 7.5 : 5.5,
-        opacity: 0.85,
-        lineCap: "round",
-        lineJoin: "round",
-      }).addTo(map);
-      L.polyline(lineCoords, {
-        color: dColor,
-        weight: sameDay ? 4.2 : 3.0,
-        opacity: 0.92,
-        dashArray: sameDay ? null : "7, 7",
-        lineCap: "round",
-        lineJoin: "round",
-      }).addTo(map);
+    const dynamicMarkers = [];
+    const clearDynamicMarkers = () => {
+      while (dynamicMarkers.length) map.removeLayer(dynamicMarkers.pop());
+    };
 
-      // Directional arrow placed at midpoint of the real polyline
-      const midIdx = Math.max(0, Math.min(lineCoords.length - 2, Math.floor((lineCoords.length - 1) * 0.55)));
-      const p1 = map.latLngToContainerPoint(lineCoords[midIdx]);
-      const p2 = map.latLngToContainerPoint(lineCoords[midIdx + 1]);
-      const segPx = Math.hypot(
-        map.latLngToContainerPoint([b.map_lat, b.map_lng]).x - map.latLngToContainerPoint([a.map_lat, a.map_lng]).x,
-        map.latLngToContainerPoint([b.map_lat, b.map_lng]).y - map.latLngToContainerPoint([a.map_lat, a.map_lng]).y
-      );
-      if (segPx >= 48) {
-        const angle = Math.atan2(p2.y - p1.y, p2.x - p1.x) * 180 / Math.PI;
-        const arrLat = (lineCoords[midIdx][0] + lineCoords[midIdx + 1][0]) / 2;
-        const arrLng = (lineCoords[midIdx][1] + lineCoords[midIdx + 1][1]) / 2;
-        L.marker([arrLat, arrLng], {
-          interactive: false,
-          zIndexOffset: 150,
-          icon: L.divIcon({
-            className: "",
-            html: `<div style="transform:translate(-7px,-7px) rotate(${angle.toFixed(1)}deg);width:14px;height:14px;"><svg width="14" height="14" viewBox="0 0 14 14"><path d="M2 2 L13 7 L2 12 L5 7 Z" fill="${dColor}" stroke="#fffdf9" stroke-width="1.2"/></svg></div>`,
-          }),
-        }).addTo(map);
-      }
-      if (a.dist_to_next_km && a.dist_to_next_km >= 1.2 && segPx >= 115) {
-        const lblIdx = Math.floor((lineCoords.length - 1) * 0.45);
-        distLabelCandidates.push({
-          latLng: lineCoords[lblIdx],
-          text: a.leg_to_next_short || (a.dist_to_next_km.toFixed(1) + "km"),
-        });
-      }
-    }
-
-    // Merge identical coordinates (e.g. outbound/return station -> "2/10", hotel -> "3/9")
+    // Merge identical coordinates (e.g. start & end at same hotel)
     const mergedMap = new Map();
     for (const s of plotted) {
       const key = `${s.map_lat.toFixed(4)},${s.map_lng.toFixed(4)}`;
@@ -719,106 +710,371 @@ if (typeof L === "undefined" || !plotted.length) {
         mergedMap.get(key).seqs.push(s.seq);
       }
     }
-
-    const placedBoxes = [];
-    // Reserve suburban hub pill & bottom legend areas so callouts never collide with them
-    const mapRect = document.getElementById("map-wrap").getBoundingClientRect();
-    document.querySelectorAll(".suburban-hub-pill, .map-legend").forEach(el => {
-      const r = el.getBoundingClientRect();
-      placedBoxes.push({
-        x1: r.left - mapRect.left - 6,
-        y1: r.top - mapRect.top - 6,
-        x2: r.right - mapRect.left + 6,
-        y2: r.bottom - mapRect.top + 6,
-      });
-    });
-    const overlaps = (box) => placedBoxes.some(b =>
-      !(box.x2 < b.x1 || box.x1 > b.x2 || box.y2 < b.y1 || box.y1 > b.y2)
-    );
-
     const mergedList = Array.from(mergedMap.values());
-    for (const item of mergedList) {
-      const s = item.primary;
-      const pt = map.latLngToContainerPoint([s.map_lat, s.map_lng]);
-      placedBoxes.push({ x1: pt.x - 16, y1: pt.y - 16, x2: pt.x + 16, y2: pt.y + 16 });
-      const c = stopColor(s);
-      const badgeText = item.seqs.join("/");
-      const zOff = (s.type === "hotel" || s.type === "station" || s.type === "airport") ? 500 : 200;
-      L.marker([s.map_lat, s.map_lng], {
-        zIndexOffset: zOff,
-        icon: L.divIcon({
-          className: "",
-          html: `<div class="wg-pin-circle" style="background:${c}">${badgeText}</div>`,
-        }),
-      }).addTo(map);
+    const firstPlottedSeq = plotted.length ? plotted[0].seq : -1;
+
+    // Helper: compute a smooth quadratic Bezier arc trimmed cleanly to pin rims
+    function buildTrimmedArc(p1, p2, trimStart, trimEnd, curveSign = 1, curveScale = 0.16) {
+      const dx = p2.x - p1.x;
+      const dy = p2.y - p1.y;
+      const dist = Math.hypot(dx, dy);
+      if (dist < trimStart + trimEnd + 8) return null;
+
+      // Perpendicular normal for clean directional separation
+      const nx = -dy / dist;
+      const ny = dx / dist;
+      const offset = Math.min(64, Math.max(14, dist * curveScale)) * curveSign;
+      const cx = (p1.x + p2.x) / 2 + nx * offset;
+      const cy = (p1.y + p2.y) / 2 + ny * offset;
+
+      const evalQ = (t) => {
+        const mt = 1 - t;
+        return {
+          x: mt * mt * p1.x + 2 * mt * t * cx + t * t * p2.x,
+          y: mt * mt * p1.y + 2 * mt * t * cy + t * t * p2.y,
+        };
+      };
+      const evalTangent = (t) => ({
+        x: 2 * (1 - t) * (cx - p1.x) + 2 * t * (p2.x - cx),
+        y: 2 * (1 - t) * (cy - p1.y) + 2 * t * (p2.y - cy),
+      });
+
+      const t0 = Math.min(0.28, trimStart / dist);
+      const t1 = Math.max(0.72, 1 - trimEnd / dist);
+
+      const lerp = (a, b, t) => ({ x: a.x + (b.x - a.x) * t, y: a.y + (b.y - a.y) * t });
+      const A = evalQ(t0);
+      const B = evalQ(t1);
+      const q01 = lerp(p1, { x: cx, y: cy }, t0);
+      const q12 = lerp({ x: cx, y: cy }, p2, t0);
+      const subC = lerp(q01, q12, (t1 - t0) / (1 - t0));
+
+      const endTan = evalTangent(t1);
+      const angleRad = Math.atan2(endTan.y, endTan.x);
+      const midPt = evalQ(0.5);
+
+      // Dense samples along the arc for strict pin & label collision avoidance
+      const samples = [];
+      for (let k = 1; k <= 15; k++) {
+        samples.push(evalQ(t0 + (t1 - t0) * (k / 16)));
+      }
+      return { A, B, C: subC, angleRad, midPt, dist, samples };
     }
 
-    // Collision-free warm callout labels (clear of the +-16px pin circle)
-    const mapSize = map.getSize();
-    const labelOffsets = [
-      [22, -12], [-22, -12], [0, -46], [0, 22],
-      [22, 16], [-22, 16], [22, -40], [-22, -40],
-    ];
-    const measureLabelW = (txt) => {
-      let w = 22;
-      for (const ch of txt) w += ch.charCodeAt(0) > 127 ? 12 : 7;
-      return Math.min(180, Math.max(70, w));
-    };
-    for (const item of mergedList) {
-      const s = item.primary;
-      const pt = map.latLngToContainerPoint([s.map_lat, s.map_lng]);
-      const icon = (TYPE_META[s.type] || TYPE_META.other).icon;
-      const labelText = `${icon} ${s.short_name || s.name}`;
-      const estW = measureLabelW(labelText);
-      const estH = 24;
+    // Choose the cleanest Bezier curve that steers AROUND any unrelated intermediate pins
+    function pickObstacleFreeArc(p1, p2, trimStart, trimEnd, obstaclePins, existingMids, preferredSign = 1) {
+      const candidates = [
+        [preferredSign, 0.16],
+        [-preferredSign, 0.16],
+        [preferredSign, 0.28],
+        [-preferredSign, 0.28],
+        [preferredSign, 0.38],
+        [-preferredSign, 0.38],
+      ];
+      let best = null;
+      let bestScore = Infinity;
+      for (const [sign, scale] of candidates) {
+        const arc = buildTrimmedArc(p1, p2, trimStart, trimEnd, sign, scale);
+        if (!arc) continue;
+        let score = (scale - 0.16) * 40 + (sign === preferredSign ? 0 : 12);
+        for (const sp of arc.samples) {
+          for (const op of obstaclePins) {
+            const d = Math.hypot(sp.x - op.x, sp.y - op.y);
+            if (d < 36) score += (36 - d) * 45;
+          }
+          for (const em of existingMids) {
+            const d = Math.hypot(sp.x - em.x, sp.y - em.y);
+            if (d < 28) score += (28 - d) * 12;
+          }
+        }
+        if (score < bestScore) {
+          bestScore = score;
+          best = arc;
+        }
+      }
+      return best;
+    }
 
-      for (const [dx, dy] of labelOffsets) {
-        const bx = dx < 0 ? pt.x + dx - estW : (dx === 0 ? pt.x - estW / 2 : pt.x + dx);
-        const by = pt.y + dy;
-        const box = { x1: bx - 3, y1: by - 3, x2: bx + estW + 3, y2: by + estH + 3 };
-        if (box.x1 < 8 || box.y1 < 8 || box.x2 > mapSize.x - 8 || box.y2 > mapSize.y - 8) continue;
-        if (!overlaps(box)) {
-          placedBoxes.push(box);
-          const anchorLatLng = map.containerPointToLatLng([bx, by]);
-          L.marker(anchorLatLng, {
-            interactive: false,
-            zIndexOffset: 300,
-            icon: L.divIcon({
-              className: "",
-              html: `<div class="wg-callout">${escapeHtml(labelText)}</div>`,
-            }),
-          }).addTo(map);
-          break;
+    function arrowHeadPath(tip, angleRad, size = 12) {
+      const a1 = angleRad + Math.PI * 0.80;
+      const a2 = angleRad - Math.PI * 0.80;
+      const base = {
+        x: tip.x - Math.cos(angleRad) * (size * 0.72),
+        y: tip.y - Math.sin(angleRad) * (size * 0.72),
+      };
+      const w1 = { x: tip.x + Math.cos(a1) * size, y: tip.y + Math.sin(a1) * size };
+      const w2 = { x: tip.x + Math.cos(a2) * size, y: tip.y + Math.sin(a2) * size };
+      return `M ${tip.x.toFixed(1)} ${tip.y.toFixed(1)} L ${w1.x.toFixed(1)} ${w1.y.toFixed(1)} L ${base.x.toFixed(1)} ${base.y.toFixed(1)} L ${w2.x.toFixed(1)} ${w2.y.toFixed(1)} Z`;
+    }
+
+    function formatShortLegPill(stop) {
+      const txt = stop.leg_to_next_short || "";
+      if (!txt) return "";
+      const m = txt.match(/(步行|打车|约)(\d+)m/);
+      if (m) {
+        const isWalk = m[1] === "步行" || (m[1] === "约" && stop.dist_to_next_km && stop.dist_to_next_km <= 1.5);
+        return `${isWalk ? "🚶" : "🚕"} ${m[2]}分`;
+      }
+      if (stop.dist_to_next_km) {
+        const icon = stop.dist_to_next_km <= 1.5 ? "🚶" : "🚕";
+        return `${icon} ${stop.dist_to_next_km.toFixed(1)}km`;
+      }
+      return "";
+    }
+
+    function renderAll() {
+      clearDynamicMarkers();
+      const mapWrap = document.getElementById("map-wrap");
+      const mapRect = mapWrap.getBoundingClientRect();
+      const mapSize = map.getSize();
+      const topLeftLayer = map.containerPointToLayerPoint([0, 0]);
+      L.DomUtil.setPosition(overlaySvg, topLeftLayer);
+      overlaySvg.style.width = `${mapSize.x}px`;
+      overlaySvg.style.height = `${mapSize.y}px`;
+      overlaySvg.setAttribute("viewBox", `0 0 ${mapSize.x} ${mapSize.y}`);
+
+      // Compute display screen positions for merged pins and gently separate any dense pair (<34px)
+      const displayPts = mergedList.map(item => {
+        const pt = map.latLngToContainerPoint([item.primary.map_lat, item.primary.map_lng]);
+        return { item, x: pt.x, y: pt.y };
+      });
+      for (let iter = 0; iter < 4; iter++) {
+        for (let i = 0; i < displayPts.length; i++) {
+          for (let j = i + 1; j < displayPts.length; j++) {
+            const dx = displayPts[j].x - displayPts[i].x;
+            const dy = displayPts[j].y - displayPts[i].y;
+            const d = Math.hypot(dx, dy);
+            const minSep = 36;
+            if (d > 0.1 && d < minSep) {
+              const push = (minSep - d) * 0.52;
+              const ux = dx / d, uy = dy / d;
+              displayPts[i].x -= ux * push;
+              displayPts[i].y -= uy * push;
+              displayPts[j].x += ux * push;
+              displayPts[j].y += uy * push;
+            }
+          }
+        }
+      }
+      const ptBySeq = new Map();
+      for (const dp of displayPts) {
+        for (const sq of dp.item.seqs) ptBySeq.set(sq, { x: dp.x, y: dp.y });
+      }
+
+      const svgParts = [];
+      const solidBoxes = [];   // pins, hub pills, legend, stop callouts, leg chips
+      const routeBoxes = [];   // dense samples along curves so stop callouts stay clear of lines
+      const existingMids = [];
+      const legPillCandidates = [];
+
+      // Reserve suburban hub pills & bottom legend areas
+      document.querySelectorAll(".suburban-hub-pill, .map-legend").forEach(el => {
+        const r = el.getBoundingClientRect();
+        solidBoxes.push({
+          x1: r.left - mapRect.left - 8,
+          y1: r.top - mapRect.top - 8,
+          x2: r.right - mapRect.left + 8,
+          y2: r.bottom - mapRect.top + 8,
+        });
+      });
+
+      // Place numbered pins strictly above routes (markerPane z-index 600 + zIndexOffset 700)
+      for (const dp of displayPts) {
+        const s = dp.item.primary;
+        const c = stopColor(s);
+        const badgeText = dp.item.seqs.join("/");
+        const isStart = dp.item.seqs.includes(firstPlottedSeq);
+        solidBoxes.push({ x1: dp.x - 20, y1: dp.y - 20, x2: dp.x + 20, y2: dp.y + 20 });
+        const pinLatLng = map.containerPointToLatLng([dp.x, dp.y]);
+        const mk = L.marker(pinLatLng, {
+          zIndexOffset: (s.type === "hotel" || s.type === "station" || s.type === "airport") ? 720 : 700,
+          icon: L.divIcon({
+            className: "",
+            html: `<div class="wg-pin-circle ${isStart ? "wg-pin-start" : ""}" style="background:${c}">${badgeText}</div>`,
+          }),
+        }).addTo(map);
+        dynamicMarkers.push(mk);
+      }
+
+      // 1) Draw obstacle-avoiding smooth directional arcs for consecutive core stops
+      const plottedIdxBySeq = new Map(plotted.map((s, idx) => [s.seq, idx]));
+      for (let i = 0; i < plotted.length - 1; i++) {
+        const a = plotted[i], b = plotted[i + 1];
+        const p1 = ptBySeq.get(a.seq);
+        const p2 = ptBySeq.get(b.seq);
+        if (!p1 || !p2) continue;
+
+        const obstacles = displayPts
+          .filter(dp => !dp.item.seqs.includes(a.seq) && !dp.item.seqs.includes(b.seq))
+          .map(dp => ({ x: dp.x, y: dp.y }));
+        const arc = pickObstacleFreeArc(p1, p2, 19, 21, obstacles, existingMids, 1);
+        if (!arc) continue;
+
+        const dColor = DAY_COLORS[((b.day_index || 1) - 1) % DAY_COLORS.length];
+        const isWalking = !a.dist_to_next_km || a.dist_to_next_km <= 1.6;
+        const pathD = `M ${arc.A.x.toFixed(1)} ${arc.A.y.toFixed(1)} Q ${arc.C.x.toFixed(1)} ${arc.C.y.toFixed(1)} ${arc.B.x.toFixed(1)} ${arc.B.y.toFixed(1)}`;
+        const dashAttr = isWalking ? `stroke-dasharray="7 6"` : "";
+
+        svgParts.push(`<path d="${pathD}" fill="none" stroke="#fffdf9" stroke-width="8" stroke-linecap="round" opacity="0.88"/>`);
+        svgParts.push(`<path d="${pathD}" fill="none" stroke="${dColor}" stroke-width="3.8" stroke-linecap="round" ${dashAttr} opacity="0.95"/>`);
+        svgParts.push(`<path d="${arrowHeadPath(arc.B, arc.angleRad, 12.5)}" fill="${dColor}" stroke="#fffdf9" stroke-width="1.6" stroke-linejoin="round"/>`);
+
+        existingMids.push(arc.midPt);
+        for (const sp of arc.samples) {
+          routeBoxes.push({ x1: sp.x - 14, y1: sp.y - 14, x2: sp.x + 14, y2: sp.y + 14 });
+        }
+
+        const pillTxt = formatShortLegPill(a);
+        if (pillTxt && arc.dist >= 88) {
+          legPillCandidates.push({ pt: arc.midPt, text: pillTxt, isHub: false });
+        }
+      }
+
+      // 2) Connect suburban station/airport pill smoothly to its adjacent core stop (docking cleanly to pill edge)
+      for (let i = 0; i < allStops.length - 1; i++) {
+        const a = allStops[i], b = allStops[i + 1];
+        const aIsHub = Boolean(a.is_suburban_hub && hubPillElements.has(a.seq));
+        const bIsHub = Boolean(b.is_suburban_hub && hubPillElements.has(b.seq));
+        const aOnMap = plottedIdxBySeq.has(a.seq);
+        const bOnMap = plottedIdxBySeq.has(b.seq);
+        if (!(aIsHub && bOnMap) && !(aOnMap && bIsHub)) continue;
+
+        const pillEl = hubPillElements.get(aIsHub ? a.seq : b.seq);
+        const pr = pillEl.getBoundingClientRect();
+        const anchorCorner = {
+          x: pr.left - mapRect.left + pr.width * 0.52,
+          y: pr.bottom - mapRect.top + 3,
+        };
+        const mapStop = aOnMap ? a : b;
+        const stopPt = ptBySeq.get(mapStop.seq);
+        if (!stopPt) continue;
+        const pFrom = aIsHub ? anchorCorner : stopPt;
+        const pTo = aIsHub ? stopPt : anchorCorner;
+
+        const obstacles = displayPts
+          .filter(dp => !dp.item.seqs.includes(mapStop.seq))
+          .map(dp => ({ x: dp.x, y: dp.y }));
+        const arc = pickObstacleFreeArc(
+          pFrom,
+          pTo,
+          aIsHub ? 4 : 20,
+          aIsHub ? 22 : 5,
+          obstacles,
+          existingMids,
+          aIsHub ? -1 : 1
+        );
+        if (!arc) continue;
+
+        const pathD = `M ${arc.A.x.toFixed(1)} ${arc.A.y.toFixed(1)} Q ${arc.C.x.toFixed(1)} ${arc.C.y.toFixed(1)} ${arc.B.x.toFixed(1)} ${arc.B.y.toFixed(1)}`;
+        svgParts.push(`<path d="${pathD}" fill="none" stroke="#fffdf9" stroke-width="6.5" stroke-linecap="round" opacity="0.82"/>`);
+        svgParts.push(`<path d="${pathD}" fill="none" stroke="#5a7d9a" stroke-width="2.6" stroke-dasharray="6 5" stroke-linecap="round" opacity="0.88"/>`);
+        svgParts.push(`<path d="${arrowHeadPath(arc.B, arc.angleRad, 11)}" fill="#5a7d9a" stroke="#fffdf9" stroke-width="1.4" stroke-linejoin="round"/>`);
+
+        existingMids.push(arc.midPt);
+        for (const sp of arc.samples) {
+          routeBoxes.push({ x1: sp.x - 14, y1: sp.y - 14, x2: sp.x + 14, y2: sp.y + 14 });
+        }
+        const hubTxt = formatShortLegPill(a) || "🚕 打车接驳";
+        if (arc.dist >= 110) {
+          legPillCandidates.push({ pt: arc.midPt, text: hubTxt, isHub: true });
+        }
+      }
+
+      overlaySvg.innerHTML = svgParts.join("");
+
+      const boxIntersects = (a, b) => !(a.x2 < b.x1 || a.x1 > b.x2 || a.y2 < b.y1 || a.y1 > b.y2);
+      const countOverlaps = (box, list) => list.reduce((acc, b) => acc + (boxIntersects(box, b) ? 1 : 0), 0);
+      const measureLabelW = (txt) => {
+        let w = 28;
+        for (const ch of txt) w += ch.charCodeAt(0) > 127 ? 12.2 : 7;
+        return Math.min(200, Math.max(76, w));
+      };
+
+      // 3) Place stop callout labels with minimum-collision scoring (strictly avoiding pins AND route curves!)
+      const labelOffsets = [
+        [24, -14], [-24, -14], [0, -48], [0, 24],
+        [24, 18], [-24, 18], [24, -44], [-24, -44],
+        [36, -14], [-36, -14], [0, -64], [0, 38],
+        [36, 22], [-36, 22], [36, -48], [-36, -48],
+      ];
+      for (const dp of displayPts) {
+        const s = dp.item.primary;
+        const icon = (TYPE_META[s.type] || TYPE_META.other).icon;
+        const labelText = `${icon} ${s.short_name || s.name}`;
+        const estW = measureLabelW(labelText);
+        const estH = 26;
+
+        let bestChoice = null;
+        let bestPenalty = Infinity;
+        for (let idx = 0; idx < labelOffsets.length; idx++) {
+          const [dx, dy] = labelOffsets[idx];
+          const bx = dx < 0 ? dp.x + dx - estW : (dx === 0 ? dp.x - estW / 2 : dp.x + dx);
+          const by = dp.y + dy;
+          const box = { x1: bx - 4, y1: by - 4, x2: bx + estW + 4, y2: by + estH + 4 };
+          if (box.x1 < 8 || box.y1 < 8 || box.x2 > mapSize.x - 8 || box.y2 > mapSize.y - 8) continue;
+          const solidHits = countOverlaps(box, solidBoxes);
+          const routeHits = countOverlaps(box, routeBoxes);
+          const penalty = solidHits * 1000 + routeHits * 80 + idx * 2;
+          if (penalty < bestPenalty) {
+            bestPenalty = penalty;
+            bestChoice = { bx, by, box };
+            if (penalty === idx * 2) break;
+          }
+        }
+        if (!bestChoice) {
+          const bx = Math.min(mapSize.x - estW - 10, Math.max(10, dp.x + 24));
+          const by = Math.min(mapSize.y - estH - 10, Math.max(10, dp.y - 14));
+          bestChoice = { bx, by, box: { x1: bx - 3, y1: by - 3, x2: bx + estW + 3, y2: by + estH + 3 } };
+        }
+        solidBoxes.push(bestChoice.box);
+        const anchorLatLng = map.containerPointToLatLng([bestChoice.bx, bestChoice.by]);
+        const mk = L.marker(anchorLatLng, {
+          interactive: false,
+          zIndexOffset: 760,
+          icon: L.divIcon({
+            className: "",
+            html: `<div class="wg-callout">${escapeHtml(labelText)}</div>`,
+          }),
+        }).addTo(map);
+        dynamicMarkers.push(mk);
+      }
+
+      // 4) Place soft leg-duration chips cleanly above curves, never overlapping pins or stop callouts
+      for (const cand of legPillCandidates) {
+        const estW = measureLabelW(cand.text) - 8;
+        const estH = 22;
+        const offsets = [[0, 0], [0, -20], [0, 20], [26, 0], [-26, 0]];
+        for (const [dx, dy] of offsets) {
+          const cx = cand.pt.x + dx;
+          const cy = cand.pt.y + dy;
+          const box = { x1: cx - estW / 2 - 4, y1: cy - estH / 2 - 4, x2: cx + estW / 2 + 4, y2: cy + estH / 2 + 4 };
+          if (box.x1 < 8 || box.y1 < 8 || box.x2 > mapSize.x - 8 || box.y2 > mapSize.y - 8) continue;
+          if (countOverlaps(box, solidBoxes) === 0) {
+            solidBoxes.push(box);
+            const mk = L.marker(map.containerPointToLatLng([cx, cy]), {
+              interactive: false,
+              zIndexOffset: 680,
+              icon: L.divIcon({
+                className: "",
+                html: `<span class="wg-leg-chip ${cand.isHub ? "wg-leg-chip-hub" : ""}">${escapeHtml(cand.text)}</span>`,
+              }),
+            }).addTo(map);
+            dynamicMarkers.push(mk);
+            break;
+          }
         }
       }
     }
 
-    // Place distance pills only where they don't collide with pins or stop callouts
-    for (const cand of distLabelCandidates) {
-      const pt = map.latLngToContainerPoint(cand.latLng);
-      const estW = measureLabelW(cand.text);
-      const estH = 22;
-      const offsets = [[0, 0], [0, -24], [0, 24], [30, 0], [-30, 0]];
-      for (const [dx, dy] of offsets) {
-        const cx = pt.x + dx;
-        const cy = pt.y + dy;
-        const box = { x1: cx - estW / 2 - 4, y1: cy - estH / 2 - 4, x2: cx + estW / 2 + 4, y2: cy + estH / 2 + 4 };
-        if (box.x1 < 8 || box.y1 < 8 || box.x2 > mapSize.x - 8 || box.y2 > mapSize.y - 8) continue;
-        if (!overlaps(box)) {
-          placedBoxes.push(box);
-          const pos = map.containerPointToLatLng([cx, cy]);
-          L.marker(pos, {
-            interactive: false,
-            zIndexOffset: 160,
-            icon: L.divIcon({
-              className: "",
-              html: `<span class="wg-dist-label">${escapeHtml(cand.text)}</span>`,
-            }),
-          }).addTo(map);
-          break;
-        }
-      }
+    function syncLayoutAndRender() {
+      map.invalidateSize(false);
+      renderAll();
     }
+
+    renderAll();
+    window.addEventListener("load", syncLayoutAndRender);
+    window.addEventListener("resize", syncLayoutAndRender);
+    map.on("moveend zoomend resize", renderAll);
   } catch (_err) {
     renderSvgFallback();
   }

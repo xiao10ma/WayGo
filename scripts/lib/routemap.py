@@ -556,10 +556,10 @@ def enrich_stops(
     if route_cache_dirty:
         _save_route_cache(route_cache)
 
-    # Check if hotel anchor is missing
+    # Note if trip is still in draft (pre-hotel) stage
     has_hotel = any(s["type"] == "hotel" for s in enriched)
     if enriched and not has_hotel:
-        warnings.append("当前行程动线尚未包含酒店锚点（type='hotel'），建议补充酒店位置以核验首日放行李及每日往返耗时。")
+        warnings.append("当前为无酒店行程草案：确认每日景点片区后，可结合地图重心与用户沟通敲定酒店，再补充酒店锚点刷新含接驳的定稿动线图。")
 
     # Detect same-day geographic backtracking (detour / zigzag)
     backtracking = detect_backtracking(enriched)
@@ -748,7 +748,7 @@ def capture_html_screenshot(html_path: Path, png_path: Path, width: int = 1280, 
         "--hide-scrollbars",
         f"--window-size={width},{height}",
         "--force-device-scale-factor=2",
-        "--virtual-time-budget=6000",
+        "--virtual-time-budget=8000",
         f"--screenshot={png_path.resolve()}",
         url,
     ]
