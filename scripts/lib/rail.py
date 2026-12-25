@@ -1,4 +1,4 @@
-"""Read domestic fares from an optional local 12306-mcp stdio server."""
+"""Normalize train quotes from the built-in 12306 client or an optional local MCP."""
 
 from __future__ import annotations
 
@@ -16,6 +16,7 @@ from typing import Any
 from . import __version__
 from .deeplinks import generate_links
 from .pricing import save_live_quotes
+from .rail12306 import query_12306_trains
 from .storage import load_trip, now_iso
 
 _DEFAULT_SERVER = Path.home() / ".local/share/waygo/12306-mcp-0.3.11/node_modules/12306-mcp/build/index.js"
@@ -92,6 +93,7 @@ async def _get_tickets(command: list[str], arguments: dict[str, str]) -> list[di
 
 def _available_quotes(
     tickets: list[dict[str, Any]], date: str, seat: str, url: str, checked_at: str,
+    *, source: str = _SOURCE,
 ) -> list[dict[str, Any]]:
     fields = ("start_train_code", "from_station", "to_station", "start_time", "arrive_time", "lishi")
     quotes = {}
@@ -117,7 +119,7 @@ def _available_quotes(
             if not duration:
                 raise ValueError("Invalid train duration")
             quotes[key] = {
-                "id": key, "source": _SOURCE, "checked_at": checked_at,
+                "id": key, "source": source, "checked_at": checked_at,
                 "label": f"{code} {origin}→{dest} {seat}（单人）",
                 "from_stop": origin, "to_stop": dest,
                 "main_leg_min": 60 * int(duration[1]) + int(duration[2]),
@@ -128,6 +130,35 @@ def _available_quotes(
                 "notes": f"{date} {train['start_time']}→{train['arrive_time']}，车程 {train['lishi']}",
             }
     return sorted(quotes.values(), key=lambda q: (q["base_fare"], q["departure"], q["id"]))
+
+
+def direct_rail_quotes(origin: str, destination: str, date: str) -> dict[str, Any]:
+    """Use the native client once. Do not copy its illustrative access costs into live quotes."""
+    response = query_12306_trains(
+        origin, destination, date, train_types=["G", "D", "C"], only_available=True,
+        seat_preference=["ze"], sort_by="price", limit=0, timeout=6,
+    )
+    if not response.get("ok"):
+        return {"status": response.get("reason", "unavailable"), "quotes": [],
+                "release_date": response.get("presale_release_date")}
+    tickets = []
+    for train in response["trains"]:
+        seat = train["seats"].get("ze")
+        if not train["can_buy"] or not seat or not seat["available"]:
+            continue
+        tickets.append({
+            "start_train_code": train["train_code"], "start_date": train["depart_date"],
+            "from_station": train["from_station"], "to_station": train["to_station"],
+            "start_time": train["depart_time"], "arrive_time": train["arrive_time"],
+            "lishi": train["duration"], "prices": [
+                {"seat_name": seat["label"], "num": seat["availability"], "price": seat["price"]},
+            ],
+        })
+    rows = _available_quotes(tickets, date, "二等座", response["deep_link"], now_iso(), source="12306_live")
+    for row in rows:
+        hour, minute = map(int, row["departure"].split(":"))
+        row["arrival_day_offset"] = (hour * 60 + minute + row["main_leg_min"]) // 1440
+    return {"status": "quoted" if rows else "no_matching_seat", "quotes": rows}
 
 
 def train_quotes(

@@ -117,7 +117,9 @@ def _with_transfers(quote: dict[str, Any], transfers: dict[str, Any]) -> dict[st
 def evaluate_quote(quote: dict[str, Any], transfers: dict[str, Any] | None = None) -> dict[str, Any]:
     """Compute true landed cash cost and independent door-to-door duration."""
     domestic_flight = quote.get("source") in ("fliggy/flight", "ctrip/flight")
-    live_fare = domestic_flight or quote.get("source") in ("12306-mcp/get-tickets", "wego/flight", "fliggy/train")
+    live_fare = domestic_flight or quote.get("source") in (
+        "12306_live", "12306-mcp/get-tickets", "wego/flight", "fliggy/train"
+    )
     if live_fare:
         quote = _with_transfers(quote, transfers or {})
     base_fare = _num(quote.get("base_fare"))

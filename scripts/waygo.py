@@ -37,6 +37,7 @@ from lib.pricing import (
     previous_prices,
     render_comparison_markdown,
 )
+from lib.quick import QUICK_FIELDS, quick_search
 from lib.rail import rail_configured, train_quotes
 from lib.rail12306 import merge_quotes_into_trip, query_12306_trains
 from lib.reminders import generate_packing_checklist, generate_reminders
@@ -260,6 +261,10 @@ def cmd_links(args: argparse.Namespace) -> None:
             adults=args.adults,
         )
     _emit(res)
+
+
+def cmd_quick(args: argparse.Namespace) -> None:
+    _emit(quick_search({k: getattr(args, k) for k in QUICK_FIELDS if getattr(args, k) is not None}))
 
 
 def cmd_domestic(args: argparse.Namespace) -> None:
@@ -801,6 +806,17 @@ def build_parser() -> argparse.ArgumentParser:
     s_links.add_argument("--scope", choices=["domestic", "international"], default="domestic")
     s_links.add_argument("--adults", type=int, default=1)
     s_links.set_defaults(func=cmd_links)
+
+    quick = sub.add_parser("quick", help="免配置查天气、余票和机票，按票面价或在途时间推荐")
+    quick.add_argument("--origin")
+    quick.add_argument("--destination", required=True)
+    quick.add_argument("--start", dest="start_date", required=True)
+    quick.add_argument("--end", dest="end_date")
+    quick.add_argument("--kind", choices=QUICK_FIELDS["kind"]["enum"])
+    quick.add_argument("--preference", choices=QUICK_FIELDS["preference"]["enum"])
+    quick.add_argument("--adults", type=int, choices=[1, 2])
+    quick.add_argument("--keep-dates", action="store_true", help="用户已确认保留有降雨风险的日期")
+    quick.set_defaults(func=cmd_quick)
 
     domestic = sub.add_parser("domestic", help="查询国内平台，分开返回可比票价和待核候选")
     domestic.add_argument("kind", choices=["flight", "train", "hotel"])

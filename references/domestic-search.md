@@ -4,6 +4,20 @@
 
 用户只提供出发地、目的地和日期。先比大交通，住宿在确认区域和人数后单独查。能核对的票面价展示平台、时间和核价入口。查不到实时价时仍给出平台入口。会员价、券后价和最终支付在用户自己的 App 内确认。不要向普通用户索要开发者密钥、账号密码、Cookie 或验证码。
 
+## 一次调用完成查价
+
+优先使用 `waygo_quick_search`（MCP）或 `quickTravelSearch`（HTTP）。Agent 从对话提取参数，拿到结果后直接回答用户。日期示例请替换为实际未来日期。
+
+```json
+{"origin":"上海","destination":"北京","start_date":"2027-01-01"}
+```
+
+- 默认 `kind=transport`。先用 Open-Meteo 预检天气，再并行调用主线已有的 12306 直查和国内机票查询，不重复启动 12306 MCP。携程问道可匿名试查，已安装飞猪时一起查。国内渠道没有可核对的机票才补查 Wego。单查火车或机票用 `train` 或 `flight`。只在用户确认住宿需求后用 `hotel`，此时另给退房日 `end_date` 和成人数 `adults`。
+- 默认 `preference=balanced` 先限定最低票面价上浮 10% 的价格区间，再从中选在途时间最短的。可用 `price` 选最低价或 `time` 选最短在途时间。未把时间折价。先在本次所有有效结果里选择，再精简给 Agent 的候选，保留推荐、最省钱和在途最短的方案。
+- `status=confirm_dates` 时尚未查价，先按 `weather.advisory` 询问是否改期。仅在用户确认后传 `keep_dates=true`。天气超出预报范围或不可用时要说明。单个渠道失败不影响其他来源。
+- `status=results` 时从 `quotes` 取出 `recommendation.pick` 对应项，提供理由和备选。单程交通按一人计，区分票面价与门到门总成本。酒店只比较一间房含税全程报价。没有明确报价时返回 `no_verified_prices` 和核价链接。无需创建行程，不写入档案、报价或飞书。12306 可缓存公共车站表。
+- 无 MCP 时，Agent 可运行 `python3 scripts/waygo.py quick --origin 上海 --destination 北京 --start 2027-01-01`。本机只需要 Python 标准库和网络。部署的 HTTP 版本只查运营方在下文启用的来源。
+
 ### 已接入的渠道
 
 | 渠道 | 当前用途 | 限制和降级 |
@@ -50,16 +64,17 @@ python3 scripts/http_bridge.py --search-only --dump-openapi
 python3 scripts/http_bridge.py --search-only --host 127.0.0.1 --port 8765
 ```
 
-只读模式仅允许下列五个 POST 接口，健康检查不返回个人配置。它不按用户保存行程。普通用户的请求不能选择上游凭证、启用来源或写入本地档案。
+只读模式仅允许下列六个 POST 接口，健康检查不返回个人配置。它不按用户保存行程。普通用户的请求不能选择上游凭证、启用来源或写入本地档案。
 
 | 接口 | 作用 |
 |---|---|
+| `/api/quick` | 直接返回天气、首选和备选，见上方示例。只使用服务端启用的渠道 |
 | `/api/domestic` | 只传业务条件，例如 `{"kind":"flight","origin":"上海","destination":"北京","start_date":"2027-01-03"}`（替换为实际未来日期） |
 | `/api/guides` | 生成搜索链接，整理本次主动提交的笔记 |
 | `/api/links` | 按出发地、目的地、日期生成核价链接 |
 | `/api/compare` | 比较已核实的报价，支持 `transfers` |
 | `/api/offpeak` | 比较各个时间窗口的机酒成本 |
 
-- 默认 `WAYGO_BRIDGE_PROVIDERS` 为空，服务端不向上游提交查询，返回 `mode=links_only`。先用这个模式试跑核价和用户补价流程。获得允许相应用户规模、展示方式和用量的授权后，由运营方按需设置逗号分隔的渠道名称，如 `WAYGO_BRIDGE_PROVIDERS=fliggy`。仅开通获批渠道。每个进程最多并行执行 4 个上游查价请求组，繁忙时回退核价链接。
+- 默认 `WAYGO_BRIDGE_PROVIDERS` 为空，服务端不向上游提交查询，返回 `mode=links_only`。先用这个模式试跑核价和用户补价流程。获得允许相应用户规模、展示方式和用量的授权后，由运营方按需设置逗号分隔的渠道名称，如 `WAYGO_BRIDGE_PROVIDERS=fliggy`。一键查价另支持 `weather`、`12306`、`wego`。例如经确认可用后设置 `WAYGO_BRIDGE_PROVIDERS=weather,12306,ctrip,wego`。仅开通获批渠道。每个进程最多并行执行 4 个上游查价请求组，繁忙时回退核价链接。
 - 申请入口包括[飞猪推广者计划](https://flyai.open.fliggy.com/docs/partner)、[携程分销联盟](https://pages.ctrip.com/public/dlhz.htm)和[美团生态开放平台](https://openapi.meituan.com/)。核实各自的数据展示、缓存、跳转、归因和再分发范围。分销准入和试用查询权限需分别确认。正式业务接口若不同，需要单独适配。
 - 上线前在产品后端完成用户身份验证、按用户限流和上游配额控制，设置 HTTPS、超时和日志脱敏。不要把桥接令牌或上游密钥打包在小程序、网页或开源仓库里。只允许产品后端访问桥接进程。非回环地址必须配置 `WAYGO_BRIDGE_TOKEN`，该共享令牌只认证调用服务，无法区分终端用户。

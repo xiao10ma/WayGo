@@ -193,7 +193,7 @@ def wego_quotes(
             data, url, rows = _hotels(destination.strip(), start_date, end_date, adults, limit)
     except (OSError, http.client.HTTPException, ValueError, IndexError, KeyError, AttributeError, TypeError, OverflowError):
         links = generate_links(origin or destination, destination, start_date, end_date if kind == "hotel" else "",
-                               scope=trip["scope"] if trip_id else "domestic", adults=adults)
+                               scope=trip["scope"] if trip_id else "domestic", adults=adults, lookup_stations=False)
         return {**result, "error": "Wego 查询失败或城市、日期未能核实，请检查城市三字码或打开链接核价。",
                 "links": links["hotels" if kind == "hotel" else "transport"]}
     checked = now_iso()

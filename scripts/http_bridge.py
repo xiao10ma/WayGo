@@ -35,13 +35,14 @@ from lib.feishu import FeishuError, sync_trip_to_feishu
 from lib.guides import GUIDE_FIELDS, travel_guides
 from lib.itinerary import patch_itinerary
 from lib.pricing import compare_offpeak_windows, compare_quotes, diff_price_snapshots, previous_prices, render_comparison_markdown
+from lib.quick import QUICK_FIELDS, SOURCES, quick_search
 from lib.rail12306 import merge_quotes_into_trip, query_12306_trains
 from lib.reminders import generate_packing_checklist, generate_reminders
 from lib.storage import capability_status, load_config, load_trip, now_iso, save_trip
 from lib.weather import fetch_weather
 
 
-SEARCH_PATHS = {"/api/links", "/api/domestic", "/api/guides", "/api/compare", "/api/offpeak"}
+SEARCH_PATHS = {"/api/links", "/api/domestic", "/api/guides", "/api/quick", "/api/compare", "/api/offpeak"}
 _UPSTREAM_SLOTS = threading.BoundedSemaphore(4)
 
 
@@ -71,6 +72,10 @@ def build_openapi_spec(server_url: str = "https://your-waygo-host.example.com", 
         },
         "security": [{"BearerAuth": []}],
         "paths": {
+            "/api/quick": _search_schema(
+                "quickTravelSearch", "Compare direct trains and flights in chat. Check status for weather confirmation.",
+                QUICK_FIELDS, ["destination", "start_date"],
+            ),
             "/api/domestic": _search_schema(
                 "searchDomesticTravel", "Check domestic flights, trains or hotels. Only quotes are comparable.",
                 SEARCH_FIELDS, ["kind", "destination", "start_date"],
@@ -391,6 +396,14 @@ def handle_api_post(path: str, payload: dict[str, Any], *, search_only: bool = F
         raise KeyError("Unknown endpoint")
     if not isinstance(payload, dict):
         raise ValueError("请求须为 JSON 对象。")
+    if path == "/api/quick":
+        allowed = SOURCES.intersection(s.strip() for s in os.getenv("WAYGO_BRIDGE_PROVIDERS", "").split(","))
+        if not allowed or not _UPSTREAM_SLOTS.acquire(blocking=False):
+            return quick_search(payload, sources=frozenset())
+        try:
+            return quick_search(payload, sources=allowed)
+        finally:
+            _UPSTREAM_SLOTS.release()
     if path in ("/api/domestic", "/api/guides"):
         fields = SEARCH_FIELDS if path == "/api/domestic" else GUIDE_FIELDS
         if payload.keys() - fields.keys() or "destination" not in payload:
