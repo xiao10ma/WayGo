@@ -17,7 +17,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "scripts"))
 import http_bridge
 import mcp_server
 import waygo
-from lib import quick, rail
+from lib import fare_rules, quick, rail, transport_cost
 from lib.feishu import build_rich_doc_spec
 
 
@@ -28,17 +28,18 @@ class QuickSearchTests(unittest.TestCase):
         self.home = Path(tmp.name)
         self.start = (dt.date.today() + dt.timedelta(days=5)).isoformat()
         self.end = (dt.date.today() + dt.timedelta(days=7)).isoformat()
-        self.args = {"origin": "上海", "destination": "北京", "start_date": self.start}
+        self.args = {"depth": "fast", "origin": "上海", "destination": "北京", "start_date": self.start}
         env = mock.patch.dict(os.environ, {"WAYGO_HOME": tmp.name, "WAYGO_BRIDGE_PROVIDERS": ""})
         env.start()
         self.addCleanup(env.stop)
         for name, module, method in [
-            ("weather", quick, "fetch_weather"), ("rail", rail, "query_12306_trains"),
+            ("fuel", transport_cost, "fuel_schedule"), ("weather", quick, "fetch_weather"), ("rail", rail, "query_12306_trains"),
             ("domestic", quick, "domestic_search"), ("wego", quick, "wego_quotes"),
         ]:
             patch = mock.patch.object(module, method)
             setattr(self, name, patch.start())
             self.addCleanup(patch.stop)
+        self.fuel.return_value = fare_rules._FUEL
         self.weather.return_value = {"ok": True, "days": [{"date": self.start}], "plan_b": {"packing_hints": []},
                                      "date_change_advisory": {"should_confirm_date": False}}
         self.seat = {"label": "二等座", "price": 340, "availability": "有", "available": True}
@@ -92,6 +93,139 @@ class QuickSearchTests(unittest.TestCase):
             self.assertEqual(r["quotes"], [])
         self.assertEqual(self.domestic.call_count, 2)
         self.wego.assert_not_called()
+
+    def priced_flight(self, **changes):
+        flight = dict(self.flight, number="HO1253", from_stop="PVG", to_stop="PKX",
+                      departure="17:50", arrival="20:15", base_fare=327)
+        flight.update(changes)
+        self.domestic.return_value["quotes"] = [flight]
+        return flight
+
+    def test_total_reverses_lowest_fare_and_keeps_inclusive_scenario(self):
+        self.seat["price"] = 344
+        self.priced_flight()
+        data = mcp_server.dispatch_tool("waygo_quick_search", dict(self.args, preference="price"))
+        rec = data["recommendation"]
+        self.assertEqual(rec["lowest_fare"], "flight-1")
+        self.assertEqual(rec["price_basis"], "total")
+        self.assertEqual(rec["amount_by_mode"], {"flight": 576, "train": 357})
+        self.assertEqual(rec["pick"], rec["lowest_total"])
+        self.assertIn("D32", rec["pick"])
+        self.assertEqual(rec["if_included"]["pick"], rec["pick"])
+        self.assertEqual(rec["if_included"]["flight_amount"], 376)
+        air = next(q for q in data["quotes"] if q["mode"] == "flight")
+        self.assertNotIn("hidden_cash_costs", air)
+        self.assertIsNone(quick.compare_quotes(data["quotes"])["lowest_true_cash"])
+        cost = air["cost"]
+        self.assertEqual(cost["status"], "estimated")
+        self.assertEqual((cost["airport_fee"], cost["fuel_surcharge"]), (50, 150))
+        self.assertEqual((cost["origin_transfer"], cost["dest_transfer"]), (10, 39))
+        self.assertEqual(cost["metro_anchors"], {"origin": "上海人民广场", "dest": "北京西单"})
+        self.assertEqual(cost["total_if_included"], 376)
+        self.assertIn("¥219", rec["message"])
+        self.assertNotIn("transfers", self.domestic.call_args.kwargs)
+        self.assertEqual(list(self.home.iterdir()), [])
+        # With the same quotes, a time-sensitive traveler might switch if the fare is inclusive.
+        default = quick.quick_search(self.args)["recommendation"]
+        self.assertIn("D32", default["pick"])
+        self.assertEqual(default["if_included"]["pick"], "flight-1")
+
+    def test_default_full_prefers_verified_air_fees_but_keeps_estimates(self):
+        q = self.priced_flight(base_fare=200)
+        self.wego.return_value = {"ok": True, "complete": True, "quotes": [
+            dict(q, id="official", platform="Wego", source="wego/flight", base_fare=570,
+                 hidden_cash_costs={"ticket_fees": 0})]}
+        result = quick.quick_search(dict(self.args, depth="full", preference="price"))
+        self.wego.assert_called_once()
+        rec = result["recommendation"]
+        self.assertTrue(rec["requires_verified_fees"])
+        self.assertEqual(rec["verified_flight_price"], 570)
+        self.assertEqual(rec["amount_by_mode"]["flight"], 619)
+        self.assertEqual(rec["if_included"]["flight_amount"], 249)
+        self.assertEqual(rec["if_included"]["pick"], q["id"])
+        self.assertEqual(rec["lowest_verified_flight"], "official")
+
+    def test_confirmed_transfers_fees_and_door_to_door_time(self):
+        self.priced_flight(from_stop="上海 浦东T2", to_stop="北京 大兴")
+        legs = {"PVG": {"cash": 0, "minutes": 60, "buffer_min": 120}, "PKX": {"cash": 5, "minutes": 40},
+                "上海松江": {"cash": 45, "minutes": 25, "buffer_min": 30}, "北京": {"cash": 10, "minutes": 15}}
+        args = dict(self.args, preference="price", transfers=legs, flight_fees={"HO1253": {"included": True}})
+        with mock.patch.dict(os.environ, {"WAYGO_BRIDGE_PROVIDERS": "12306,fliggy"}):
+            data = http_bridge.handle_api_post("/api/quick", args, search_only=True)
+        cost = next(q["cost"] for q in data["quotes"] if q["mode"] == "flight")
+        self.assertEqual((cost["total"], cost["ticket_fees"], cost["status"]), (332, 0, "complete"))
+        self.assertEqual(cost["door_to_door_min"], 365)
+        self.assertEqual(data["recommendation"]["time_basis"], "door_to_door")
+        self.assertEqual(data["recommendation"]["pick"], "flight-1")
+        self.assertNotIn("if_included", data["recommendation"])
+        self.assertNotIn("PVG", str(self.domestic.call_args))
+        self.assertNotIn("flight_fees", self.domestic.call_args.kwargs)
+        legs["PVG"]["estimated"] = True
+        args["flight_fees"]["flight-1"] = {"airport_fee": 50, "fuel_surcharge": 80}
+        data = quick.quick_search(args)
+        self.assertIn("D32", data["recommendation"]["pick"])
+        cost = next(q["cost"] for q in data["quotes"] if q["mode"] == "flight")
+        self.assertEqual((cost["total"], cost["status"]), (462, "estimated"))
+        self.fuel.assert_not_called()
+
+    def test_cli_explicit_fees_and_provider_zero_are_not_added_twice(self):
+        flight = self.priced_flight()
+        options = ["quick", "--origin", "上海", "--destination", "北京", "--start", self.start, "--kind", "flight",
+                   "--transfers", '{"PVG":{"cash":0},"PKX":{"cash":0}}',
+                   "--flight-fees", '{"HO1253":{"airport_fee":50,"fuel_surcharge":150}}']
+        for total in (527, 327):
+            with mock.patch.object(sys, "stdout", new_callable=io.StringIO) as stream:
+                self.assertEqual(waygo.main(options), 0)
+            cost = json.loads(stream.getvalue())["quotes"][0]["cost"]
+            self.assertEqual(cost["total"], total)
+            self.assertNotIn("total_if_included", cost)
+            flight["hidden_cash_costs"] = {"ticket_fees": 0}
+        self.fuel.assert_not_called()
+
+    def test_missing_transfers_use_only_shared_components(self):
+        self.priced_flight(departure="06:40")
+        data = quick.quick_search(dict(self.args, preference="price"))
+        rec = data["recommendation"]
+        self.assertEqual(rec["price_basis"], "subtotal")
+        self.assertEqual(rec["components"], ["ticket_fees", "dest_transfer"])
+        self.assertEqual(rec["amount_by_mode"], {"flight": 566, "train": 343})
+        self.assertIsNone(rec["lowest_total"])
+        self.assertIn("暂不能判定", rec["message"])
+        cost = next(q["cost"] for q in data["quotes"] if q["mode"] == "flight")
+        self.assertIsNone(cost["total"])
+        self.assertEqual(cost["missing"], ["origin_transfer"])
+        # A personal quote must not be mixed with a different starting point for rail.
+        data = quick.quick_search(dict(self.args, transfers={"PVG": {"cash": 10}}))
+        self.assertTrue(all(q["cost"]["total"] is None for q in data["quotes"]))
+        self.assertTrue(all(not q["cost"]["metro_anchors"] for q in data["quotes"]))
+
+    def test_no_stale_or_international_tax_and_no_incomplete_winner(self):
+        flight = self.priced_flight()
+        self.fuel.return_value = None
+        data = quick.quick_search(dict(self.args, kind="flight"))
+        self.assertEqual(data["quotes"][0]["cost"]["missing"], ["ticket_fees"])
+        self.assertIsNone(data["recommendation"]["lowest_total"])
+        self.fuel.return_value = fare_rules._FUEL
+        flight.update(to_stop="HKG")
+        data = quick.quick_search(dict(self.args, destination="香港", kind="flight"))
+        self.assertIsNone(data["quotes"][0]["cost"]["ticket_fees"])
+        flight.update(to_stop="PKX", departure="06:00", base_fare=1)
+        self.domestic.return_value["quotes"].append(dict(flight, id="day", departure="12:00", base_fare=330))
+        data = quick.quick_search(dict(self.args, preference="price"))
+        self.assertIn("D32", data["recommendation"]["pick"])
+        self.assertEqual(data["recommendation"]["lowest_by_mode"]["flight"], "day")
+
+    def test_reject_bad_costs_before_any_lookup(self):
+        for extra in ({"transfers": {"北京": {"cash": x}}} for x in (-1, True, float("inf"), float("nan"), 0.001, "5")):
+            with self.assertRaises(ValueError):
+                quick.quick_search(dict(self.args, **extra))
+        for extra in ({"included": 1}, {"included": False}, {"airport_fee": 50},
+                      {"included": True, "airport_fee": 50, "fuel_surcharge": 30},
+                      {"airport_fee": 0, "fuel_surcharge": -20}):
+            with self.assertRaises(ValueError):
+                quick.quick_search(dict(self.args, flight_fees={"CA1234": extra}))
+        self.weather.assert_not_called()
+        self.domestic.assert_not_called()
 
     def test_rain_gates_search_until_confirmed(self):
         self.weather.return_value["date_change_advisory"]["should_confirm_date"] = True

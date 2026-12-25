@@ -10,6 +10,7 @@ import re
 import time
 import urllib.parse
 import urllib.request
+from concurrent.futures import ThreadPoolExecutor
 from typing import Any
 
 from .deeplinks import CITY_META, generate_links
@@ -92,6 +93,42 @@ def _url(value: str) -> str:
     return value
 
 
+def _fare_detail(search_id: str, trip_id: str, quote: dict, start: str) -> dict:
+    """Match a single published flight and keep explicit full-party, fee-inclusive offers."""
+    try:
+        data = _call("flights_get_trip", searchId=search_id, tripId=trip_id, currencyCode="CNY", locale="zh")
+        leg = data["outbound"]
+        seg, = leg["segments"]
+        number = seg["flightNumber"]
+        dep, arr = (dt.datetime.fromisoformat(seg[k].replace("Z", "+00:00")) for k in ("departsAt", "arrivesAt"))
+        if (data["tripId"] != trip_id or data.get("inbound") or leg["stops"] != 0 or seg["transportType"] != "FLIGHT"
+                or (seg["from"], seg["to"]) != (quote["from_stop"], quote["to_stop"])
+                or dep.date().isoformat() != start or dep.strftime("%H:%M") != quote["departure"]
+                or arr.strftime("%H:%M") != quote["arrival"] or (arr.date() - dep.date()).days != quote["arrival_day_offset"]
+                or not re.fullmatch(r"[A-Z0-9]{2}\d{1,4}[A-Z]?", number)):
+            return quote
+        sellers = {}
+        for fare in data["fares"]:
+            price = fare.get("price") or {}
+            seller = fare.get("providerName")
+            if (price.get("includesFees") is not True or price.get("scope") != "party"
+                    or price.get("currency") != "CNY" or not _price(price.get("total"))
+                    or not isinstance(seller, str) or not 0 < len(seller.strip()) <= 80):
+                continue
+            if seller not in sellers or sellers[seller]["total"] > price["total"]:
+                sellers[seller] = {"seller": seller, "total": price["total"],
+                                   "refundable": fare.get("refundable") if type(fare.get("refundable")) is bool else None}
+        offers = sorted(sellers.values(), key=lambda x: x["total"])
+        if offers:
+            return {**quote, "number": number, "label": number + " " + quote["label"],
+                    "base_fare": offers[0]["total"], "hidden_cash_costs": {"ticket_fees": 0},
+                    "seller": offers[0]["seller"], "seller_offers": offers[:5], "seller_count": len(offers),
+                    "notes": f"{start} Wego 明确含费的单人报价，行李额及退改以销售方为准"}
+    except (OSError, http.client.HTTPException, ValueError, KeyError, TypeError, AttributeError, OverflowError):
+        pass
+    return quote
+
+
 def _flights(origin: str, dest: str, start: str, limit: int) -> tuple[dict, str, list]:
     src, dst = _city_code(origin), _city_code(dest)
     data = _search("flights_search", {"newSearch": {
@@ -103,6 +140,7 @@ def _flights(origin: str, dest: str, start: str, limit: int) -> tuple[dict, str,
         raise ValueError("Mismatched flight search")
     url = _url(search["resultUrl"])
     quotes = []
+    details = {}
     for trip in data["trips"]:
         price = trip.get("pricePerPerson")
         if trip.get("currencySymbol") != "CNY" or not _price(price) or len(trip["legs"]) != 1:
@@ -121,6 +159,15 @@ def _flights(origin: str, dest: str, start: str, limit: int) -> tuple[dict, str,
             "departure": dep, "arrival": arr, "arrival_day_offset": offset,
             "notes": f"{start} 单人直飞经济舱，起降时间为当地时间，行李额需复核",
         })
+        if trip.get("taxInclusive") is True:
+            quotes[-1]["hidden_cash_costs"] = {"ticket_fees": 0}
+        if data["status"] == "complete" and trip.get("tripId") and len(details) < 3:
+            details[len(quotes) - 1] = trip["tripId"]
+    if details:
+        with ThreadPoolExecutor(max_workers=3) as pool:
+            jobs = {i: pool.submit(_fare_detail, search["id"], tid, quotes[i], start) for i, tid in details.items()}
+            for i, job in jobs.items():
+                quotes[i] = job.result()
     return data, url, quotes
 
 

@@ -16,11 +16,12 @@ from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 from typing import Any
 
+from . import fliggy_top
 from .deeplinks import CITY_META, generate_links
 from .pricing import save_live_batches
 from .storage import load_trip, now_iso
 
-PROVIDERS = {"fliggy": "飞猪", "ctrip": "携程", "meituan": "美团"}
+PROVIDERS = {"fliggy": "飞猪", "fliggy_top": "飞猪京杭", "ctrip": "携程", "meituan": "美团"}
 SEARCH_FIELDS = {
     "kind": {"type": "string", "enum": ["flight", "train", "hotel"]},
     "origin": {"type": "string", "description": "Chinese city name, required for flights and trains"},
@@ -60,11 +61,12 @@ def domestic_status() -> dict:
     """Check local setup without calling any remote service or revealing credentials."""
     return {
         "fliggy": {"installed": bool(_command("fliggy")), "setup": "https://flyai.open.fliggy.com/"},
+        "fliggy_top": {"configured": fliggy_top.configured(), "setup": "https://open.fliggy.com/docs/api.htm?apiId=61643"},
         "ctrip": {"key_configured": bool(os.getenv("WENDAO_API_KEY") or os.getenv("TRIPAI_API_KEY")),
                   "setup": "https://www.ctrip.com/wendao/openclaw"},
         "meituan": {"installed": bool(_command("meituan")), "key_configured": bool(_meituan_token()),
                     "setup": "https://developer.meituan.com/zh/v2/dev/token"},
-        "xiaohongshu": {"mode": "search_links_and_shared_notes"},
+        "xiaohongshu": {"indexed_search": bool(os.getenv("TAVILY_API_KEY")), "mode": "public_index_or_shared_notes"},
     }
 
 
@@ -187,6 +189,12 @@ def _fliggy(kind: str, origin: str, dest: str, start: str, end: str, limit: int)
                      "base_fare": price, "departure": dep.strftime("%H:%M"), "arrival": arr.strftime("%H:%M"),
                      "arrival_day_offset": (arr.date() - dep.date()).days,
                      "main_leg_min": int((arr - dep).total_seconds() // 60), "url": url})
+        if flight:
+            for side, field in (("from", "depTerm"), ("to", "arrTerm")):
+                if re.fullmatch(r"T\d+", str(seg.get(field, ""))):
+                    rows[-1][side + "_terminal"] = seg[field]
+            if item.get("taxInclusive") is True:
+                rows[-1]["hidden_cash_costs"] = {"ticket_fees": 0}
     return rows, {"candidates": candidates[:limit], "trial": "体验模式" in (data.get("systemMessage") or "")}
 
 
@@ -199,14 +207,14 @@ def _ctrip_flights(text: str, origin: str, dest: str, start: str) -> list[dict]:
     rows = []
     for block in re.split(r"(?m)^#{1,6} ", text):
         link = re.search(r"\]\(<(https://m\.ctrip\.com/html5/flight/pages/middle\?[^<>\s]+)>\)", block)
-        shown = re.search(r"(?m)^- 价格：\*\*[¥￥]([\d.]+)\*\*\s*$", block)
+        shown = re.search(r"(?m)^- (价格|含税总价)：\*\*[¥￥]([\d.]+)\*\*\s*$", block)
         if not link or not shown:
             continue
         params = urllib.parse.parse_qs(urllib.parse.urlsplit(link[1]).query, keep_blank_values=True)
         check = {"ddate": start, "dcode": src[0], "acode": dst[0], "triptype": "1", "cabin": "ECONOMY"}
         if any(params.get(k) != [v] for k, v in check.items()) or any(len(v) != 1 for v in params.values()):
             continue
-        price = _amount(shown[1])
+        price = _amount(shown[2])
         number = params.get("dfltno", [""])[0]
         if not price or price != _amount(params.get("price", [""])[0]) or not re.fullmatch(r"[A-Z0-9]{2}\d{3,4}", number):
             continue
@@ -220,16 +228,20 @@ def _ctrip_flights(text: str, origin: str, dest: str, start: str) -> list[dict]:
         if not duration or not minutes or minutes != 60 * int(duration[1]) + int(duration[2] or 0):
             continue
         # Do not persist tracking fields, account data or unrelated query parameters.
-        check.update(dfltno=number, price=shown[1], regionType="DOMESTIC")
+        check.update(dfltno=number, price=shown[2], regionType="DOMESTIC")
         url = "https://m.ctrip.com/html5/flight/pages/middle?" + urllib.parse.urlencode(check)
         rows.append({"number": number, "label": f"{number} {a}→{b} {dep}–{arr} 经济舱",
                      "base_fare": price, "from_stop": a, "to_stop": b, "main_leg_min": minutes,
                      "departure": dep, "arrival": arr, "arrival_day_offset": int(arr < dep), "url": url})
+        if shown[1] == "含税总价":
+            rows[-1]["hidden_cash_costs"] = {"ticket_fees": 0}
     return rows
 
 
 def _query(provider: str, kind: str, origin: str, dest: str, start: str, end: str,
            adults: int, limit: int) -> tuple[list, dict]:
+    if provider == "fliggy_top":
+        return fliggy_top.search(origin, dest, start), {}
     if provider == "fliggy":
         return _fliggy(kind, origin, dest, start, end, limit)
     if kind == "hotel":
@@ -256,7 +268,7 @@ def domestic_search(
         providers = list(PROVIDERS)
     if (not isinstance(providers, list) or any(not isinstance(p, str) or p not in PROVIDERS for p in providers)
             or len(set(providers)) != len(providers)):
-        raise ValueError("请选择不重复的 fliggy、ctrip、meituan 来源。")
+        raise ValueError("请选择不重复的 fliggy、fliggy_top、ctrip、meituan 来源。")
     if kind not in ("flight", "train", "hotel") or type(limit) is not int or not 1 <= limit <= 20:
         raise ValueError("请选择机票、火车或酒店，每个平台返回 1 到 20 个候选。")
     if type(adults) is not int or adults not in (1, 2) or (kind != "hotel" and adults != 1):
@@ -289,7 +301,9 @@ def domestic_search(
                            lookup_stations=False)
     urls = links["hotels" if kind == "hotel" else "transport"]
     results, batches = {}, {}
-    with ThreadPoolExecutor(max_workers=3) as pool:
+    if kind != "flight":
+        providers = [p for p in providers if p != "fliggy_top"]
+    with ThreadPoolExecutor(max_workers=4) as pool:
         jobs = {p: pool.submit(_query, p, kind, origin, destination, start_date, end_date, adults, limit)
                 for p in providers}
         for p, job in jobs.items():
@@ -301,7 +315,7 @@ def domestic_search(
             except PermissionError:
                 results[p] = {"status": "authorization_required"}
                 continue
-            except (OSError, ValueError, KeyError, IndexError, AttributeError, TypeError, OverflowError, RecursionError,
+            except (OSError, RuntimeError, ValueError, KeyError, IndexError, AttributeError, TypeError, OverflowError, RecursionError,
                     http.client.HTTPException, subprocess.SubprocessError):
                 results[p] = {"status": "unavailable"}
                 continue
@@ -311,6 +325,10 @@ def domestic_search(
                 key = f"{p}:{kind}:{start_date}:{row['number']}:{row['from_stop']}:{row['to_stop']}:{row['departure']}"
                 row.update(id=key, source=source, platform=PROVIDERS[p], mode=kind, checked_at=now_iso(),
                            currency="CNY", notes="单人票面价，税费及行李额需核实" if kind == "flight" else "单人二等座")
+                if p == "fliggy_top":
+                    row["notes"] = "单人销售价，已取得机建燃油明细，行李额需核实"
+                elif row.get("hidden_cash_costs", {}).get("ticket_fees") == 0:
+                    row["notes"] = "单人含税报价，行李额需核实"
                 chosen.setdefault(key, row)
             if chosen:
                 batches[source] = list(chosen.values())[:limit]

@@ -102,7 +102,8 @@ WayGo 按需启动上述目录下的 `node_modules/12306-mcp/build/index.js`，�
 3. `baggage_fee`：廉价航空（春秋/九元/亚航等）托运行李额购买费
 4. `refund_change_buffer`：不可退改超低价票与可退改票的差价或选座费
 5. `extra_hotel_night`：因凌晨抵达/清晨起飞被迫多住半晚或 1 晚机场酒店的费用
-6. `seat_or_meal_fee` / `other_cash`：机建燃油费（如票面未含）、境外机场快线等
+6. `ticket_fees` 只填另付的机建、燃油等税费合计，确认已含填 0。
+7. `seat_or_meal_fee` 和 `other_cash` 记录选座、餐费或其他未计费用，避免重复计算税费和接驳。
 
 ### 优惠抵扣（`discounts`）
 - `member_discount`：携程黑钻/飞猪 88VIP/美团会员/航司与酒店常旅客权益减免

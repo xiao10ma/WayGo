@@ -40,7 +40,7 @@ class TravelQuoteTests(unittest.TestCase):
             "search": {"id": "F", "resultUrl": "https://www.wego.cn/flights", "legs": [{
                 "departureCityCode": "SHA", "arrivalCityCode": "BJS", "date": self.start,
             }]},
-            "trips": [{"pricePerPerson": 500, "currencySymbol": "CNY", "legs": [{
+            "trips": [{"pricePerPerson": 500, "taxInclusive": True, "currencySymbol": "CNY", "legs": [{
                 "departureAirportCode": "PVG", "arrivalAirportCode": "PKX", "durationMinutes": 145,
                 "departureTime": "22:00", "arrivalTime": "00:25", "dayOffset": 1, "stopsCount": 0,
                 "airlineName": "Example", "airlineCode": "XY",
@@ -145,7 +145,7 @@ class TravelQuoteTests(unittest.TestCase):
         result = compare_quotes(quotes, access)
         self.assertEqual(result["lowest_true_cash"]["true_cash_total"], 585)
         self.assertEqual(result["fastest_door_to_door"]["door_to_door_min"], 320)
-        self.assertNotIn("hidden_cash_costs", quotes[0])
+        self.assertEqual(quotes[0]["hidden_cash_costs"], {"ticket_fees": 0})
         del access["PVG"]["buffer_min"]
         self.assertIsNone(compare_quotes(quotes, access)["fastest_door_to_door"])
         access["PVG"]["cash"] = -1

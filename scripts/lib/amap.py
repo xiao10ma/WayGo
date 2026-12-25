@@ -86,7 +86,8 @@ def _safe_str(val: Any) -> str:
 # 1. POI Search & Verification
 # ---------------------------------------------------------------------------
 
-def _amap_poi_v5(keywords: str, city: str, types: str, limit: int, api_key: str) -> list[dict[str, Any]]:
+def _amap_poi_v5(keywords: str, city: str, types: str, limit: int, api_key: str,
+                 *, around: dict | None = None) -> list[dict[str, Any]]:
     params: dict[str, Any] = {
         "key": api_key,
         "keywords": keywords,
@@ -99,7 +100,11 @@ def _amap_poi_v5(keywords: str, city: str, types: str, limit: int, api_key: str)
     if types:
         params["types"] = types
 
-    url = f"https://restapi.amap.com/v5/place/text?{urllib.parse.urlencode(params)}"
+    endpoint = "text"
+    if around is not None:
+        endpoint = "around"
+        params.update(location=f"{around['lng']:.6f},{around['lat']:.6f}", radius=2000, sortrule="distance")
+    url = f"https://restapi.amap.com/v5/place/{endpoint}?{urllib.parse.urlencode(params)}"
     data = _http_json(url)
     if str(data.get("status")) != "1":
         raise RuntimeError(data.get("info") or "Amap v5 place/text failed")
@@ -130,6 +135,7 @@ def _amap_poi_v5(keywords: str, city: str, types: str, limit: int, api_key: str)
                 "open_time_week": _safe_str(biz.get("opentime_week")),
                 "tel": _safe_str(biz.get("tel")),
                 "source": "amap_v5",
+                "distance_m": _safe_float(p.get("distance")),
             }
         )
     return results
@@ -184,7 +190,7 @@ def _amap_poi_v3(keywords: str, city: str, types: str, limit: int, api_key: str)
     return results
 
 
-def _fallback_poi_osm(keywords: str, city: str, limit: int) -> list[dict[str, Any]]:
+def _fallback_poi_osm(keywords: str, city: str, limit: int, *, photon_only: bool = False) -> list[dict[str, Any]]:
     q = f"{city} {keywords}".strip() if (city and city not in keywords) else keywords
     params = urllib.parse.urlencode({"q": q, "limit": max(1, min(int(limit), 10))})
     results: list[dict[str, Any]] = []
@@ -219,7 +225,7 @@ def _fallback_poi_osm(keywords: str, city: str, limit: int) -> list[dict[str, An
     except (urllib.error.URLError, TimeoutError, ValueError, KeyError, OSError):
         pass
 
-    if not results:
+    if not results and not photon_only:
         cache = _load_geo_cache()
         geo = geocode_place(keywords, city=city, scope="domestic", amap_key="", cache=cache)
         if geo:
@@ -400,7 +406,8 @@ def _amap_driving(orig: dict[str, Any], dest: dict[str, Any], api_key: str) -> d
     }
 
 
-def _amap_transit(orig: dict[str, Any], dest: dict[str, Any], city: str, dest_city: str, api_key: str) -> dict[str, Any] | None:
+def _amap_transit(orig: dict[str, Any], dest: dict[str, Any], city: str, dest_city: str, api_key: str,
+                  *, date: str = "", time: str = "") -> dict[str, Any] | None:
     params: dict[str, Any] = {
         "key": api_key,
         "origin": f"{orig['lng']:.6f},{orig['lat']:.6f}",
@@ -408,6 +415,8 @@ def _amap_transit(orig: dict[str, Any], dest: dict[str, Any], city: str, dest_ci
         "city": city or dest_city or "北京",
         "strategy": "0",
     }
+    if date and time:
+        params.update(date=date, time=time)
     if dest_city:
         params["cityd"] = dest_city
     data = _http_json(f"https://restapi.amap.com/v3/direction/transit/integrated?{urllib.parse.urlencode(params)}")

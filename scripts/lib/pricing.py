@@ -116,9 +116,9 @@ def _with_transfers(quote: dict[str, Any], transfers: dict[str, Any]) -> dict[st
 
 def evaluate_quote(quote: dict[str, Any], transfers: dict[str, Any] | None = None) -> dict[str, Any]:
     """Compute true landed cash cost and independent door-to-door duration."""
-    domestic_flight = quote.get("source") in ("fliggy/flight", "ctrip/flight")
-    live_fare = domestic_flight or quote.get("source") in (
-        "12306_live", "12306-mcp/get-tickets", "wego/flight", "fliggy/train"
+    flight = quote.get("source") in ("fliggy/flight", "fliggy_top/flight", "ctrip/flight", "wego/flight")
+    live_fare = flight or quote.get("source") in (
+        "12306_live", "12306-mcp/get-tickets", "fliggy/train"
     )
     if live_fare:
         quote = _with_transfers(quote, transfers or {})
@@ -135,7 +135,7 @@ def evaluate_quote(quote: dict[str, Any], transfers: dict[str, Any] | None = Non
     discount_total = round(sum(discount_breakdown.values()), 2)
 
     true_cash_total = round(max(0.0, base_fare + hidden_total - discount_total), 2)
-    missing_fees = domestic_flight and hidden_raw.get("ticket_fees") in (None, "")
+    missing_fees = flight and hidden_raw.get("ticket_fees") in (None, "")
     if missing_fees or (live_fare and any(hidden_raw.get(k) in (None, "") for k in ("origin_transfer", "dest_transfer"))):
         true_cash_total = None
 

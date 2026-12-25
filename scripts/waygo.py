@@ -814,7 +814,12 @@ def build_parser() -> argparse.ArgumentParser:
     s_links.add_argument("--adults", type=int, default=1)
     s_links.set_defaults(func=cmd_links)
 
-    quick = sub.add_parser("quick", help="免配置查天气、余票和机票，按票面价或在途时间推荐")
+    quick = sub.add_parser("quick", help="免配置查天气、余票和机票，比较含接驳和机建燃油的总价或耗时")
+    quick.add_argument("--guide-topic")
+    quick.add_argument("--depth", choices=QUICK_FIELDS["depth"]["enum"])
+    quick.add_argument("--origin-place")
+    quick.add_argument("--destination-place")
+    quick.add_argument("--transfer-mode", choices=QUICK_FIELDS["transfer_mode"]["enum"])
     quick.add_argument("--origin")
     quick.add_argument("--destination", required=True)
     quick.add_argument("--start", dest="start_date", required=True)
@@ -823,6 +828,8 @@ def build_parser() -> argparse.ArgumentParser:
     quick.add_argument("--preference", choices=QUICK_FIELDS["preference"]["enum"])
     quick.add_argument("--adults", type=int, choices=[1, 2])
     quick.add_argument("--keep-dates", action="store_true", help="用户已确认保留有降雨风险的日期")
+    quick.add_argument("--transfers", type=json.loads, help="按车站或机场代码提供单人接驳费用 JSON")
+    quick.add_argument("--flight-fees", type=json.loads, help="按报价 ID 或航班号提供已核实的机建燃油 JSON")
     quick.set_defaults(func=cmd_quick)
 
     domestic = sub.add_parser("domestic", help="查询国内平台，分开返回可比票价和待核候选")

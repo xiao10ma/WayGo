@@ -73,7 +73,7 @@ def build_openapi_spec(server_url: str = "https://your-waygo-host.example.com", 
         "security": [{"BearerAuth": []}],
         "paths": {
             "/api/quick": _search_schema(
-                "quickTravelSearch", "Compare direct trains and flights in chat. Check status for weather confirmation.",
+                "quickTravelSearch", "Compare ticket, tax and transfer prices. Use guide_topic for POIs and notes. Check weather status first.",
                 QUICK_FIELDS, ["destination", "start_date"],
             ),
             "/api/domestic": _search_schema(
