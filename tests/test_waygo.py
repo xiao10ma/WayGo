@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import datetime as dt
 import json
 import os
 import subprocess
@@ -15,22 +16,35 @@ SKILL_ROOT = Path(__file__).resolve().parent.parent
 SCRIPTS_DIR = SKILL_ROOT / "scripts"
 sys.path.insert(0, str(SCRIPTS_DIR))
 
+from lib import amap, feishu_auth, rail12306
 from lib.deeplinks import generate_links
 from lib.feishu import (
     FeishuClient,
+    build_doc_lines,
     build_sync_plan,
     cleanup_feishu_calendar,
     send_map_image_to_feishu,
     send_map_images_to_feishu,
     sync_trip_to_feishu,
 )
-from lib import feishu_auth
-from lib.ledger import settle_expenses, tally_votes
+from lib.itinerary import patch_itinerary
 from lib.pricing import compare_offpeak_windows, compare_quotes, diff_price_snapshots, render_comparison_markdown
 from lib.reminders import generate_packing_checklist, generate_reminders
-from lib.routemap import detect_backtracking, render_route_map, wgs84_to_gcj02
-from lib.storage import add_trip_review, create_trip, load_config, load_profile, load_trip, save_trip, update_profile
+from lib.routemap import detect_backtracking, render_route_map, render_trip_route_map, wgs84_to_gcj02
+from lib.storage import (
+    add_trip_review,
+    create_trip,
+    format_item_time,
+    load_config,
+    load_profile,
+    load_trip,
+    normalize_planning_style,
+    save_trip,
+    update_profile,
+    update_trip,
+)
 from lib.weather import evaluate_date_change_options, evaluate_plan_b, fetch_weather
+from lib import wizard
 import http_bridge
 import mcp_server
 
@@ -245,33 +259,264 @@ class WayGoTestSuite(unittest.TestCase):
         self.assertIn("玩法装备", cl)
         self.assertTrue(any("护照" in x["item"] for x in cl["证件与金融"]))
 
-    def test_voting_and_minimum_transfer_aa_settlement(self) -> None:
-        votes = tally_votes(
-            [
-                {"name": "宽窄巷子", "category": "spot", "votes": {"Alice": 1, "Bob": -1}},
-                {"name": "人民公园喝茶", "category": "spot", "votes": {"Alice": 2, "Bob": 1, "Carol": 1}},
-            ]
-        )
-        self.assertEqual(votes[0]["name"], "人民公园喝茶")
-        self.assertTrue(votes[0]["consensus"])
-        self.assertFalse(votes[1]["consensus"])
+    def test_12306_parsing_filtering_presale_and_quotes_merge(self) -> None:
+        # 1. Verify yp_info_new chunk price decoding including standing (>= 3000)
+        prices = rail12306.parse_12306_price_chunks("O007300021M0117000159023300004O007303012")
+        self.assertEqual(prices["ze"], 73.0)
+        self.assertEqual(prices["zy"], 117.0)
+        self.assertEqual(prices["swz"], 233.0)
+        self.assertEqual(prices["wz"], 73.0)
 
-        settlement = settle_expenses(
-            expenses=[
-                {"title": "酒店", "category": "hotel", "payer": "Alice", "amount": 900, "participants": ["Alice", "Bob", "Carol"]},
-                {"title": "火锅", "category": "food", "payer": "Bob", "amount": 300, "participants": ["Alice", "Bob", "Carol"]},
+        # 2. Verify beyond 15-day pre-sale window graceful guidance
+        far_date = (dt.date.today() + dt.timedelta(days=25)).isoformat()
+        beyond = rail12306.query_12306_trains("上海", "杭州", far_date)
+        self.assertFalse(beyond["ok"])
+        self.assertEqual(beyond["reason"], "beyond_presale_window")
+        self.assertIn("presale_release_date", beyond)
+        self.assertIn("12306.cn", beyond["deep_link"])
+
+        # 3. Verify live query parsing, filtering, sorting, quote conversion & non-destructive trip merge
+        near_date = (dt.date.today() + dt.timedelta(days=2)).isoformat()
+
+        def _make_row(code: str, fcode: str, tcode: str, dep: str, arr: str, dur: str, ze: str, zy: str, yz: str, yp: str) -> str:
+            cols = [""] * 40
+            cols[3] = code
+            cols[6] = fcode
+            cols[7] = tcode
+            cols[8] = dep
+            cols[9] = arr
+            cols[10] = dur
+            cols[11] = "Y"
+            cols[29] = yz
+            cols[30] = ze
+            cols[31] = zy
+            cols[39] = yp
+            return "|".join(cols)
+
+        mock_resp = {
+            "data": {
+                "map": {"AOH": "上海虹桥", "SNH": "上海南", "HGH": "杭州东", "HZH": "杭州"},
+                "result": [
+                    _make_row("G7501", "AOH", "HGH", "08:00", "08:48", "00:48", "有", "有", "", "O007300021M011700015"),
+                    _make_row("D5481", "SNH", "HZH", "09:15", "10:55", "01:40", "12", "有", "", "O004900012M007700020"),
+                    _make_row("K1805", "SNH", "HZH", "14:00", "16:20", "02:20", "", "", "有", "1002450050"),
+                    _make_row("G7599", "AOH", "HGH", "21:30", "22:25", "00:55", "无", "无", "", "O007300000M011700000"),
+                ],
+            }
+        }
+        with mock.patch.object(rail12306, "_fetch_raw_12306", return_value=mock_resp):
+            res = rail12306.query_12306_trains(
+                "上海",
+                "杭州",
+                near_date,
+                train_types=["G", "D"],
+                only_available=True,
+                sort_by="duration",
+                to_quotes=True,
+            )
+            self.assertTrue(res["ok"])
+            self.assertEqual(res["summary"]["total_trains"], 4)
+            self.assertEqual(res["summary"]["filtered_trains"], 2)
+            self.assertEqual(res["trains"][0]["train_code"], "G7501")
+            self.assertEqual(res["trains"][0]["preferred_price"], 73.0)
+            self.assertEqual(res["trains"][1]["train_code"], "D5481")
+            self.assertEqual(res["trains"][1]["preferred_price"], 49.0)
+            self.assertEqual(len(res["compare_quotes"]), 2)
+
+            # Verify quote merge preserves existing flight quotes
+            trip = create_trip("沪杭测试", "上海", "杭州", near_date, near_date, trip_id="sh-hz")
+            trip["price_quotes"] = [{"id": "flight-1", "label": "航班A", "mode": "flight", "base_fare": 500}]
+            merged = rail12306.merge_quotes_into_trip(trip, res["compare_quotes"])
+            self.assertEqual(len(merged), 3)
+            self.assertEqual(merged[0]["id"], "flight-1")
+            # Re-merging updates by id rather than duplicating
+            merged2 = rail12306.merge_quotes_into_trip(trip, res["compare_quotes"])
+            self.assertEqual(len(merged2), 3)
+
+    def test_amap_poi_and_route_with_key_and_zero_key_fallback(self) -> None:
+        # 1. With AMAP_API_KEY: full POI verification + multi-modal transit/driving/walking
+        mock_v5_poi = {
+            "status": "1",
+            "pois": [
+                {
+                    "id": "B001",
+                    "name": "白塔桥饭店",
+                    "type": "餐饮服务;中餐厅",
+                    "address": "紫阳街376号",
+                    "cityname": "台州市",
+                    "adname": "临海市",
+                    "location": "121.1234,28.8476",
+                    "business": {
+                        "business_area": "古城",
+                        "rating": "4.7",
+                        "cost": "78",
+                        "opentime_today": "10:30-20:30",
+                        "opentime_week": "周一至周日 10:30-20:30",
+                        "tel": "0576-85110000",
+                    },
+                }
             ],
-            travelers=["Alice", "Bob", "Carol"],
-            budget_cny=2000,
+        }
+        with mock.patch.object(amap, "_http_json", return_value=mock_v5_poi):
+            poi_res = amap.search_poi("白塔桥饭店", city="临海", amap_key="test_amap_key")
+        self.assertTrue(poi_res["ok"])
+        self.assertEqual(poi_res["source"], "amap_v5")
+        self.assertFalse(poi_res["degraded"])
+        self.assertEqual(poi_res["pois"][0]["rating"], 4.7)
+        self.assertEqual(poi_res["pois"][0]["avg_cost_cny"], 78.0)
+        self.assertEqual(poi_res["pois"][0]["open_time_today"], "10:30-20:30")
+
+        # Mocked multi-modal Amap route
+        def _fake_route_http(url: str, timeout: int = 8) -> dict:
+            if "/direction/walking" in url:
+                return {"status": "1", "route": {"paths": [{"distance": "1200", "cost": {"duration": "960"}}]}}
+            if "/direction/driving" in url:
+                return {"status": "1", "route": {"taxi_cost": "38", "paths": [{"distance": "12500", "cost": {"duration": "1500", "tolls": "0"}}]}}
+            if "/direction/transit/integrated" in url:
+                return {
+                    "status": "1",
+                    "route": {
+                        "taxi_cost": "38",
+                        "transits": [
+                            {
+                                "distance": "14000",
+                                "duration": "2100",
+                                "walking_distance": "450",
+                                "cost": "5",
+                                "segments": [{"bus": {"buslines": [{"name": "地铁2号线(虹桥火车站--浦东国际机场)"}]}}],
+                            }
+                        ],
+                    },
+                }
+            return {}
+
+        with mock.patch.object(amap, "_http_json", side_effect=_fake_route_http):
+            route_res = amap.estimate_route("121.320,31.194", "121.473,31.230", city="上海", mode="all", amap_key="test_amap_key")
+        self.assertTrue(route_res["ok"])
+        self.assertFalse(route_res["degraded"])
+        self.assertEqual(route_res["modes"]["driving"]["taxi_cost_cny"], 38.0)
+        self.assertEqual(route_res["modes"]["transit"]["cost_cny"], 5.0)
+        self.assertEqual(route_res["modes"]["transit"]["duration_min"], 35)
+        self.assertIn("地铁2号线", route_res["modes"]["transit"]["lines"][0])
+
+        # 2. Without AMAP_API_KEY: graceful zero-key degradation + upgrade hint
+        fake_photon = {
+            "features": [
+                {
+                    "properties": {"osm_id": 99, "name": "外滩", "city": "上海", "osm_value": "attraction"},
+                    "geometry": {"coordinates": [121.4903, 31.2400]},
+                }
+            ]
+        }
+        with (
+            mock.patch.dict(os.environ, {}, clear=False),
+            mock.patch.object(amap, "_http_json", return_value=fake_photon),
+        ):
+            os.environ.pop("AMAP_API_KEY", None)
+            fb_poi = amap.search_poi("外滩", city="上海")
+            self.assertTrue(fb_poi["ok"])
+            self.assertTrue(fb_poi["degraded"])
+            self.assertIn("AMAP_API_KEY", fb_poi["upgrade_hint"])
+
+        with (
+            mock.patch.dict(os.environ, {}, clear=False),
+            mock.patch.object(amap, "_fetch_osrm_leg", return_value={"distance_km": 2.1, "duration_min": 8, "mode": "driving", "points": [], "source": "osrm"}),
+        ):
+            os.environ.pop("AMAP_API_KEY", None)
+            fb_route = amap.estimate_route("121.470,31.230", "121.490,31.240", city="上海", mode="all")
+            self.assertTrue(fb_route["ok"])
+            self.assertTrue(fb_route["degraded"])
+            self.assertTrue(fb_route["modes"]["driving"]["available"])
+            self.assertFalse(fb_route["modes"]["transit"]["available"])
+            self.assertTrue(fb_route["modes"]["transit"]["requires_amap_key"])
+            self.assertIn("AMAP_API_KEY", fb_route["upgrade_hint"])
+
+    def test_incremental_itinerary_patch_and_plan_b_switch(self) -> None:
+        trip = create_trip("临海慢游", "上海", "临海", "2026-12-28", "2026-12-29", trip_id="lh-inc")
+        trip["reminders"] = generate_reminders(trip)
+
+        # 1. Import assigns stable item_ids
+        imp = patch_itinerary(
+            trip,
+            "import",
+            itinerary=[
+                {
+                    "date": "2026-12-28",
+                    "theme": "古城日落",
+                    "plan_b": "临海市博物馆 + 老茶馆",
+                    "items": [
+                        {"time": "13:00", "type": "station", "title": "抵达临海站", "place": "临海站"},
+                        {"time": "13:30", "type": "hotel", "title": "古城酒店放行李", "place": "紫阳街"},
+                        {"time": "15:00", "type": "spot", "title": "台州府城墙", "place": "揽胜门"},
+                    ],
+                },
+                {
+                    "date": "2026-12-29",
+                    "theme": "东湖返程",
+                    "items": [{"time": "10:00", "type": "spot", "title": "东湖公园", "place": "临海东湖"}],
+                },
+            ],
         )
-        self.assertEqual(settlement["total_spend"], 1200.0)
-        self.assertEqual(settlement["budget_remaining"], 800.0)
-        self.assertEqual(settlement["per_person"]["Alice"]["net_balance"], 500.0)
-        self.assertEqual(settlement["per_person"]["Bob"]["net_balance"], -100.0)
-        self.assertEqual(settlement["per_person"]["Carol"]["net_balance"], -400.0)
-        self.assertEqual(len(settlement["transfers"]), 2)
-        total_transferred = sum(t["amount"] for t in settlement["transfers"])
-        self.assertEqual(total_transferred, 500.0)
+        self.assertTrue(imp["ok"])
+        self.assertEqual(imp["total_days"], 2)
+        self.assertIn("reminders", imp["stale_hints"])
+        wall_id = trip["itinerary"][0]["items"][2]["item_id"]
+        self.assertTrue(wall_id.startswith("d1-"))
+
+        # 2. Add item at specific position
+        added = patch_itinerary(
+            trip,
+            "add_item",
+            day_index=1,
+            position=4,
+            item={"time": "17:30", "type": "food", "title": "白塔桥饭店", "place": "白塔桥饭店"},
+        )
+        dinner_id = added["affected_item"]["item_id"]
+        self.assertEqual(len(trip["itinerary"][0]["items"]), 4)
+
+        # 3. Update item by stable item_id
+        upd = patch_itinerary(trip, "update_item", day_index=1, item_id=dinner_id, patch={"time": "18:00", "note": "提前半小时取号"})
+        self.assertEqual(upd["affected_item"]["time"], "18:00")
+        self.assertEqual(upd["affected_item"]["note"], "提前半小时取号")
+
+        # 4. Move item across days (move 东湖公园 from Day 2 -> Day 1 position 3)
+        moved = patch_itinerary(trip, "move_item", day_index=2, title="东湖公园", target_day_index=1, target_position=3)
+        self.assertEqual(moved["day_index"], 1)
+        self.assertEqual(trip["itinerary"][0]["items"][2]["title"], "东湖公园")
+        self.assertEqual(len(trip["itinerary"][1]["items"]), 0)
+
+        # 5. Remove item by 1-based item_index (backward-compatible)
+        removed = patch_itinerary(trip, "remove_item", day_index=1, item_index=3)
+        self.assertEqual(removed["affected_item"]["title"], "东湖公园")
+
+        # 6. Switch Day 1 to rainy-day Plan B (preserves station & hotel anchors!)
+        sw = patch_itinerary(
+            trip,
+            "switch_plan_b",
+            day_index=1,
+            plan_b_items=[
+                {"time": "14:30", "type": "spot", "title": "临海市博物馆", "place": "临海市博物馆"},
+                {"time": "17:00", "type": "food", "title": "古城室内老茶馆", "place": "紫阳街"},
+            ],
+        )
+        self.assertEqual(sw["day"]["active_plan"], "plan_b")
+        titles = [it["title"] for it in sw["day"]["items"]]
+        self.assertEqual(titles, ["抵达临海站", "古城酒店放行李", "临海市博物馆", "古城室内老茶馆"])
+
+        # 7. Restore Plan A cleanly
+        restored = patch_itinerary(trip, "switch_plan_b", day_index=1, restore_plan_a=True)
+        self.assertEqual(restored["day"]["active_plan"], "plan_a")
+        self.assertEqual([it["title"] for it in restored["day"]["items"]], ["抵达临海站", "古城酒店放行李", "台州府城墙", "白塔桥饭店"])
+
+        # 8. Replace Day 2
+        rep = patch_itinerary(
+            trip,
+            "replace_day",
+            day_index=2,
+            day_data={"theme": "慢逛返程", "items": [{"time": "14:00", "type": "station", "title": "临海站返程"}]},
+        )
+        self.assertEqual(rep["day"]["date"], "2026-12-29")
+        self.assertEqual(rep["day"]["items"][0]["title"], "临海站返程")
 
     def test_feishu_dry_run_and_idempotent_mock_sync(self) -> None:
         trip = create_trip("测试行程", "北京", "西安", "2026-06-01", "2026-06-03", trip_id="bj-xa")
@@ -289,7 +534,7 @@ class WayGoTestSuite(unittest.TestCase):
             mock.patch.object(FeishuClient, "create_document", return_value=("doc_1", "https://feishu.cn/docx/doc_1")),
             mock.patch.object(FeishuClient, "append_doc_paragraphs", return_value=None),
             mock.patch.object(FeishuClient, "create_bitable_app", return_value=("app_1", "https://feishu.cn/base/app_1")),
-            mock.patch.object(FeishuClient, "create_bitable_table", side_effect=["tbl_1", "tbl_2", "tbl_3"]),
+            mock.patch.object(FeishuClient, "create_bitable_table", side_effect=["tbl_1", "tbl_2"]),
             mock.patch.object(FeishuClient, "add_bitable_records", return_value=0),
             mock.patch.object(FeishuClient, "send_card", return_value={"message_id": "msg_1"}),
             mock.patch.object(FeishuClient, "delete_calendar_event", return_value=None) as m_del,
@@ -320,6 +565,39 @@ class WayGoTestSuite(unittest.TestCase):
         self.assertIn("waygo_compare_quotes", names)
         self.assertIn("waygo_monitor_trip", names)
         self.assertIn("waygo_feishu_sync", names)
+        self.assertIn("waygo_trip_get", names)
+        self.assertIn("waygo_trip_itinerary_patch", names)
+        self.assertIn("waygo_12306_query", names)
+        self.assertIn("waygo_amap_poi", names)
+        self.assertIn("waygo_amap_route", names)
+        self.assertNotIn("waygo_settle_expenses", names)
+        self.assertNotIn("waygo_tally_votes", names)
+
+        # Verify MCP trip_create -> trip_itinerary_patch -> trip_get flow
+        create_trip("MCP测试", "上海", "杭州", "2026-05-01", "2026-05-02", trip_id="mcp-t1")
+        patch_resp = mcp_server.handle_rpc(
+            {
+                "jsonrpc": "2.0",
+                "id": 21,
+                "method": "tools/call",
+                "params": {
+                    "name": "waygo_trip_itinerary_patch",
+                    "arguments": {
+                        "trip_id": "mcp-t1",
+                        "operation": "add_item",
+                        "day_index": 1,
+                        "item": {"time": "10:00", "type": "spot", "title": "西湖断桥"},
+                    },
+                },
+            }
+        )
+        self.assertFalse(patch_resp["result"]["isError"])
+        get_resp = mcp_server.handle_rpc(
+            {"jsonrpc": "2.0", "id": 22, "method": "tools/call", "params": {"name": "waygo_trip_get", "arguments": {"trip_id": "mcp-t1"}}}
+        )
+        self.assertFalse(get_resp["result"]["isError"])
+        trip_data = json.loads(get_resp["result"]["content"][0]["text"])
+        self.assertEqual(trip_data["itinerary"][0]["items"][0]["title"], "西湖断桥")
 
         call_resp = mcp_server.handle_rpc(
             {
@@ -340,6 +618,13 @@ class WayGoTestSuite(unittest.TestCase):
         self.assertEqual(spec["openapi"], "3.0.3")
         self.assertIn("/api/monitor", spec["paths"])
         self.assertIn("/api/compare", spec["paths"])
+        self.assertIn("/api/12306/query", spec["paths"])
+        self.assertIn("/api/amap/poi", spec["paths"])
+        self.assertIn("/api/amap/route", spec["paths"])
+        self.assertIn("/api/trip/get", spec["paths"])
+        self.assertIn("/api/trip/itinerary/patch", spec["paths"])
+        self.assertNotIn("/api/settle", spec["paths"])
+        self.assertEqual(http_bridge.handle_api_post("/api/trip/get", {"trip_id": "mcp-t1"})["trip_id"], "mcp-t1")
 
         # Bridge refuses non-loopback bind without WAYGO_BRIDGE_TOKEN
         with mock.patch.dict(os.environ, {}, clear=False):
@@ -371,6 +656,15 @@ class WayGoTestSuite(unittest.TestCase):
             check=True,
         )
         self.assertEqual(json.loads(r2b.stdout)["start_date"], "2026-05-12")
+
+        r2c = subprocess.run(
+            cli + ["trip", "patch-itinerary", "--trip", "hz-xm", "--op", "add_item", "--day", "1", "--json", '{"time":"14:00","type":"spot","title":"鼓浪屿"}'],
+            env=env,
+            capture_output=True,
+            text=True,
+            check=True,
+        )
+        self.assertEqual(json.loads(r2c.stdout)["affected_item"]["title"], "鼓浪屿")
 
         r3 = subprocess.run(cli + ["reminders", "--trip", "hz-xm", "--save"], env=env, capture_output=True, text=True, check=True)
         self.assertGreater(json.loads(r3.stdout)["count"], 0)
@@ -499,6 +793,152 @@ class WayGoTestSuite(unittest.TestCase):
             self.assertEqual(len(live["sent"]), 2)
             self.assertEqual(m_up.call_count, 2)
             self.assertEqual(m_send.call_count, 2)
+
+    def test_mbti_planning_style_inheritance_formatting_map_and_feishu_doc(self) -> None:
+        # 1. Default profile style is 'flexible' (also covers legacy profiles without the key)
+        self.assertEqual(load_profile()["planning_style"], "flexible")
+        self.assertEqual(normalize_planning_style("J人"), "j")
+        self.assertEqual(normalize_planning_style("混合型"), "flexible")
+        self.assertEqual(normalize_planning_style("P人"), "p")
+        with self.assertRaises(ValueError):
+            normalize_planning_style("unknown")
+
+        # 2. Profile default propagates to new trips and supports per-trip override
+        update_profile({"home_city": "上海", "planning_style": "p"})
+        self.assertEqual(load_profile()["planning_style"], "p")
+
+        trip_p = create_trip("上海→临海", "上海", "临海", "2026-12-28", "2026-12-28", trip_id="style-p")
+        self.assertEqual(trip_p["planning_style"], "p")
+
+        trip_j = create_trip(
+            "上海→临海(J)",
+            "上海",
+            "临海",
+            "2026-12-28",
+            "2026-12-28",
+            trip_id="style-j",
+            planning_style="j",
+        )
+        self.assertEqual(trip_j["planning_style"], "j")
+
+        # 3. Time formatting rules: J (exact), flexible (coarse soft + exact hard), P (hidden soft + exact hard)
+        soft_spot = {"time": "14:40", "type": "spot", "title": "台州府城墙"}
+        soft_food = {"time": "18:00", "type": "food", "title": "白塔桥饭店"}
+        soft_hotel = {"time": "13:25", "type": "hotel", "title": "紫阳街酒店"}
+        coarse_spot = {"time": "上午", "type": "spot", "title": "东湖公园"}
+        hard_train = {"time": "10:30", "type": "station", "title": "上海虹桥站"}
+        hard_reserved = {
+            "time": "15:00",
+            "type": "spot",
+            "title": "临海市博物馆",
+            "reservation": {"advance_days": 3, "release_time": "20:00"},
+        }
+        hard_omakase = {"time": "19:00", "type": "food", "title": "预约制日料", "hard_time": True}
+        soft_override_station = {"time": "13:00", "type": "station", "title": "到达站", "hard_time": False}
+
+        self.assertEqual(format_item_time(soft_spot, "j"), "14:40")
+        self.assertEqual(format_item_time(soft_spot, "flexible"), "下午")
+        self.assertEqual(format_item_time(soft_spot, "p"), "")
+
+        self.assertEqual(format_item_time(soft_food, "flexible"), "傍晚")
+        self.assertEqual(format_item_time(soft_food, "p"), "")
+        self.assertEqual(format_item_time(soft_hotel, "flexible"), "中午")
+        self.assertEqual(format_item_time(soft_hotel, "p"), "")
+        self.assertEqual(format_item_time(coarse_spot, "flexible"), "上午")
+        self.assertEqual(format_item_time(coarse_spot, "p"), "")
+
+        for item, expected in (
+            (hard_train, "10:30"),
+            (hard_reserved, "15:00"),
+            (hard_omakase, "19:00"),
+        ):
+            self.assertEqual(format_item_time(item, "j"), expected)
+            self.assertEqual(format_item_time(item, "flexible"), expected)
+            self.assertEqual(format_item_time(item, "p"), expected)
+        self.assertEqual(format_item_time(soft_override_station, "p"), "")
+
+        # 4. Non-destructive route map & Feishu doc rendering across P -> flexible -> J
+        trip_p["itinerary"] = [
+            {
+                "date": "2026-12-28",
+                "theme": "古城漫游",
+                "plan_b": "临海市博物馆",
+                "items": [
+                    {"time": "10:30", "type": "station", "title": "临海站", "lat": 28.875, "lng": 121.028, "note": "高铁抵达"},
+                    {"time": "13:25", "type": "hotel", "title": "紫阳街酒店", "lat": 28.847, "lng": 121.122, "note": "放行李"},
+                    {"time": "14:40", "type": "spot", "title": "台州府城墙", "lat": 28.852, "lng": 121.115, "note": "17:00停止入园"},
+                    {
+                        "time": "16:00",
+                        "type": "spot",
+                        "title": "临海市博物馆",
+                        "lat": 28.841,
+                        "lng": 121.147,
+                        "reservation": {"advance_days": 3, "release_time": "20:00"},
+                        "note": "周一闭馆",
+                    },
+                    {"time": "18:00", "type": "food", "title": "白塔桥饭店", "lat": 28.849, "lng": 121.125, "note": "顺路吃晚饭"},
+                ],
+            }
+        ]
+        save_trip(trip_p)
+
+        with mock.patch("lib.routemap.capture_html_screenshot", return_value=(False, "test_mock")):
+            map_p = render_trip_route_map(trip_p, allow_network_geocode=False, render_png=True)
+            map_flex = render_trip_route_map(trip_p, allow_network_geocode=False, render_png=True, planning_style="flexible")
+            map_j = render_trip_route_map(trip_p, allow_network_geocode=False, render_png=True, planning_style="j")
+
+        self.assertEqual([s["time"] for s in map_p["stops"]], ["10:30", "", "", "16:00", ""])
+        self.assertEqual([s["time"] for s in map_flex["stops"]], ["10:30", "中午", "下午", "16:00", "傍晚"])
+        self.assertEqual([s["time"] for s in map_j["stops"]], ["10:30", "13:25", "14:40", "16:00", "18:00"])
+        # Raw trip itinerary remains untouched (non-destructive)
+        self.assertEqual(trip_p["itinerary"][0]["items"][2]["time"], "14:40")
+
+        # Feishu Cloud Doc reflects P / flexible / J silently without J/P badge text
+        doc_p = "\n".join(build_doc_lines(trip_p))
+        self.assertIn("1. 10:30 临海站（高铁抵达）", doc_p)
+        self.assertIn("3. 台州府城墙（17:00停止入园）", doc_p)
+        self.assertIn("4. 16:00 临海市博物馆（周一闭馆）", doc_p)
+        self.assertNotIn("14:40", doc_p)
+        self.assertNotIn("P人随性版", doc_p)
+
+        update_trip("style-p", {"planning_style": "flexible"})
+        doc_flex = "\n".join(build_doc_lines(load_trip("style-p")))
+        self.assertIn("- 10:30 临海站（高铁抵达）", doc_flex)
+        self.assertIn("- 下午 台州府城墙（17:00停止入园）", doc_flex)
+        self.assertIn("- 16:00 临海市博物馆（周一闭馆）", doc_flex)
+        self.assertIn("- 傍晚 白塔桥饭店（顺路吃晚饭）", doc_flex)
+
+        # 5. CLI, MCP, and interactive wizard onboarding
+        env = dict(os.environ, WAYGO_HOME=self._tmp.name)
+        cli = [sys.executable, str(SCRIPTS_DIR / "waygo.py")]
+        subprocess.run(cli + ["profile", "set", "--planning-style", "j"], env=env, capture_output=True, text=True, check=True)
+        st_cli = json.loads(subprocess.run(cli + ["status"], env=env, capture_output=True, text=True, check=True).stdout)
+        self.assertEqual(st_cli["planning_style"], "j")
+
+        mcp_upd = mcp_server.handle_rpc(
+            {
+                "jsonrpc": "2.0",
+                "id": 21,
+                "method": "tools/call",
+                "params": {"name": "waygo_profile_update", "arguments": {"planning_style": "p"}},
+            }
+        )
+        self.assertFalse(mcp_upd["result"]["isError"])
+        self.assertEqual(json.loads(mcp_upd["result"]["content"][0]["text"])["planning_style"], "p")
+
+        mcp_st = mcp_server.handle_rpc(
+            {"jsonrpc": "2.0", "id": 22, "method": "tools/call", "params": {"name": "waygo_status", "arguments": {}}}
+        )
+        self.assertEqual(json.loads(mcp_st["result"]["content"][0]["text"])["planning_style"], "p")
+
+        # Interactive onboarding wizard saves home_city + pace + planning_style
+        with mock.patch("builtins.input", side_effect=["北京", "1", "3", "不吃香菜"]):
+            wizard.run_profile_setup()
+        prof_after = load_profile()
+        self.assertEqual(prof_after["home_city"], "北京")
+        self.assertEqual(prof_after["default_pace"], "relaxed")
+        self.assertEqual(prof_after["planning_style"], "p")
+        self.assertIn("不吃香菜", prof_after["dietary_restrictions"])
 
 
 if __name__ == "__main__":

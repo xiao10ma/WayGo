@@ -22,6 +22,7 @@ import http_bridge
 import mcp_server
 import waygo
 from lib import domestic
+from lib.feishu import build_trip_card
 from lib.guides import travel_guides
 from lib.pricing import compare_quotes, current_quotes
 from lib.storage import create_trip, load_trip, save_trip, update_trip
@@ -93,6 +94,7 @@ class DomesticTests(unittest.TestCase):
             q = domestic.domestic_search("flight", trip_id="sample", providers=["fliggy"])["quotes"][0]
         access = {"PVG": {"cash": 20, "buffer_min": 90, "minutes": 60}, "PKX": {"cash": 25, "minutes": 30}}
         self.assertIsNone(compare_quotes([q], access)["lowest_true_cash"])
+        self.assertIn("税费待核", str(build_trip_card({**self.trip, "price_quotes": [q]})))
         q["hidden_cash_costs"] = {"ticket_fees": 70}
         self.assertIsNone(compare_quotes([q])["lowest_true_cash"])
         priced = compare_quotes([q], access)["lowest_true_cash"]
@@ -203,7 +205,7 @@ class DomesticTests(unittest.TestCase):
                     post("/api/domestic", dict(payload, **extra), search_only=True)
             with self.assertRaises(ValueError):
                 post("/api/guides", {"trip_id": "sample", "destination": "上海"}, search_only=True)
-            for path in ["/api/monitor", "/api/feishu/sync", "/api/reminders"]:
+            for path in ["/api/monitor", "/api/feishu/sync", "/api/reminders", "/api/12306/query", "/api/amap/route"]:
                 with self.assertRaises(KeyError):
                     post(path, {"trip_id": "sample"}, search_only=True)
             call.assert_not_called()

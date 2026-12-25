@@ -13,9 +13,17 @@ import re
 from pathlib import Path
 from typing import Any
 
+VALID_PLANNING_STYLES = ("j", "flexible", "p")
+DEFAULT_PLANNING_STYLE = "flexible"
+HARD_TIME_STOP_TYPES = frozenset({"station", "airport", "train", "flight"})
+_CLOCK_TIME_RE = re.compile(
+    r"^\s*(\d{1,2})\s*[:：]\s*(\d{2})(?:\s*[-–~～至到]\s*\d{1,2}\s*[:：]\s*\d{2})?\s*$"
+)
+
 DEFAULT_PROFILE: dict[str, Any] = {
     "home_city": "",
     "default_pace": "balanced",  # relaxed | balanced | commando
+    "planning_style": DEFAULT_PLANNING_STYLE,  # j | flexible | p
     "default_companion": "solo",  # solo | couple | parents | kids | friends | commando
     "dietary_restrictions": [],
     "airline_memberships": [],
@@ -84,6 +92,99 @@ def sanitize_trip_id(raw: str) -> str:
     return slug[:64]
 
 
+def normalize_planning_style(style: str | None, default: str = DEFAULT_PLANNING_STYLE) -> str:
+    """Normalize MBTI J/P planning style into canonical 'j' | 'flexible' | 'p'."""
+    if style is None or str(style).strip() == "":
+        return default
+    raw = str(style).strip().lower()
+    aliases = {
+        "j": "j",
+        "judging": "j",
+        "j人": "j",
+        "strict": "j",
+        "schedule": "j",
+        "flexible": "flexible",
+        "jp": "flexible",
+        "hybrid": "flexible",
+        "mixed": "flexible",
+        "balanced": "flexible",
+        "混合": "flexible",
+        "混合型": "flexible",
+        "p": "p",
+        "perceiving": "p",
+        "p人": "p",
+        "spontaneous": "p",
+        "casual": "p",
+    }
+    if raw in aliases:
+        return aliases[raw]
+    raise ValueError(f"不支持的排程风格：{style}（可选：j / flexible / p）")
+
+
+def resolve_planning_style(trip: dict[str, Any] | None = None, override: str | None = None) -> str:
+    """Resolve effective planning style: explicit override > trip setting > profile default."""
+    if override is not None and str(override).strip() != "":
+        return normalize_planning_style(override)
+    if trip and trip.get("planning_style"):
+        return normalize_planning_style(trip["planning_style"])
+    prof = load_profile()
+    return normalize_planning_style(prof.get("planning_style"), default=DEFAULT_PLANNING_STYLE)
+
+
+def is_hard_time_item(item: dict[str, Any]) -> bool:
+    """Return True if an itinerary item carries a non-negotiable hard time anchor."""
+    if "hard_time" in item and item["hard_time"] is not None:
+        return bool(item["hard_time"])
+    kind = str(item.get("type") or "").strip().lower()
+    if kind in HARD_TIME_STOP_TYPES:
+        return True
+    reserve = item.get("reservation")
+    if isinstance(reserve, dict) and any(v not in (None, "", False) for v in reserve.values()):
+        return True
+    if isinstance(reserve, (str, bool)) and reserve:
+        return True
+    return False
+
+
+def clock_time_to_coarse_period(raw_time: str) -> str:
+    """Collapse an exact clock time (e.g. '14:30' or '09:30-11:30') to a coarse period label."""
+    text = str(raw_time or "").strip()
+    if not text:
+        return ""
+    m = _CLOCK_TIME_RE.match(text)
+    if not m:
+        return text
+    hour = int(m.group(1))
+    minute = int(m.group(2))
+    if not (0 <= hour <= 23 and 0 <= minute <= 59):
+        return text
+    total_min = hour * 60 + minute
+    if 5 * 60 <= total_min < 11 * 60 + 30:
+        return "上午"
+    if 11 * 60 + 30 <= total_min < 14 * 60:
+        return "中午"
+    if 14 * 60 <= total_min < 17 * 60:
+        return "下午"
+    if 17 * 60 <= total_min < 19 * 60 + 30:
+        return "傍晚"
+    return "晚上"
+
+
+def format_item_time(item: dict[str, Any], planning_style: str | None = None) -> str:
+    """Format an itinerary item's display time based on J / flexible / P planning style."""
+    style = normalize_planning_style(planning_style)
+    raw_time = str(item.get("time") or "").strip()
+    if not raw_time:
+        return ""
+    if style == "j":
+        return raw_time
+    if is_hard_time_item(item):
+        return raw_time
+    if style == "p":
+        return ""
+    return clock_time_to_coarse_period(raw_time)
+
+
 # ---------------------------------------------------------------------------
 # User Profile
 # ---------------------------------------------------------------------------
@@ -93,6 +194,7 @@ def load_profile() -> dict[str, Any]:
     data = _read_json(path, DEFAULT_PROFILE)
     merged = json.loads(json.dumps(DEFAULT_PROFILE))
     merged.update(data)
+    merged["planning_style"] = normalize_planning_style(merged.get("planning_style"), default=DEFAULT_PLANNING_STYLE)
     return merged
 
 
@@ -116,7 +218,9 @@ def update_profile(patch: dict[str, Any], append_lists: bool = True) -> dict[str
     for key, val in patch.items():
         if val is None:
             continue
-        if key in list_fields and isinstance(val, list) and append_lists:
+        if key == "planning_style":
+            profile[key] = normalize_planning_style(val)
+        elif key in list_fields and isinstance(val, list) and append_lists:
             existing = list(profile.get(key, []))
             for item in val:
                 if item and item not in existing:
@@ -252,8 +356,10 @@ def create_trip(
     budget_cny: float | None = None,
     trip_id: str | None = None,
     currency: str = "CNY",
+    planning_style: str | None = None,
 ) -> dict[str, Any]:
     tid = sanitize_trip_id(trip_id or f"{start_date}-{destination}")
+    resolved_style = resolve_planning_style(override=planning_style)
     trip = {
         "trip_id": tid,
         "title": title or f"{origin}→{destination}出行计划",
@@ -264,16 +370,15 @@ def create_trip(
         "scope": scope,  # domestic | international
         "currency": currency,
         "companion": companion,
+        "planning_style": resolved_style,  # j | flexible | p
         "travelers": travelers or ["我"],
         "budget_cny": budget_cny,
         "status": "planning",  # planning | booked | ongoing | completed
-        "candidates": [],
         "price_quotes": [],
         "price_snapshots": [],
         "itinerary": [],
         "reminders": [],
         "packing_checklist": [],
-        "expenses": [],
         "feishu_sync": {
             "calendar_events": {},  # reminder_key -> event_id
             "doc_id": "",
@@ -316,13 +421,14 @@ def update_trip(trip_id: str, patch: dict[str, Any]) -> dict[str, Any]:
         "end_date",
         "scope",
         "companion",
+        "planning_style",
         "travelers",
         "budget_cny",
         "status",
     }
     for key, val in patch.items():
         if key in allowed and val is not None:
-            trip[key] = val
+            trip[key] = normalize_planning_style(val) if key == "planning_style" else val
     save_trip(trip)
     return trip
 

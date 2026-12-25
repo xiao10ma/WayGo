@@ -8,7 +8,7 @@
 
 1. **先读档案，不问已知项**
    - 调用 `python3 scripts/waygo.py profile show`。
-   - 若档案中已有 `home_city`、`visited_cities`、`default_pace`、`dietary_restrictions`、`liked_tags`、`avoided_tags`，默认沿用并在回复里简短说明（“默认从你常驻的上海出发，避开你去过的成都/厦门，如有变化随时说”）。
+   - 若档案中已有 `home_city`、`visited_cities`、`default_pace`、`planning_style`、`dietary_restrictions`、`liked_tags`、`avoided_tags`，默认沿用并在回复里简短说明（“默认从你常驻的上海出发，避开你去过的成都/厦门，按你偏好的 P 人顺路单风格来排，如有变化随时说”）。
 2. **极简采集（最多 3 问，且允许一句话直接跳步）**
    - 如果用户只说“想出去玩但不知道去哪”，一次性轻量确认缺失的 **最多 3 项**：
      1. **出发地 & 可用时间窗口**（例如：具体日期 / 某个月凑几天年假 / 周末 2~3 天）
@@ -57,6 +57,7 @@ python3 scripts/waygo.py trip create \
   --end YYYY-MM-DD \
   --scope domestic|international \
   --companion solo|couple|parents|kids|friends|commando \
+  --planning-style j|flexible|p \
   --travelers "成员1,成员2" \
   --budget 3000
 ```

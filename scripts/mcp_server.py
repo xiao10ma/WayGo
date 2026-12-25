@@ -17,14 +17,16 @@ if str(SCRIPT_DIR) not in sys.path:
     sys.path.insert(0, str(SCRIPT_DIR))
 
 from lib import __version__
+from lib.amap import estimate_route, search_poi
 from lib.deeplinks import generate_links
 from lib.domestic import PROVIDERS, SEARCH_FIELDS, domestic_search, domestic_status
 from lib.feishu import FeishuError, send_map_image_to_feishu, send_map_images_to_feishu, sync_trip_to_feishu
 from lib.feishu_auth import begin_qr_registration, poll_qr_registration
 from lib.guides import GUIDE_FIELDS, travel_guides
-from lib.ledger import settle_expenses, tally_votes
+from lib.itinerary import patch_itinerary
 from lib.pricing import compare_offpeak_windows, compare_quotes, current_quotes, diff_price_snapshots, previous_prices, render_comparison_markdown
 from lib.rail import rail_configured, train_quotes
+from lib.rail12306 import merge_quotes_into_trip, query_12306_trains
 from lib.reminders import generate_packing_checklist, generate_reminders
 from lib.routemap import geocode_place, render_route_map, render_trip_route_map, transfer_route
 from lib.storage import (
@@ -72,6 +74,11 @@ TOOLS: list[dict[str, Any]] = [
             "properties": {
                 "home_city": {"type": "string"},
                 "default_pace": {"type": "string", "enum": ["relaxed", "balanced", "commando"]},
+                "planning_style": {
+                    "type": "string",
+                    "enum": ["j", "flexible", "p"],
+                    "description": "MBTI J/P schedule style: j (exact times), flexible (coarse periods + hard times), p (order/locations only + hard times).",
+                },
                 "default_companion": {
                     "type": "string",
                     "enum": ["solo", "couple", "parents", "kids", "friends", "commando"],
@@ -97,6 +104,7 @@ TOOLS: list[dict[str, Any]] = [
                 "end_date": {"type": "string", "description": "YYYY-MM-DD"},
                 "scope": {"type": "string", "enum": ["domestic", "international"], "default": "domestic"},
                 "companion": {"type": "string", "default": "solo"},
+                "planning_style": {"type": "string", "enum": ["j", "flexible", "p"]},
                 "travelers": {"type": "array", "items": {"type": "string"}},
                 "budget_cny": {"type": "number"},
                 "trip_id": {"type": "string"},
@@ -109,8 +117,17 @@ TOOLS: list[dict[str, Any]] = [
         "inputSchema": {"type": "object", "properties": {}},
     },
     {
+        "name": "waygo_trip_get",
+        "description": "Read the full saved state of a trip (metadata, quotes, itinerary with item_ids, reminders, checklist, Feishu sync state).",
+        "inputSchema": {
+            "type": "object",
+            "required": ["trip_id"],
+            "properties": {"trip_id": {"type": "string"}},
+        },
+    },
+    {
         "name": "waygo_trip_update",
-        "description": "Update an existing trip's dates (e.g., rescheduling after rain warning), destination, budget, companion, or status.",
+        "description": "Update an existing trip's dates (e.g., rescheduling after rain warning), destination, budget, companion, planning_style, or status.",
         "inputSchema": {
             "type": "object",
             "required": ["trip_id"],
@@ -123,6 +140,7 @@ TOOLS: list[dict[str, Any]] = [
                 "end_date": {"type": "string", "description": "YYYY-MM-DD"},
                 "scope": {"type": "string", "enum": ["domestic", "international"]},
                 "companion": {"type": "string"},
+                "planning_style": {"type": "string", "enum": ["j", "flexible", "p"]},
                 "travelers": {"type": "array", "items": {"type": "string"}},
                 "budget_cny": {"type": "number"},
                 "status": {"type": "string", "enum": ["planning", "booked", "ongoing", "completed"]},
@@ -282,24 +300,87 @@ TOOLS: list[dict[str, Any]] = [
         },
     },
     {
-        "name": "waygo_tally_votes",
-        "description": "Tally group votes and flag vetoes for candidate attractions or restaurants.",
+        "name": "waygo_trip_itinerary_patch",
+        "description": "Import or incrementally mutate a saved trip's itinerary (replace_day, add_item, update_item, remove_item, move_item, switch_plan_b). Automatically maintains stable item_ids and supports fallback lookup by 1-based item_index or title.",
         "inputSchema": {
             "type": "object",
-            "required": ["candidates"],
-            "properties": {"candidates": {"type": "array", "items": {"type": "object"}}},
+            "required": ["trip_id", "operation"],
+            "properties": {
+                "trip_id": {"type": "string"},
+                "operation": {
+                    "type": "string",
+                    "enum": ["import", "replace_day", "add_item", "update_item", "remove_item", "move_item", "switch_plan_b"],
+                },
+                "itinerary": {"type": "array", "items": {"type": "object"}},
+                "day_index": {"type": "integer", "description": "1-based day index"},
+                "day_data": {"type": "object"},
+                "item": {"type": "object"},
+                "item_id": {"type": "string"},
+                "item_index": {"type": "integer", "description": "1-based stop index within the day"},
+                "title": {"type": "string"},
+                "patch": {"type": "object"},
+                "position": {"type": "integer", "description": "1-based insert position for add_item"},
+                "target_day_index": {"type": "integer", "description": "1-based destination day for move_item"},
+                "target_position": {"type": "integer", "description": "1-based destination position for move_item"},
+                "plan_b_items": {"type": "array", "items": {"type": "object"}},
+                "restore_plan_a": {"type": "boolean", "default": False},
+            },
         },
     },
     {
-        "name": "waygo_settle_expenses",
-        "description": "Summarize trip expenses against budget and calculate minimum-transfer AA bill settlement.",
+        "name": "waygo_12306_query",
+        "description": "Query live 12306 direct trains (zero API key) for schedule, seat availability, and exact seat fares; optionally converts representative or specified trains into transparent compare quotes and saves them to a trip.",
         "inputSchema": {
             "type": "object",
-            "required": ["expenses"],
             "properties": {
-                "expenses": {"type": "array", "items": {"type": "object"}},
-                "travelers": {"type": "array", "items": {"type": "string"}},
-                "budget_cny": {"type": "number"},
+                "trip_id": {"type": "string", "description": "Optional saved trip_id to auto-fill origin/destination/depart_date"},
+                "origin": {"type": "string"},
+                "destination": {"type": "string"},
+                "depart_date": {"type": "string", "description": "YYYY-MM-DD"},
+                "train_types": {"type": "array", "items": {"type": "string"}},
+                "depart_after": {"type": "string", "description": "HH:MM"},
+                "depart_before": {"type": "string", "description": "HH:MM"},
+                "only_available": {"type": "boolean", "default": False},
+                "sort_by": {"type": "string", "enum": ["depart", "duration", "price"], "default": "depart"},
+                "limit": {"type": "integer", "default": 15},
+                "seat_preference": {"type": "array", "items": {"type": "string"}},
+                "to_quotes": {"type": "boolean", "default": False},
+                "quote_train_codes": {"type": "array", "items": {"type": "string"}},
+                "save_to_trip": {"type": "string", "description": "Optional trip_id to merge generated compare_quotes into"},
+                "origin_transfer_cny": {"type": "number", "default": 25.0},
+                "dest_transfer_cny": {"type": "number", "default": 20.0},
+                "origin_transfer_min": {"type": "integer", "default": 30},
+                "dest_transfer_min": {"type": "integer", "default": 25},
+                "buffer_min": {"type": "integer", "default": 35},
+            },
+        },
+    },
+    {
+        "name": "waygo_amap_poi",
+        "description": "Search and verify domestic POIs (spots/restaurants/hotels) via Amap (address, coordinates, category, rating, avg cost, opening hours), gracefully falling back to zero-key OSM geocoding when AMAP_API_KEY is unset.",
+        "inputSchema": {
+            "type": "object",
+            "required": ["keywords"],
+            "properties": {
+                "keywords": {"type": "string"},
+                "city": {"type": "string"},
+                "types": {"type": "string"},
+                "limit": {"type": "integer", "default": 5},
+            },
+        },
+    },
+    {
+        "name": "waygo_amap_route",
+        "description": "Estimate multi-modal commute time and cost (walking, transit/metro, driving + taxi fare) between two places or coordinates via Amap, gracefully falling back walking/driving to zero-key OSRM when AMAP_API_KEY is unset.",
+        "inputSchema": {
+            "type": "object",
+            "required": ["origin", "destination"],
+            "properties": {
+                "origin": {"type": "string"},
+                "destination": {"type": "string"},
+                "city": {"type": "string"},
+                "dest_city": {"type": "string"},
+                "mode": {"type": "string", "enum": ["all", "walking", "transit", "driving"], "default": "all"},
             },
         },
     },
@@ -379,6 +460,7 @@ TOOLS: list[dict[str, Any]] = [
                 "stops": {"type": "array", "items": {"type": "object"}},
                 "day_index": {"type": "integer"},
                 "combined": {"type": "boolean", "default": False},
+                "planning_style": {"type": "string", "enum": ["j", "flexible", "p"]},
                 "send_feishu": {"type": "boolean", "default": False},
                 "confirm": {"type": "boolean", "default": False},
             },
@@ -413,6 +495,8 @@ def dispatch_tool(name: str, args: dict[str, Any]) -> Any:
         st = capability_status()
         st["rail_mcp_configured"] = rail_configured()
         st["domestic"] = domestic_status()
+        prof = load_profile()
+        st["planning_style"] = prof.get("planning_style", "flexible")
         st["saved_trips"] = len(list_trips())
         return st
     if name == "waygo_profile_get":
@@ -431,11 +515,85 @@ def dispatch_tool(name: str, args: dict[str, Any]) -> Any:
             travelers=args.get("travelers"),
             budget_cny=args.get("budget_cny"),
             trip_id=args.get("trip_id"),
+            planning_style=args.get("planning_style"),
         )
     if name == "waygo_trip_list":
         return {"trips": list_trips()}
+    if name == "waygo_trip_get":
+        return load_trip(args["trip_id"])
     if name == "waygo_trip_update":
         return update_trip(args["trip_id"], {k: v for k, v in args.items() if k != "trip_id"})
+    if name == "waygo_trip_itinerary_patch":
+        trip = load_trip(args["trip_id"])
+        res = patch_itinerary(
+            trip,
+            args["operation"],
+            itinerary=args.get("itinerary"),
+            day_index=args.get("day_index"),
+            day_data=args.get("day_data"),
+            item=args.get("item"),
+            item_id=args.get("item_id", ""),
+            item_index=args.get("item_index"),
+            title=args.get("title", ""),
+            patch=args.get("patch"),
+            position=args.get("position"),
+            target_day_index=args.get("target_day_index"),
+            target_position=args.get("target_position"),
+            plan_b_items=args.get("plan_b_items"),
+            restore_plan_a=bool(args.get("restore_plan_a", False)),
+        )
+        save_trip(trip)
+        return res
+    if name == "waygo_12306_query":
+        trip = load_trip(args["trip_id"]) if args.get("trip_id") else None
+        origin = args.get("origin") or (trip["origin"] if trip else "")
+        destination = args.get("destination") or (trip["destination"] if trip else "")
+        depart_date = args.get("depart_date") or (trip["start_date"] if trip else "")
+        if not (origin and destination and depart_date):
+            raise ValueError("Provide trip_id or origin + destination + depart_date.")
+        save_to_trip = args.get("save_to_trip") or ""
+        need_quotes = bool(args.get("to_quotes") or args.get("quote_train_codes") or save_to_trip)
+        res = query_12306_trains(
+            origin=origin,
+            destination=destination,
+            depart_date=depart_date,
+            train_types=args.get("train_types"),
+            depart_after=args.get("depart_after", ""),
+            depart_before=args.get("depart_before", ""),
+            only_available=bool(args.get("only_available", False)),
+            sort_by=args.get("sort_by", "depart"),
+            limit=int(args.get("limit", 15)),
+            seat_preference=args.get("seat_preference"),
+            to_quotes=need_quotes,
+            quote_train_codes=args.get("quote_train_codes"),
+            origin_transfer_cny=float(args.get("origin_transfer_cny", 25.0)),
+            dest_transfer_cny=float(args.get("dest_transfer_cny", 20.0)),
+            origin_transfer_min=int(args.get("origin_transfer_min", 30)),
+            dest_transfer_min=int(args.get("dest_transfer_min", 25)),
+            buffer_min=int(args.get("buffer_min", 35)),
+        )
+        if save_to_trip and res.get("ok") and res.get("compare_quotes"):
+            target_trip = trip if (trip and trip["trip_id"] == save_to_trip) else load_trip(save_to_trip)
+            merged = merge_quotes_into_trip(target_trip, res["compare_quotes"])
+            save_trip(target_trip)
+            res["saved_to_trip"] = target_trip["trip_id"]
+            res["trip_total_quotes"] = len(merged)
+        return res
+    if name == "waygo_amap_poi":
+        return search_poi(
+            keywords=args["keywords"],
+            city=args.get("city", ""),
+            types=args.get("types", ""),
+            limit=int(args.get("limit", 5)),
+        )
+    if name == "waygo_amap_route":
+        return estimate_route(
+            origin=args["origin"],
+            destination=args["destination"],
+            city=args.get("city", ""),
+            dest_city=args.get("dest_city", ""),
+            mode=args.get("mode", "all"),
+        )
     if name == "waygo_generate_links":
         return generate_links(
             origin=args["origin"],
@@ -501,14 +659,6 @@ def dispatch_tool(name: str, args: dict[str, Any]) -> Any:
             tags=args.get("tags"),
             weather_hints=args.get("weather_hints"),
         )
-    if name == "waygo_tally_votes":
-        return {"ranked": tally_votes(args["candidates"])}
-    if name == "waygo_settle_expenses":
-        return settle_expenses(
-            args["expenses"],
-            travelers=args.get("travelers"),
-            budget_cny=args.get("budget_cny"),
-        )
     if name == "waygo_monitor_trip":
         trip = load_trip(args["trip_id"])
         alerts: list[str] = []
@@ -534,7 +684,7 @@ def dispatch_tool(name: str, args: dict[str, Any]) -> Any:
             alerts.extend(price_diff["alerts"])
             snaps.append({"recorded_at": now_iso(), "items": args["price_snapshot"]})
             save_trip(trip)
-        quick_actions = ["切换雨天 Plan B", "同步最新行程到飞书", "记录一笔行中花销"]
+        quick_actions = ["切换雨天 Plan B", "同步最新行程到飞书", "微调今日行程动线"]
         if should_offer_reschedule:
             quick_actions.insert(0, "改期到附近晴天日期")
         return {
@@ -571,6 +721,7 @@ def dispatch_tool(name: str, args: dict[str, Any]) -> Any:
             raise ValueError("请提供行程编号或非空的地图站点列表。")
         split_by_day = not bool(args.get("combined", False))
         day_filter = args.get("day_index")
+        planning_style = args.get("planning_style")
         if args.get("trip_id"):
             trip = load_trip(args["trip_id"])
             res = render_trip_route_map(
@@ -578,6 +729,7 @@ def dispatch_tool(name: str, args: dict[str, Any]) -> Any:
                 override_stops=args.get("stops"),
                 split_by_day=split_by_day,
                 day_filter=day_filter,
+                planning_style=planning_style,
             )
             trip["route_map"] = {
                 "per_day": res.get("per_day", True),
@@ -606,6 +758,7 @@ def dispatch_tool(name: str, args: dict[str, Any]) -> Any:
                 scope=args.get("scope", "domestic"),
                 split_by_day=split_by_day,
                 day_filter=day_filter,
+                planning_style=planning_style,
             )
         if args.get("send_feishu"):
             cfg = load_config()

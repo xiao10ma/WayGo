@@ -19,8 +19,8 @@ import uuid
 from pathlib import Path
 from typing import Any
 
-from .ledger import settle_expenses, tally_votes
 from .pricing import compare_quotes, current_quotes
+from .storage import format_item_time, resolve_planning_style
 
 
 class FeishuError(RuntimeError):
@@ -319,7 +319,7 @@ def build_trip_card(
         )
     base = comparison.get("lowest_base_fare")
     if base and base["true_cash_total"] is None:
-        summary_lines.append(f"**最低票面价**：{base['label']}（¥{base['base_fare']:g}，接驳费待补）")
+        summary_lines.append(f"**最低票面价**：{base['label']}（¥{base['base_fare']:g}，{base['cash_display']}）")
     hotel = comparison.get("lowest_hotel")
     if hotel:
         summary_lines.append(f"**最低住宿报价**：{hotel['label']}（{hotel['cash_display']}）")
@@ -341,7 +341,7 @@ def build_trip_card(
     if sync.get("doc_url"):
         links.append(f"[行程云文档]({sync['doc_url']})")
     if sync.get("bitable_url"):
-        links.append(f"[投票/比价/记账多维表格]({sync['bitable_url']})")
+        links.append(f"[比价与行程多维表格]({sync['bitable_url']})")
     if links:
         summary_lines.append("\n**快捷入口**：" + " ｜ ".join(links))
 
@@ -376,8 +376,9 @@ def build_trip_card(
     }
 
 
-def build_doc_lines(trip: dict[str, Any]) -> list[str]:
+def build_doc_lines(trip: dict[str, Any], planning_style: str | None = None) -> list[str]:
     """Build structured sections for the Feishu Cloud Doc."""
+    style = resolve_planning_style(trip=trip, override=planning_style)
     lines = [
         f"## 行程总览：{trip.get('title', trip['trip_id'])}",
         f"出发地：{trip.get('origin', '-')} → 目的地：{trip.get('destination', '-')}（{trip.get('start_date')} 至 {trip.get('end_date')}）",
@@ -402,11 +403,17 @@ def build_doc_lines(trip: dict[str, Any]) -> list[str]:
         lines.append("## 每日动线与雨天 Plan B")
         for idx, day in enumerate(trip["itinerary"], start=1):
             lines.append(f"### Day {idx} ({day.get('date', '')}) {day.get('theme', '')}")
-            for item in day.get("items", []):
-                t = item.get("time", "")
+            for stop_idx, item in enumerate(day.get("items", []), start=1):
+                t = format_item_time(item, style)
                 title = item.get("title", "")
                 note = item.get("note", "")
-                lines.append(f"- {t} {title}" + (f"（{note}）" if note else ""))
+                suffix = f"（{note}）" if note else ""
+                if style == "p":
+                    prefix = f"{stop_idx}. " + (f"{t} " if t else "")
+                    lines.append(f"{prefix}{title}{suffix}")
+                else:
+                    prefix = f"- {t} " if t else "- "
+                    lines.append(f"{prefix}{title}{suffix}")
             if day.get("plan_b"):
                 lines.append(f"- 雨天/闭馆室内 Plan B：{day['plan_b']}")
 
@@ -427,14 +434,26 @@ def build_doc_lines(trip: dict[str, Any]) -> list[str]:
 
 
 def build_bitable_payload(trip: dict[str, Any]) -> dict[str, Any]:
-    """Prepare the 3 structured Bitable tables (Quotes, Votes, Expenses)."""
+    """Prepare structured Bitable tables (Quotes and Daily Itinerary)."""
     comp = compare_quotes(current_quotes(trip))
-    votes = tally_votes(trip.get("candidates") or [])
-    settlement = settle_expenses(
-        trip.get("expenses") or [],
-        travelers=trip.get("travelers"),
-        budget_cny=trip.get("budget_cny"),
-    )
+    itinerary_records: list[dict[str, Any]] = []
+    for d_idx, day in enumerate(trip.get("itinerary") or [], start=1):
+        day_label = f"Day {d_idx}"
+        day_date = day.get("date", "")
+        day_plan_b = day.get("plan_b", "")
+        for item in day.get("items") or []:
+            itinerary_records.append(
+                {
+                    "天数": day_label,
+                    "日期": day_date,
+                    "时间": item.get("time", ""),
+                    "类型": item.get("type", "spot"),
+                    "站点": item.get("title") or item.get("name") or "",
+                    "地点": item.get("place", ""),
+                    "备注": item.get("note", ""),
+                    "当日雨天备选": day_plan_b,
+                }
+            )
 
     return {
         "app_name": f"WayGo｜{trip.get('title', trip['trip_id'])}",
@@ -467,52 +486,21 @@ def build_bitable_payload(trip: dict[str, Any]) -> dict[str, Any]:
                     for it in comp["items"]
                 ],
             },
-            "votes": {
-                "name": "多人候选投票表",
+            "itinerary": {
+                "name": "每日行程与备选表",
                 "fields": [
-                    {"field_name": "候选点", "type": 1},
-                    {"field_name": "类别", "type": 1},
-                    {"field_name": "总分", "type": 2},
-                    {"field_name": "赞成人数", "type": 2},
-                    {"field_name": "否决人", "type": 1},
-                    {"field_name": "状态", "type": 1},
-                ],
-                "records": [
-                    {
-                        "候选点": v["name"],
-                        "类别": v["category"],
-                        "总分": v["score"],
-                        "赞成人数": v["approvals"],
-                        "否决人": ", ".join(v["vetoes"]),
-                        "状态": "全员共识" if v["consensus"] else "待协商",
-                    }
-                    for v in votes
-                ],
-            },
-            "expenses": {
-                "name": "行程记账与AA分账",
-                "fields": [
-                    {"field_name": "消费项", "type": 1},
-                    {"field_name": "分类", "type": 1},
-                    {"field_name": "金额", "type": 2},
-                    {"field_name": "付款人", "type": 1},
-                    {"field_name": "参与分摊", "type": 1},
+                    {"field_name": "天数", "type": 1},
+                    {"field_name": "日期", "type": 1},
+                    {"field_name": "时间", "type": 1},
+                    {"field_name": "类型", "type": 1},
+                    {"field_name": "站点", "type": 1},
+                    {"field_name": "地点", "type": 1},
                     {"field_name": "备注", "type": 1},
+                    {"field_name": "当日雨天备选", "type": 1},
                 ],
-                "records": [
-                    {
-                        "消费项": e.get("title", ""),
-                        "分类": e.get("category", "other"),
-                        "金额": float(e.get("amount", 0)),
-                        "付款人": e.get("payer", ""),
-                        "参与分摊": ", ".join(e.get("participants") or trip.get("travelers") or []),
-                        "备注": e.get("note", ""),
-                    }
-                    for e in (trip.get("expenses") or [])
-                ],
+                "records": itinerary_records,
             },
         },
-        "settlement_summary": settlement,
     }
 
 
