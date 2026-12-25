@@ -4,10 +4,9 @@ Uses Feishu's official endpoint `https://accounts.feishu.cn/oauth/v1/app/registr
 (and `https://accounts.larksuite.com/oauth/v1/app/registration` for international Lark)
 with pure Python 3 stdlib — zero third-party packages required.
 
-Matches the `botmux` / official Feishu SDK QR flow:
-- Pre-fills app name, description, and minimal WayGo scopes (bot, calendar, doc, bitable).
-- Generates BOTH a compact Unicode terminal QR code (`qrcode-terminal` style) AND a crisp
-  PNG image (`~/.config/waygo/feishu-qr.png`) so users can scan right from chat or terminal.
+Matches the `botmux` terminal QR experience:
+- Generates a compact 33x33 (19-line) Unicode QR code printed directly by the CLI
+  to stderr so it is bit-exact and never corrupted by LLM re-typing.
 
 Security guarantee:
 - `client_secret` returned by Feishu is written directly to ~/.config/waygo/config.json
@@ -20,8 +19,6 @@ import base64
 import gzip
 import json
 import os
-import subprocess
-import sys
 import time
 import urllib.error
 import urllib.parse
@@ -29,7 +26,7 @@ import urllib.request
 from pathlib import Path
 from typing import Any
 
-from .qrcode_gen import render_terminal, save_png
+from .qrcode_gen import render_terminal
 from .storage import get_waygo_home, load_config, mask_secret, now_iso, save_config
 
 ACCOUNTS_ORIGINS: dict[str, str] = {
@@ -45,7 +42,7 @@ OPENAPI_ORIGINS: dict[str, str] = {
 DEFAULT_APP_NAME = "WayGo"
 DEFAULT_APP_DESC = "WayGo Travel Copilot"
 
-# Minimal tenant scopes for WayGo (using `base:*` instead of web-only `bitable:app`)
+# Optional tenant scopes for WayGo (used only when --with-scopes is explicitly requested)
 WAYGO_FEISHU_ADDONS: dict[str, Any] = {
     "preset": True,
     "scopes": {
@@ -71,30 +68,6 @@ def _pending_file() -> Path:
     return get_waygo_home() / ".pending_feishu_auth.json"
 
 
-def _qr_png_file() -> Path:
-    return get_waygo_home() / "feishu-qr.png"
-
-
-def open_qr_image(path: str | Path) -> bool:
-    """Best-effort open the QR PNG in the local OS viewer (e.g. macOS Preview)."""
-    if not path or os.environ.get("WAYGO_NO_OPEN") or os.environ.get("SSH_CONNECTION"):
-        return False
-    target = str(path)
-    try:
-        if sys.platform == "darwin":
-            res = subprocess.run(["open", target], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, timeout=5)
-            return res.returncode == 0
-        if sys.platform.startswith("linux") and (os.environ.get("DISPLAY") or os.environ.get("WAYLAND_DISPLAY")):
-            res = subprocess.run(["xdg-open", target], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, timeout=5)
-            return res.returncode == 0
-        if sys.platform == "win32" and hasattr(os, "startfile"):
-            os.startfile(target)  # type: ignore[attr-defined]
-            return True
-    except Exception:
-        return False
-    return False
-
-
 def encode_addons(addons: dict[str, Any]) -> str:
     """Encode Feishu registration addons matching `@larksuiteoapi/node-sdk` (gzip + base64url)."""
     raw = json.dumps(addons, ensure_ascii=False, separators=(",", ":")).encode("utf-8")
@@ -108,7 +81,7 @@ def decorate_registration_url(
     app_desc: str = DEFAULT_APP_DESC,
     include_addons: bool = False,
 ) -> str:
-    """Attach compact Feishu SDK preset params (kept short by default so QR stays small V4 33x33)."""
+    """Attach compact Feishu preset params (kept short by default so QR stays compact 33x33)."""
     parsed = urllib.parse.urlsplit(base_verify_url)
     params = urllib.parse.parse_qsl(parsed.query, keep_blank_values=True)
     param_map = dict(params)
@@ -176,12 +149,12 @@ def _load_pending() -> dict[str, Any] | None:
 
 
 def _clear_pending() -> None:
-    for path in (_pending_file(), _qr_png_file()):
-        try:
-            if path.exists():
-                path.unlink()
-        except OSError:
-            pass
+    path = _pending_file()
+    try:
+        if path.exists():
+            path.unlink()
+    except OSError:
+        pass
 
 
 def begin_qr_registration(
@@ -189,18 +162,11 @@ def begin_qr_registration(
     app_name: str = DEFAULT_APP_NAME,
     app_desc: str = DEFAULT_APP_DESC,
     include_addons: bool = False,
-    save_qr_image: bool = True,
-    include_terminal_qr: bool = False,
-    open_window: bool = False,
 ) -> dict[str, Any]:
     """Start Feishu/Lark QR-code app registration (non-blocking).
 
-    Generates a compact, crisp scannable PNG image (`~/.config/waygo/feishu-qr.png`,
-    typically QR Version 4 = 33x33 modules, 410x410 px) and stores the temporary
-    device_code in `~/.config/waygo/.pending_feishu_auth.json` for polling.
-
-    When `open_window=True`, also opens the PNG in the local OS viewer (e.g. macOS
-    Preview) so users in terminal-only AI CLIs immediately see a sharp scannable QR.
+    Builds a compact 19-line terminal QR code (`qr_terminal`) and stores the
+    temporary device_code under `~/.config/waygo/.pending_feishu_auth.json`.
     """
     brand_key = "lark" if brand == "lark" else "feishu"
     origin = ACCOUNTS_ORIGINS[brand_key]
@@ -241,17 +207,7 @@ def begin_qr_registration(
     user_code = data.get("user_code", "")
 
     qr_target_url = verify_url if len(verify_url) <= 450 else raw_verify_url
-    qr_png_path = ""
-    qr_window_opened = False
-    if save_qr_image:
-        png_path = save_png(qr_target_url, _qr_png_file(), scale=10, border=4, ecc="L")
-        try:
-            os.chmod(png_path, 0o600)
-        except OSError:
-            pass
-        qr_png_path = str(png_path)
-        if open_window:
-            qr_window_opened = open_qr_image(png_path)
+    qr_terminal = render_terminal(qr_target_url, border=2, invert=True, ecc="L")
 
     _save_pending(
         {
@@ -259,34 +215,25 @@ def begin_qr_registration(
             "device_code": device_code,
             "user_code": user_code,
             "verification_uri_complete": verify_url,
-            "qr_png_path": qr_png_path,
             "interval": interval,
             "expires_at": int(time.time()) + expires_in,
             "created_at": now_iso(),
         }
     )
 
-    result: dict[str, Any] = {
+    return {
         "ok": True,
         "brand": brand_key,
         "user_code": user_code,
         "verification_uri_complete": verify_url,
-        "qr_png_path": qr_png_path,
-        "qr_window_opened": qr_window_opened,
+        "qr_terminal": qr_terminal,
         "expires_in_minutes": max(1, round(expires_in / 60)),
         "interval": interval,
         "next_step": (
-            (
-                "已在桌面弹出高清二维码窗口，请提醒用户直接用手机飞书扫码确认"
-                if qr_window_opened
-                else f"请用 Markdown 图片语法展示二维码：![飞书扫码绑定]({qr_png_path}) ，并提示用户也可运行 `open {qr_png_path}` 或点击备用链接"
-            )
-            + "；严禁由模型手动转抄字符块二维码（会破坏定位角导致扫不出）。用户扫码确认后调用 `feishu-auth poll` 自动加密保存凭证。"
+            "命令输出已直接打印原样 19 行紧凑二维码；请提示用户扫描上方命令输出中的二维码（或点击备用链接）并在手机飞书确认，"
+            "严禁由模型在回复正文中重新转抄字符块二维码。用户确认后调用 `feishu-auth poll` 自动加密保存凭证。"
         ),
     }
-    if include_terminal_qr:
-        result["qr_terminal"] = render_terminal(qr_target_url, border=2, invert=True, ecc="L")
-    return result
 
 
 def _poll_once(brand_key: str, device_code: str) -> tuple[int, dict[str, Any]]:
@@ -371,7 +318,6 @@ def poll_qr_registration(
                     "status": "pending",
                     "message": "尚未检测到飞书端确认。请用手机飞书扫码并点击确认授权后再次检查。",
                     "verification_uri_complete": pending.get("verification_uri_complete", ""),
-                    "qr_png_path": pending.get("qr_png_path", ""),
                     "user_code": pending.get("user_code", ""),
                 }
             time.sleep(min(interval, max(1, int(deadline - time.time()))))

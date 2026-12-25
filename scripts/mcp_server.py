@@ -230,13 +230,12 @@ TOOLS: list[dict[str, Any]] = [
     },
     {
         "name": "waygo_feishu_auth_begin",
-        "description": "Start official Feishu/Lark compact QR-code app registration. Saves a crisp scannable PNG image (qr_png_path), optionally pops it open on desktop (open_window=true), and returns fallback verification_uri_complete.",
+        "description": "Start official Feishu/Lark compact QR-code app registration. Returns a compact 19-line terminal QR and verification_uri_complete.",
         "inputSchema": {
             "type": "object",
             "properties": {
                 "brand": {"type": "string", "enum": ["feishu", "lark"], "default": "feishu"},
                 "app_name": {"type": "string", "default": "WayGo"},
-                "open_window": {"type": "boolean", "default": True},
             },
         },
     },
@@ -382,7 +381,6 @@ def dispatch_tool(name: str, args: dict[str, Any]) -> Any:
         return begin_qr_registration(
             brand=args.get("brand", "feishu"),
             app_name=args.get("app_name", "WayGo"),
-            open_window=bool(args.get("open_window", True)),
         )
     if name == "waygo_feishu_auth_poll":
         return poll_qr_registration(wait=bool(args.get("wait", False)), timeout_sec=int(args.get("timeout_sec", 30)))

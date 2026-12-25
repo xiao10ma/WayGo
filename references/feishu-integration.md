@@ -20,25 +20,20 @@ WayGo 不引入 OpenClaw 或后台常驻守护进程，采用 **「飞书日历�
 ## 二、飞书扫码一键绑定（推荐，同 botmux 体验）
 
 ### 方式一：飞书官方扫码自动创建并绑定（推荐）
-直接通过飞书官方设备授权流程（与 `botmux` / 飞书官方 SDK 相同）完成应用创建、权限预填与凭证绑定，**自动生成可直接扫描的二维码（高清 PNG + 终端紧凑字符二维码），不需要手动打开开发者后台或复制密钥**：
+直接通过飞书官方设备授权流程（与 `botmux` 相同）完成应用创建与凭证绑定，**默认在命令输出直接原样打印紧凑 19 行终端二维码，不需要手动打开开发者后台或复制密钥**：
 
-1. **在 AI 对话中发起扫码（非阻塞，同时兼容 GUI 与纯文本 CLI）**：
+1. **在 AI 对话中发起扫码（非阻塞）**：
    ```bash
-   python3 scripts/waygo.py feishu-auth begin --open --print-qr
+   python3 scripts/waygo.py feishu-auth begin
    ```
-   - 脚本默认生成紧凑的 **33×33 模块高清 PNG 二维码**（`qr_png_path`，410×410 px，秒扫不糊）：
-     - `--open`：在 macOS/Linux/Windows 桌面环境下**自动弹窗打开二维码图片**，即使是在纯文本终端 Agent（不支持 Markdown 图片渲染的 CLI）里也能立刻用手机飞书扫码；
-     - `--print-qr`：同时由脚本向命令输出直接打印原样紧凑 19 行终端二维码（与 `botmux` 同尺寸，不经模型转抄）；
-     - 同时返回 `verification_uri_complete` 与 `user_code` 备用链接。
-   - **Agent 回复规范**：
-     - 告知用户二维码窗口已弹出（`qr_window_opened: true`），同时在回复中附 `![飞书扫码绑定](<qr_png_path>)`（支持图片的界面会直接内嵌显示）和备用链接。
-     - **严禁把字符块二维码（`█▀▄ `）经由模型转抄进聊天回复**——LLM 逐字复述字符块会出现微差并直接破坏二维码定位角，导致手机扫不出来！
+   - 命令输出（`stderr`）会直接打印紧凑的 **19 行 × 37 列终端二维码**（33×33 模块，同 `botmux` 尺寸），同时 stdout 返回 `verification_uri_complete` 与 `user_code` 备用链接。
+   - **重要**：不要由大模型在回复正文里重新转抄 `█▀▄ ` 字符块二维码（模型手抄会出现错位导致扫不出），直接引导用户扫描上方命令输出中的原样二维码或点击备用链接即可。
 2. **用户手机飞书扫码确认后自动落盘**：
    ```bash
    python3 scripts/waygo.py feishu-auth poll
    ```
-   成功后自动把 `app_id`、`app_secret` 与扫码人的 `open_id` 写入权限为 `600` 的 `~/.config/waygo/config.json`，并自动清理临时二维码文件（仅输出脱敏状态，绝不打印明文密钥）。
-   - 如果是在本地终端操作，也可以直接一步运行：`python3 scripts/waygo.py feishu-auth qr`（直接在终端渲染二维码并轮询等待手机扫码确认）。
+   成功后自动把 `app_id`、`app_secret` 与扫码人的 `open_id` 写入权限为 `600` 的 `~/.config/waygo/config.json`（仅输出脱敏状态，绝不打印明文密钥）。
+   - 如果是在本地终端操作，也可以直接一步运行：`python3 scripts/waygo.py feishu-auth qr`（直接在终端渲染 19 行二维码并自动轮询等待手机扫码确认）。
    - 国际版 Lark 租户会自动切换至 `larksuite.com`（也可显式指定 `--brand lark`）。
 
 ### 方式二：手动配置已有飞书自建应用（备选）

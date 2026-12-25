@@ -393,28 +393,15 @@ class WayGoTestSuite(unittest.TestCase):
                 },
             ),
         ]
-        with (
-            mock.patch.object(feishu_auth, "_post_form", side_effect=responses),
-            mock.patch.object(feishu_auth, "open_qr_image", return_value=True) as m_open,
-        ):
-            started = feishu_auth.begin_qr_registration(open_window=True)
+        with mock.patch.object(feishu_auth, "_post_form", side_effect=responses):
+            started = feishu_auth.begin_qr_registration()
             self.assertTrue(started["ok"])
-            self.assertTrue(started["qr_window_opened"])
-            self.assertEqual(m_open.call_count, 1)
             self.assertEqual(started["user_code"], "ABCD-1234")
             self.assertIn("open.feishu.cn/page/launcher", started["verification_uri_complete"])
             self.assertIn("name=WayGo", started["verification_uri_complete"])
             self.assertLessEqual(len(started["verification_uri_complete"]), 90)
-            # Default Agent JSON omits qr_terminal so LLMs never corrupt block chars by re-typing
-            self.assertNotIn("qr_terminal", started)
-            qr_png = Path(started["qr_png_path"])
-            self.assertTrue(qr_png.exists())
-            self.assertTrue(qr_png.read_bytes().startswith(b"\x89PNG\r\n\x1a\n"))
-
-            # Direct terminal mode explicitly includes compact Unicode QR
-            term_qr = feishu_auth.render_terminal(started["verification_uri_complete"], border=2, invert=True, ecc="L")
-            self.assertIn("█", term_qr)
-            self.assertLessEqual(len(term_qr.splitlines()), 20)
+            self.assertIn("█", started["qr_terminal"])
+            self.assertLessEqual(len(started["qr_terminal"].splitlines()), 20)
 
             pending = feishu_auth.poll_qr_registration(wait=False)
             self.assertFalse(pending["ok"])
@@ -423,8 +410,6 @@ class WayGoTestSuite(unittest.TestCase):
             done = feishu_auth.poll_qr_registration(wait=False)
             self.assertTrue(done["ok"])
             self.assertEqual(done["status"], "authorized")
-            # Temporary QR file should be cleaned up once authorization completes
-            self.assertFalse(qr_png.exists())
             # Ensure plaintext secret is NEVER returned in output
             self.assertNotIn("super_secret_should_never_echo", json.dumps(done))
 

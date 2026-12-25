@@ -401,20 +401,19 @@ def cmd_feishu(args: argparse.Namespace) -> None:
 
 def cmd_feishu_auth(args: argparse.Namespace) -> None:
     if args.action == "begin":
-        print_qr = bool(getattr(args, "print_qr", False))
-        open_win = bool(getattr(args, "open", False))
         res = begin_qr_registration(
             brand=args.brand,
             app_name=args.app_name,
             include_addons=bool(getattr(args, "with_scopes", False)),
-            include_terminal_qr=print_qr,
-            open_window=open_win,
         )
-        if res.get("ok") and print_qr and res.get("qr_terminal"):
+        if res.get("ok") and res.get("qr_terminal"):
+            print("\n请打开手机飞书扫一扫下方二维码完成绑定：", file=sys.stderr)
             print(res["qr_terminal"], file=sys.stderr)
-            # Strip qr_terminal from stdout JSON so LLMs won't re-type and corrupt it
-            res = {k: v for k, v in res.items() if k != "qr_terminal"}
-        _emit(res)
+            print(f"备用链接：{res['verification_uri_complete']}", file=sys.stderr)
+            if res.get("user_code"):
+                print(f"确认码：{res['user_code']}\n", file=sys.stderr)
+        # Omit qr_terminal from JSON stdout so LLMs never re-type & corrupt block chars
+        _emit({k: v for k, v in res.items() if k != "qr_terminal"})
     elif args.action == "poll":
         _emit(
             poll_qr_registration(
@@ -429,8 +428,6 @@ def cmd_feishu_auth(args: argparse.Namespace) -> None:
             brand=args.brand,
             app_name=args.app_name,
             include_addons=bool(getattr(args, "with_scopes", False)),
-            include_terminal_qr=True,
-            open_window=bool(getattr(args, "open", False)),
         )
         if not started.get("ok"):
             _emit(started)
@@ -438,8 +435,6 @@ def cmd_feishu_auth(args: argparse.Namespace) -> None:
         print("\n请打开手机飞书扫一扫下方二维码完成创建与绑定：", file=sys.stderr)
         if started.get("qr_terminal"):
             print(started["qr_terminal"], file=sys.stderr)
-        if started.get("qr_png_path"):
-            print(f"二维码图片：{started['qr_png_path']}", file=sys.stderr)
         print(f"备用链接：{started['verification_uri_complete']}", file=sys.stderr)
         if started.get("user_code"):
             print(f"确认码：{started['user_code']}", file=sys.stderr)
@@ -652,14 +647,12 @@ def build_parser() -> argparse.ArgumentParser:
         sub_p.set_defaults(func=cmd_feishu)
 
     # feishu-auth (official QR registration matching botmux)
-    s_fa = sub.add_parser("feishu-auth", help="飞书官方扫码自动创建应用并绑定凭证（终端二维码 + PNG）")
+    s_fa = sub.add_parser("feishu-auth", help="飞书官方扫码自动创建应用并绑定凭证（默认输出 19 行紧凑二维码）")
     fa_sub = s_fa.add_subparsers(dest="action", required=True)
-    fa_begin = fa_sub.add_parser("begin", help="发起飞书扫码注册并生成紧凑 PNG 二维码（非阻塞，适合 Agent 对话）")
+    fa_begin = fa_sub.add_parser("begin", help="发起飞书扫码注册并在命令输出直接打印 19 行紧凑二维码（非阻塞）")
     fa_begin.add_argument("--brand", choices=["feishu", "lark"], default="feishu")
     fa_begin.add_argument("--app-name", default="WayGo")
     fa_begin.add_argument("--with-scopes", action="store_true", help="在链接中附带完整 addons 权限参数（会增大二维码尺寸）")
-    fa_begin.add_argument("--open", action="store_true", help="自动在本地桌面弹窗打开高清二维码 PNG（macOS 预览等）")
-    fa_begin.add_argument("--print-qr", action="store_true", help="直接向终端 stderr 打印紧凑 19 行字符二维码")
     fa_begin.set_defaults(func=cmd_feishu_auth)
 
     fa_poll = fa_sub.add_parser("poll", help="检查或轮询扫码确认状态，成功后自动保存至本地 600 配置")
@@ -669,11 +662,10 @@ def build_parser() -> argparse.ArgumentParser:
     fa_poll.add_argument("--timeout", type=int, default=180)
     fa_poll.set_defaults(func=cmd_feishu_auth)
 
-    fa_qr = fa_sub.add_parser("qr", help="一步式终端显示紧凑飞书二维码并等待扫码确认（同 botmux 体验）")
+    fa_qr = fa_sub.add_parser("qr", help="一步式终端打印 19 行紧凑飞书二维码并等待扫码确认（同 botmux 体验）")
     fa_qr.add_argument("--brand", choices=["feishu", "lark"], default="feishu")
     fa_qr.add_argument("--app-name", default="WayGo")
     fa_qr.add_argument("--with-scopes", action="store_true", help="在链接中附带完整 addons 权限参数")
-    fa_qr.add_argument("--open", action="store_true", help="同时在本地桌面弹窗打开高清二维码 PNG")
     fa_qr.add_argument("--timeout", type=int, default=300)
     fa_qr.set_defaults(func=cmd_feishu_auth)
 
