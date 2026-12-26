@@ -178,7 +178,35 @@ npm install --prefix "$HOME/.local/share/waygo/mttravel-1.0.16" --save-exact --i
 python3 scripts/waygo.py status
 ```
 
-支持已安装在 PATH 的 `flyai` 和 `mttravel`。桌面客户端可通过 `WAYGO_NODE` 指定 Node 绝对路径。飞猪按官方 CLI 配置读取正式 Key，调用时 CLI 可能发送设备环境信息。携程可通过环境变量 `WENDAO_API_KEY` 或 `TRIPAI_API_KEY` 读取授权。美团 CLI 读取 `~/.config/meituan-travel/config.json` 中的 `key`，文件仅限本用户读写。不要提交凭证、查询日志或原始响应。
+支持已安装在 PATH 的 `flyai` 和 `mttravel`。桌面客户端可通过 `WAYGO_NODE` 指定 Node 绝对路径。飞猪 CLI 可能发送设备环境信息。只在用户同意安装后执行所选平台的安装命令，再用 `auth status` 核对。
+
+### 管理个人查价授权
+
+适用于单人本机的 Skill、CLI 和 stdio MCP。安装更新后重新加载 MCP 工具。用户可以先查价，跳过所有配置。需要增加渠道时，Agent 使用 `waygo_provider_auth`。除 `status` 外均需用户明确同意本次操作并传 `confirm=true`。平台参数 `provider` 只用于 `begin`、`connect`、`remove`，可选 `ctrip`、`fliggy`、`meituan`。
+
+1. `status` 只检查本机。按 `state` 展示可尝试体验（`trial`）、需装官方工具（`install_cli`）、需配置（`key_required`）、已配置待实查（`configured`）或文件异常（`check_storage`）。不得把查询失败或额度用尽说成授权过期。
+2. `begin` 尝试打开[携程问道](https://www.ctrip.com/wendao/openclaw)、[飞猪 FlyAI](https://flyai.open.fliggy.com/) 或[美团开发者平台](https://developer.meituan.com/zh/v2/dev/token)。若浏览器未打开，展示返回的 `setup`。由用户在官网完成登录和申请，能否开通以平台为准。不要代填验证码。
+3. 用户准备好后，`connect` 弹出本机隐藏输入框，保存或替换单个平台的凭证。已有授权码时可以省略 `begin`。取消或留空不改变原配置。macOS 使用系统对话框，其他桌面需要 Python Tk。无图形环境时，仅由用户本人在可信终端用下方 `--terminal` 命令隐藏输入。工具没有接收密钥的参数。
+4. 用原条件查价。已配置的渠道出现鉴权拒绝时，`provider_auth.suggestions` 会给出 `reconnect`。停止自动重试，先交付其他渠道结果。往返合并同一平台提示。此检查基于实际查询，没有后台轮询或自动续期。
+5. `skip` 记住不再推荐新渠道，已配置渠道授权失败仍会提醒。`resume` 恢复推荐。`remove` 只移除指定平台在 WayGo 的副本，不撤销平台授权。若返回 `source=environment` 或 `cli`，外部配置仍生效。
+
+以下是命令行示例，每条独立使用。交互向导 `python3 scripts/waygo.py setup --menu-only` 的第 6 项也能管理。
+
+```bash
+python3 scripts/waygo.py auth status
+python3 scripts/waygo.py auth begin ctrip --confirm
+python3 scripts/waygo.py auth connect ctrip --confirm
+python3 scripts/waygo.py auth connect ctrip --confirm --terminal
+python3 scripts/waygo.py auth remove ctrip --confirm
+python3 scripts/waygo.py auth skip --confirm
+python3 scripts/waygo.py auth resume --confirm
+```
+
+本机优先使用 `$WAYGO_HOME/provider-auth/`（默认 `~/.config/waygo/provider-auth/`）。各平台单独保存，POSIX 目录权限 0700、文件权限 0600，未静态加密。请使用个人操作系统账户，不要共享、提交或同步该目录。配置损坏或权限不安全时停止使用对应渠道。原有外部配置保留不动。没有 WayGo 副本时，携程读取 `WENDAO_API_KEY` 或 `TRIPAI_API_KEY`，飞猪读取 `~/.flyai/config.json`，美团读取 `~/.config/meituan-travel/config.json`。
+
+HTTP 桥不提供授权管理或个人引导，也不读取该目录的个人凭证。白名单中的渠道仍能使用服务进程的环境变量和官方 CLI 配置。请使用独立的服务账号和 HOME。以上个人接入不包含飞猪京杭商务接口，不保证会员价、券后价或商用分发权限。
+
+### 指定平台查询
 
 在日期确认后使用 `waygo_domestic_search`，一次只查一类。可传 `trip_id` 或单独的 `destination`、`start_date`，交通再传 `origin`，住宿再传 `end_date` 和 `adults`。只接受中文城市名。默认尝试三个平台，可用 `providers` 数组限制来源，空数组只生成链接。
 

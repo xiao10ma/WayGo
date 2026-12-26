@@ -340,7 +340,7 @@ def validate_query(request: dict[str, Any]) -> None:
     validate_access(request, kind if transport else "hotel")
 
 
-def quick_search(request: dict[str, Any], *, sources: frozenset[str] = SOURCES, trip_weather=None) -> dict:
+def quick_search(request: dict[str, Any], *, sources: frozenset[str] = SOURCES, trip_weather=None, local_auth=True) -> dict:
     """Only the internal round-trip planner supplies a prechecked forecast and needs all rows."""
     validate_query(request)
     kind, preference = request.get("kind", "transport"), request.get("preference", "balanced")
@@ -399,7 +399,8 @@ def quick_search(request: dict[str, Any], *, sources: frozenset[str] = SOURCES, 
         if rail:
             jobs["12306"] = pool.submit(_rail_search, origin, dest, start, adults)
         if not group and providers and not (kind == "train" and rail):
-            jobs["domestic"] = pool.submit(domestic_search, product, providers=providers, limit=10, **params)
+            jobs["domestic"] = pool.submit(domestic_search, product, providers=providers, limit=10,
+                                           local_auth=local_auth, **params)
         if "tourmind" in sources and product in ("flight", "hotel"):
             extra = {"all_rooms": True} if product == "hotel" and trip_weather is not None else {}
             if rooms > 1:
@@ -422,6 +423,8 @@ def quick_search(request: dict[str, Any], *, sources: frozenset[str] = SOURCES, 
                     if data.get("release_date"):
                         result["rail_release_date"] = data["release_date"]
                 elif name == "domestic":
+                    if "provider_auth" in data:
+                        result["provider_auth"] = data["provider_auth"]
                     for p, info in data["providers"].items():
                         status[p] = info["status"]
                         if info.get("candidates"):

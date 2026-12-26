@@ -41,7 +41,7 @@ from lib.pricing import (
     previous_prices,
     render_comparison_markdown,
 )
-from lib import decision
+from lib import decision, provider_auth
 from lib.apply_plan import apply_plan
 from lib.quick import QUICK_FIELDS, quick_search
 from lib.rail import rail_configured, train_quotes
@@ -98,7 +98,9 @@ def _split_csv(val: str | None) -> list[str] | None:
 def cmd_status(_args: argparse.Namespace) -> None:
     status = capability_status()
     status["rail_mcp_configured"] = rail_configured()
-    status["domestic"] = domestic_status()
+    auth = provider_auth.status()
+    status["domestic"] = domestic_status(auth)
+    status["provider_auth"] = {k: auth[k] for k in ("offer_setup", "skipped")}
     profile = load_profile()
     status["profile_initialized"] = bool(profile.get("home_city") or profile.get("updated_at"))
     status["home_city"] = profile.get("home_city", "")
@@ -778,6 +780,10 @@ def cmd_setup(args: argparse.Namespace) -> None:
     raise SystemExit(run_interactive_menu(first_run=not args.menu_only))
 
 
+def cmd_auth(args: argparse.Namespace) -> None:
+    _emit(provider_auth.manage(args.action, args.provider, args.confirm, terminal=args.terminal))
+
+
 # ---------------------------------------------------------------------------
 # Argument Parser
 # ---------------------------------------------------------------------------
@@ -789,6 +795,13 @@ def build_parser() -> argparse.ArgumentParser:
     # status
     s_status = sub.add_parser("status", help="查看本地配置、能力层级和行程数")
     s_status.set_defaults(func=cmd_status)
+
+    auth = sub.add_parser("auth", help="本机查价授权管理，密钥只能在弹窗或交互终端中输入")
+    auth.add_argument("action", choices=provider_auth.ACTIONS, nargs="?", default="status")
+    auth.add_argument("provider", choices=list(provider_auth.PROVIDERS), nargs="?")
+    auth.add_argument("--confirm", action="store_true", help="用户明确同意本次操作")
+    auth.add_argument("--terminal", action="store_true", help="connect 时改用本人终端隐藏输入")
+    auth.set_defaults(func=cmd_auth)
 
     # profile
     s_prof = sub.add_parser("profile", help="管理个人旅行偏好档案与行后复盘")

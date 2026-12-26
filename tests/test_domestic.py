@@ -60,7 +60,8 @@ class DomesticTests(unittest.TestCase):
         return json.dumps({"status": 0, "systemMessage": "体验模式", "data": {"itemList": items}})
 
     def test_parallel_search_save_and_monitor(self):
-        def cli(provider, args):
+        def cli(provider, args, *, local):
+            self.assertTrue(local)
             if provider == "meituan":
                 raise PermissionError("never print this")
             self.assertIn("--dep-date", args)
@@ -153,7 +154,7 @@ class DomesticTests(unittest.TestCase):
             self.assertIn("12306_train", str(result))
             self.assertEqual(self.trip, load_trip("sample"))
 
-        def changed(*args):
+        def changed(*args, **kwargs):
             update_trip("sample", {"title": "changed"})
             return self.flyai(self.item)
         with mock.patch.object(domestic, "_run", side_effect=changed), self.assertRaises(ValueError):
@@ -169,8 +170,8 @@ class DomesticTests(unittest.TestCase):
             self.assertEqual(domestic._wendao("test"), self.markdown.strip())
             request = opener.return_value.open.call_args.args[0]
             self.assertEqual(json.loads(request.data), {"token": "", "query": "test"})
-        with mock.patch.object(domestic, "_command", return_value=["mttravel"]), \
-                mock.patch.object(domestic, "_meituan_token", return_value="fake-secret"), \
+        with mock.patch.object(domestic.provider_auth, "command", return_value=["mttravel"]), \
+                mock.patch.object(domestic.provider_auth, "credential", return_value=("fake-secret", "cli")), \
                 mock.patch("subprocess.run") as run, mock.patch.dict(os.environ, {"WENDAO_API_KEY": "private"}):
             run.return_value = mock.Mock(returncode=0, stdout="¥4XX起".encode())
             r = domestic.domestic_search("hotel", trip_id="sample", providers=["meituan"])

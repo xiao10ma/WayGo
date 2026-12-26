@@ -12,6 +12,7 @@ import json
 import sys
 from typing import Any
 
+from . import provider_auth
 from .deeplinks import generate_links
 from .feishu_auth import begin_qr_registration, poll_qr_registration
 from .storage import (
@@ -150,6 +151,42 @@ def run_feishu_setup() -> None:
         print(_c("✓ 飞书凭证已安全写入 ~/.config/waygo/config.json（权限 600）", GREEN))
 
 
+def run_provider_setup() -> None:
+    labels = {"check_storage": "请检查文件权限或格式", "install_cli": "需安装官方工具",
+              "configured": "已配置，待查价核实", "key_required": "待配置", "trial": "可尝试免密钥查询"}
+    while True:
+        state = provider_auth.status()
+        choices = [(p, f"{info['name']} · {labels[info['state']]}") for p, info in state["providers"].items()]
+        toggle = "resume" if state["skipped"] else "skip"
+        items = [(str(i), label) for i, (_, label) in enumerate(choices, 1)]
+        pick = _ask_choice("可选查价授权 · 跳过也能查价", items + [
+            ("4", "恢复接入提示" if state["skipped"] else "不再提示接入新渠道"), ("0", "暂时跳过 / 返回")
+        ], default="0")
+        if pick == "0":
+            return
+        try:
+            if pick == "4":
+                provider_auth.manage(toggle, confirm=True)
+                return
+            provider = choices[int(pick) - 1][0]
+            info = state["providers"][provider]
+            if not info["installed"]:
+                print("还需按 references/domestic-search.md 安装官方查询工具。")
+            action = _ask_choice(info["name"], [
+                ("1", "打开官方申请页面"), ("2", "输入或替换本机授权码（本机文件保存，未加密）"),
+                ("3", "移除 WayGo 保存的副本"), ("0", "返回")
+            ], default="0")
+            if action == "0" or (action == "3" and _ask("确认移除？(y/N)").lower() != "y"):
+                continue
+            result = provider_auth.manage({"1": "begin", "2": "connect", "3": "remove"}[action],
+                                          provider, confirm=True, terminal=action == "2")
+            print(result["message"])
+            if action == "1" and not result["browser_opened"]:
+                print(info["setup"])
+        except ValueError as exc:
+            print(_c(str(exc), YELLOW))
+
+
 def run_interactive_menu(first_run: bool = False) -> int:
     """Launch the interactive WayGo terminal control center."""
     if not sys.stdin.isatty():
@@ -174,6 +211,8 @@ def run_interactive_menu(first_run: bool = False) -> int:
 
     if first_run:
         run_profile_setup()
+        if provider_auth.status()["offer_setup"]:
+            run_provider_setup()
         run_feishu_setup()
 
     while True:
@@ -185,6 +224,7 @@ def run_interactive_menu(first_run: bool = False) -> int:
                 ("3", "重新配置个人偏好档案"),
                 ("4", "飞书扫码一键绑定 / 修改飞书凭证"),
                 ("5", "查看手机端接入指引（扣子 Coze / 蚂蚁灵光 2.0）"),
+                ("6", "管理携程、飞猪和美团查价授权"),
                 ("0", "退出（回到你的 AI Agent 对话即可随时自然语言唤起 WayGo）"),
             ],
             default="0",
@@ -226,6 +266,8 @@ def run_interactive_menu(first_run: bool = False) -> int:
             run_profile_setup()
         elif choice == "4":
             run_feishu_setup()
+        elif choice == "6":
+            run_provider_setup()
         elif choice == "5":
             print(_c("\n手机端 Personal Agent 接入命令：", BOLD))
             print("  • 蚂蚁灵光 2.0 / MCP 客户端：挂载 `python3 scripts/mcp_server.py`")

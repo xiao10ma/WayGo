@@ -7,7 +7,6 @@ import http.client
 import json
 import os
 import re
-import shutil
 import subprocess
 import urllib.error
 import urllib.parse
@@ -16,7 +15,7 @@ from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 from typing import Any
 
-from . import fliggy_top
+from . import fliggy_top, provider_auth
 from .deeplinks import CITY_META, generate_links
 from .pricing import save_live_batches
 from .storage import load_trip, now_iso
@@ -31,60 +30,61 @@ SEARCH_FIELDS = {
     "adults": {"type": "integer", "enum": [1, 2], "default": 1},
     "limit": {"type": "integer", "minimum": 1, "maximum": 20, "default": 5},
 }
-_BUNDLES = {
-    "fliggy": "flyai-1.0.16/node_modules/@fly-ai/flyai-cli/dist/flyai-bundle.cjs",
-    "meituan": "mttravel-1.0.16/node_modules/@meituan-travel/travel-cli/mttravel-bundle.cjs",
-}
 _ENDPOINT = "https://wendao-skill-prod.ctrip.com/skill/query"
 _MAX_BYTES = 1024 * 1024
 
 
-def _command(provider: str) -> list[str]:
-    node = shutil.which(os.environ.get("WAYGO_NODE", "node"))
-    bundle = Path.home() / ".local/share/waygo" / _BUNDLES[provider]
-    if node and bundle.is_file():
-        return [node, str(bundle)]
-    cli = shutil.which("flyai" if provider == "fliggy" else "mttravel")
-    return [cli] if cli else []
-
-
-def _meituan_token() -> str:
-    path = Path.home() / ".config/meituan-travel/config.json"
-    try:
-        key = json.loads(path.read_text(encoding="utf-8")).get("key")
-        return key.strip() if isinstance(key, str) else ""
-    except (OSError, ValueError, AttributeError):
-        return ""
-
-
-def domestic_status() -> dict:
+def domestic_status(auth=None) -> dict:
     """Check local setup without calling any remote service or revealing credentials."""
     return {
-        "fliggy": {"installed": bool(_command("fliggy")), "setup": "https://flyai.open.fliggy.com/"},
+        **(auth or provider_auth.status())["providers"],
         "fliggy_top": {"configured": fliggy_top.configured(), "setup": "https://open.fliggy.com/docs/api.htm?apiId=61643"},
-        "ctrip": {"key_configured": bool(os.getenv("WENDAO_API_KEY") or os.getenv("TRIPAI_API_KEY")),
-                  "setup": "https://www.ctrip.com/wendao/openclaw"},
-        "meituan": {"installed": bool(_command("meituan")), "key_configured": bool(_meituan_token()),
-                    "setup": "https://developer.meituan.com/zh/v2/dev/token"},
         "xiaohongshu": {"indexed_search": bool(os.getenv("TAVILY_API_KEY")), "mode": "public_index_or_shared_notes"},
     }
 
 
-def _run(provider: str, args: list[str]) -> str:
-    command = _command(provider)
+_AUTH_ERROR = re.compile(
+    r"验证码|人机验证|鉴权失败|请先登录|(?:token|api[ _-]?key|授权码|令牌).{0,12}(?:失效|无效|过期|invalid|expired)"
+    r"|(?:invalid|expired)[ _-]+(?:token|api[ _-]?key)|unauthorized", re.I)
+
+
+def _check_auth_error(text: str) -> None:
+    """Inspect error envelopes without forwarding their raw text to the agent."""
+    if text.lstrip().startswith("{"):
+        try:
+            data = json.loads(text)
+        except ValueError:
+            pass
+        else:
+            if any(str(data.get(field)) in ("401", "403") for field in ("status", "code")):
+                raise PermissionError
+            # Ignore mentions of login or verification in ordinary product descriptions.
+            text = " ".join(str(data.get(k, "")) for k in ("message", "msg", "error", "systemMessage"))
+    if _AUTH_ERROR.search(text):
+        raise PermissionError
+
+
+def _run(provider: str, args: list[str], *, local: bool) -> str:
+    command = provider_auth.command(provider)
     if not command:
         raise FileNotFoundError
-    token = _meituan_token() if provider == "meituan" else ""
-    if provider == "meituan" and not token:
+    token, source = provider_auth.credential(provider, local=local)
+    if source == "unreadable" or (provider == "meituan" and not token):
         raise PermissionError
-    env = {"PATH": os.environ.get("PATH", ""), "HOME": str(Path.home()), "TZ": "Asia/Shanghai"}
+    home = provider_auth.provider_home(provider) if source == "waygo" else Path.home()
+    env = {"PATH": os.environ.get("PATH", ""), "HOME": str(home), "TZ": "Asia/Shanghai"}
     proc = subprocess.run(command + args, stdin=subprocess.DEVNULL, stdout=subprocess.PIPE,
-                          stderr=subprocess.DEVNULL, env=env, timeout=40, cwd=Path.home())
+                          stderr=subprocess.PIPE, env=env, timeout=40, cwd=home)
     if proc.returncode == 3:
         raise PermissionError
-    if proc.returncode or not proc.stdout.strip() or len(proc.stdout) > _MAX_BYTES:
+    if proc.returncode:
+        for stream in (proc.stderr, proc.stdout):
+            _check_auth_error(stream[:4096].decode(errors="ignore"))
+        raise ValueError
+    if not proc.stdout.strip() or len(proc.stdout) > _MAX_BYTES:
         raise ValueError
     text = proc.stdout.decode()
+    _check_auth_error(text)
     if token and token in text:
         raise ValueError
     return text
@@ -95,24 +95,26 @@ class _NoRedirect(urllib.request.HTTPRedirectHandler):
         return None  # Never forward a credential-bearing POST to another endpoint.
 
 
-def _wendao(query: str) -> str:
-    token = os.getenv("WENDAO_API_KEY") or os.getenv("TRIPAI_API_KEY") or ""
+def _wendao(query: str, *, local=True) -> str:
+    token, source = provider_auth.credential("ctrip", local=local)
+    if source == "unreadable":
+        raise PermissionError
     req = urllib.request.Request(_ENDPOINT, data=json.dumps({"query": query, "token": token}).encode(),
                                  headers={"Content-Type": "application/json"})
     try:
         with urllib.request.build_opener(_NoRedirect).open(req, timeout=40) as response:
             raw = response.read(_MAX_BYTES + 1)
-            if response.headers.get_content_type() not in ("text/markdown", "text/plain"):
-                raise ValueError
+            content_type = response.headers.get_content_type()
     except urllib.error.HTTPError as exc:
         if exc.code in (401, 403):
             raise PermissionError from None
         raise
-    text = raw.decode().strip()
-    if len(raw) > _MAX_BYTES or not text or (token and token in text):
+    if len(raw) > _MAX_BYTES:
         raise ValueError
-    if re.search(r"验证码|人机验证|鉴权失败|请先登录|token.{0,10}(?:失效|无效|过期)", text, re.I):
-        raise PermissionError
+    text = raw.decode().strip()
+    _check_auth_error(text)
+    if content_type not in ("text/markdown", "text/plain") or not text or (token and token in text):
+        raise ValueError
     return text
 
 
@@ -138,7 +140,7 @@ def _feizhu_url(url: str) -> str:
     return ""
 
 
-def _fliggy(kind: str, origin: str, dest: str, start: str, end: str, limit: int) -> tuple[list, dict]:
+def _fliggy(kind: str, origin: str, dest: str, start: str, end: str, limit: int, *, local: bool) -> tuple[list, dict]:
     seat = "经济舱" if kind == "flight" else "二等座"
     if kind == "hotel":
         args = ["search-hotel", "--dest-name", dest, "--check-in-date", start,
@@ -146,7 +148,7 @@ def _fliggy(kind: str, origin: str, dest: str, start: str, end: str, limit: int)
     else:
         args = ["search-" + kind, "--origin", origin, "--destination", dest, "--dep-date", start,
                 "--journey-type", "1", "--seat-class-name", seat, "--sort-type", "3"]
-    data = json.loads(_run("fliggy", args))
+    data = json.loads(_run("fliggy", args, local=local))
     if data["status"] != 0 or not isinstance(data["data"]["itemList"], list):
         raise ValueError
     rows, candidates = [], []
@@ -260,11 +262,11 @@ def _ctrip_hotels(text: str, start: str, end: str) -> list[dict]:
 
 
 def _query(provider: str, kind: str, origin: str, dest: str, start: str, end: str,
-           adults: int, limit: int) -> tuple[list, dict]:
+           adults: int, limit: int, local: bool) -> tuple[list, dict]:
     if provider == "fliggy_top":
         return fliggy_top.search(origin, dest, start), {}
     if provider == "fliggy":
-        return _fliggy(kind, origin, dest, start, end, limit)
+        return _fliggy(kind, origin, dest, start, end, limit, local=local)
     if kind == "hotel":
         prompt = f"查询{start}入住{end}退房{dest}1间房{adults}成人，列出房型、含税全程总价。只查价，不预订。"
     elif kind == "flight":
@@ -273,8 +275,8 @@ def _query(provider: str, kind: str, origin: str, dest: str, start: str, end: st
     else:
         prompt = f"查询{start}{origin}到{dest}直达火车二等座，一位成人，请列出车次、时刻、余票和票价。只查价，不预订。"
     if provider == "meituan":
-        return [], {"reference_text": _run(provider, [origin or dest, prompt])}
-    text = _wendao(prompt)
+        return [], {"reference_text": _run(provider, [origin or dest, prompt], local=local)}
+    text = _wendao(prompt, local=local)
     rows = _ctrip_flights(text, origin, dest, start) if kind == "flight" else []
     details = {"reference_text": re.sub(r"\[([^\]\n]*)\]\(<?https?://[^\n)]*\)", r"\1", text)}
     if kind == "hotel":
@@ -285,7 +287,7 @@ def _query(provider: str, kind: str, origin: str, dest: str, start: str, end: st
 def domestic_search(
     kind: str, *, trip_id: str = "", origin: str = "", destination: str = "", start_date: str = "",
     end_date: str = "", adults: int = 1, limit: int = 5, providers: list[str] | None = None,
-    save: bool = False,
+    save: bool = False, local_auth: bool = True,
 ) -> dict[str, Any]:
     """Run each selected source once, with independent fallback. An empty list means links only."""
     if providers is None:
@@ -328,7 +330,7 @@ def domestic_search(
     if kind != "flight":
         providers = [p for p in providers if p != "fliggy_top"]
     with ThreadPoolExecutor(max_workers=4) as pool:
-        jobs = {p: pool.submit(_query, p, kind, origin, destination, start_date, end_date, adults, limit)
+        jobs = {p: pool.submit(_query, p, kind, origin, destination, start_date, end_date, adults, limit, local_auth)
                 for p in providers}
         for p, job in jobs.items():
             try:
@@ -363,6 +365,7 @@ def domestic_search(
         save_live_batches(trip, batches)
     success = [r["status"] in ("quoted", "reference") for r in results.values()]
     return {
+        **(provider_auth.hints({p: r["status"] for p, r in results.items()}) if local_auth else {}),
         "ok": not providers or any(success), "source": f"domestic/{kind}", "origin": origin,
         "destination": destination, "depart_date": start_date, "check_out": end_date, "adults": adults,
         "mode": "search" if providers else "links_only", "providers": results, "checked_at": now_iso(),

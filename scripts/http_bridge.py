@@ -415,9 +415,9 @@ def handle_api_post(path: str, payload: dict[str, Any], *, search_only: bool = F
             if allowed:
                 for _ in range(slots):
                     if not _UPSTREAM_SLOTS.acquire(blocking=False):
-                        return search(payload, sources=frozenset())
+                        return search(payload, sources=frozenset(), local_auth=False)
                     acquired += 1
-            return search(payload, sources=allowed)
+            return search(payload, sources=allowed, local_auth=False)
         finally:
             for _ in range(acquired):
                 _UPSTREAM_SLOTS.release()
@@ -433,11 +433,11 @@ def handle_api_post(path: str, payload: dict[str, Any], *, search_only: bool = F
         enabled = {s.strip() for s in os.getenv("WAYGO_BRIDGE_PROVIDERS", "").split(",")}
         providers = [p for p in PROVIDERS if p in enabled]
         if not providers or not _UPSTREAM_SLOTS.acquire(blocking=False):
-            result = domestic_search(**payload, providers=[])
+            result = domestic_search(**payload, providers=[], local_auth=False)
             result["message"] = "实时查询繁忙，请先打开平台核价。" if providers else "请选择平台查看实时价格。"
             return result
         try:
-            result = domestic_search(**payload, providers=providers)
+            result = domestic_search(**payload, providers=providers, local_auth=False)
         finally:
             _UPSTREAM_SLOTS.release()
         if not result["ok"]:

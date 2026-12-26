@@ -16,3 +16,4 @@ Thumbs.db
 config.json
 profile.json
 waygo-openapi.json
+provider-auth/

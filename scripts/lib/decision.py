@@ -7,7 +7,7 @@ import math
 import re
 from concurrent.futures import ThreadPoolExecutor
 
-from . import access, quick
+from . import access, provider_auth, quick
 from .deeplinks import CITY_META
 from .fare_rules import metro_pair
 from .options import build_plans
@@ -185,7 +185,7 @@ def _local_days(req, sources):
     return days
 
 
-def decide_trip(request, *, sources=quick.SOURCES):
+def decide_trip(request, *, sources=quick.SOURCES, local_auth=True):
     queries = _queries(request)
     args = {k: request[k] for k in REQUIRED}
     weather = (quick._forecast(args["destination"], args["start_date"], args["end_date"])
@@ -195,13 +195,15 @@ def decide_trip(request, *, sources=quick.SOURCES):
     if weather.get("advisory", {}).get("should_confirm_date") and not request.get("keep_dates"):
         return {**result, "status": "confirm_dates", "message": "有降水风险，先确认是否保留日期。"}
     with ThreadPoolExecutor(max_workers=3) as pool:
-        jobs = {leg: pool.submit(quick.quick_search, q, sources=sources, trip_weather=weather)
+        jobs = {leg: pool.submit(quick.quick_search, q, sources=sources, trip_weather=weather, local_auth=local_auth)
                 for leg, q in queries.items()}
         feeds = {k: job.result() for k, job in jobs.items()}
     days = _local_days(request, sources)
     result.update(sources={k: feed["sources"] for k, feed in feeds.items()},
                   offers_checked={k: len(feed["quotes"]) + len(feed.get("room_offers", [])) for k, feed in feeds.items()},
                   checked_at=now_iso())
+    if local_auth:
+        result.update(provider_auth.hints(*result["sources"].values()))
     result["coverage"] = {k: sorted({q["mode"] for q in feeds[k]["quotes"]}) for k in ("outbound", "return")}
     result["warnings"] = ["报价是本次查询快照，未进行订单验价。"]
     stops = [d for d in days.values() if d.get("stops")]

@@ -18,7 +18,7 @@ if str(SCRIPT_DIR) not in sys.path:
 
 from lib import __version__
 from lib.amap import MAP_PROVIDER, estimate_route, search_poi
-from lib import decision
+from lib import decision, provider_auth
 from lib.apply_plan import apply_plan
 from lib.deeplinks import generate_links
 from lib.domestic import PROVIDERS, SEARCH_FIELDS, domestic_search, domestic_status
@@ -78,6 +78,22 @@ TOOLS: list[dict[str, Any]] = [
                         "properties": {"decision_id": {"type": "string"}, "plan_index": {"type": "integer", "minimum": 0},
                                        "confirm": {"type": "boolean", "default": False},
                                        "posters": {"type": "boolean", "default": True}}},
+    },
+    {
+        "name": "waygo_provider_auth",
+        "description": (
+            "Local Ctrip, Fliggy and Meituan setup. Use status offline. After showing search results, offer "
+            "optional setup or skip. Only with explicit user consent set confirm=true for changes. "
+            "begin opens the official provider site. When the user is ready, connect opens a masked local "
+            "dialog to save or replace a key. Never ask for secrets in chat or tool arguments. "
+            "remove only deletes the WayGo copy. skip/resume control future optional prompts."
+        ),
+        "inputSchema": {"type": "object", "additionalProperties": False, "properties": {
+            "action": {"type": "string", "enum": list(provider_auth.ACTIONS), "default": "status"},
+            "provider": {"type": "string", "enum": list(provider_auth.PROVIDERS),
+                         "description": "Only for begin, connect or remove."},
+            "confirm": {"type": "boolean", "default": False},
+        }},
     },
     {
         "name": "waygo_status",
@@ -539,6 +555,10 @@ TOOLS: list[dict[str, Any]] = [
 
 
 def dispatch_tool(name: str, args: dict[str, Any]) -> Any:
+    if name == "waygo_provider_auth":
+        if not isinstance(args, dict) or args.keys() - {"action", "provider", "confirm"}:
+            raise ValueError("只接收操作、平台和确认选项。禁止在参数中传入任何密钥。")
+        return provider_auth.manage(**args)
     if name in ("waygo_feishu_sync", "waygo_render_route_map"):
         for flag in ("confirm", "send_feishu"):
             if flag in args and not isinstance(args[flag], bool):
@@ -546,7 +566,9 @@ def dispatch_tool(name: str, args: dict[str, Any]) -> Any:
     if name == "waygo_status":
         st = capability_status()
         st["rail_mcp_configured"] = rail_configured()
-        st["domestic"] = domestic_status()
+        auth = provider_auth.status()
+        st["domestic"] = domestic_status(auth)
+        st["provider_auth"] = {k: auth[k] for k in ("offer_setup", "skipped")}
         prof = load_profile()
         st["planning_style"] = prof.get("planning_style", "flexible")
         st["saved_trips"] = len(list_trips())
