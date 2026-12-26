@@ -17,7 +17,7 @@ import datetime as dt
 import uuid
 from typing import Any
 
-ANCHOR_STOP_TYPES = {"station", "airport", "hotel"}
+ANCHOR_STOP_TYPES = {"station", "airport", "hotel", "train", "flight"}
 
 
 def _new_item_id(day_index: int) -> str:

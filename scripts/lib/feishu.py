@@ -22,7 +22,7 @@ from typing import Any
 
 from .deeplinks import build_stop_nav_links
 from .photos import is_xiaohongshu_post_url, normalize_xhs_post_url, resolve_stop_xhs_post
-from .pricing import compare_quotes
+from .pricing import compare_quotes, current_quotes, selected_budget
 from .storage import format_item_time, resolve_planning_style
 
 
@@ -636,6 +636,7 @@ _COMPANION_LABELS: dict[str, str] = {
     "parents": "带父母",
     "kids": "亲子游",
     "friends": "朋友结伴",
+    "group": "多人同行",
     "commando": "特种兵",
 }
 
@@ -777,7 +778,7 @@ def build_rich_doc_spec(
     dest = trip.get("destination", "")
     sync = trip.get("feishu_sync") or {}
     bt_url = bitable_url or sync.get("bitable_url", "")
-    comp = compare_quotes(trip.get("price_quotes") or [])
+    comp = compare_quotes(current_quotes(trip))
     cheapest = comp.get("lowest_true_cash")
     fastest = comp.get("fastest_door_to_door")
 
@@ -854,6 +855,9 @@ def build_rich_doc_spec(
             ]
         ),
     ]
+    budget_note = selected_budget(trip)
+    if budget_note:
+        overview_blocks.append(_doc_text_block([_doc_run(budget_note)]))
     if hotel_anchor:
         hotel_nav = build_stop_nav_links(hotel_anchor, place=hotel_anchor, city=dest, scope=scope)
         nav_link_count += 1
@@ -1039,7 +1043,13 @@ def build_rich_doc_spec(
         _add_block(_doc_divider_block())
         _add_heading("跨平台比价与预算摘要", level=2)
         summary_children: list[dict[str, Any]] = []
-        if cheapest:
+        hotel = comp.get("lowest_hotel")
+        if hotel:
+            summary_children.append(_doc_text_block([
+                _doc_run("最低住宿报价：", bold=True),
+                _doc_run(f"{hotel['label']}（{hotel['cash_display']}）"),
+            ]))
+        if cheapest and cheapest["mode"] != "hotel":
             summary_children.append(
                 _doc_text_block(
                     [
@@ -1056,7 +1066,7 @@ def build_rich_doc_spec(
                     [
                         _doc_run("门到门最快：", bold=True),
                         _doc_run(
-                            f"{fastest['label']}（{fastest['door_to_door_display']}，真实落地 ¥{fastest['true_cash_total']:.0f}）"
+                            f"{fastest['label']}（{fastest['door_to_door_display']}，{fastest['cash_display']}）"
                         ),
                     ]
                 )
@@ -1072,9 +1082,9 @@ def build_rich_doc_spec(
                     [
                         _doc_run(f"{it['label']}（{it['platform'] or '-'} / {it['mode']}）：", bold=True),
                         _doc_run(
-                            f"裸价 ¥{it['base_fare']:.0f} + 隐性现金 ¥{it['hidden_cash_total']:.0f}"
-                            + (f" - 优惠 ¥{it['discount_total']:.0f}" if it["discount_total"] else "")
-                            + f" = 真实落地 ¥{it['true_cash_total']:.0f} ｜ 门到门 {it['door_to_door_display']}"
+                            f"裸价 ¥{it['base_fare']:.2f} ｜ 隐性现金 {it['hidden_cash_display']}"
+                            + (f" ｜ 优惠 ¥{it['discount_total']:.2f}" if it["discount_total"] else "")
+                            + f" ｜ 落地总额 {it['cash_display']} ｜ 门到门 {it['door_to_door_display']}"
                         ),
                     ]
                 )
@@ -1311,7 +1321,7 @@ def build_trip_card(
     image_keys: list[dict[str, Any]] | None = None,
 ) -> dict[str, Any]:
     """Build a mobile-first Feishu interactive card linking straight to the rich travel handbook."""
-    comparison = compare_quotes(trip.get("price_quotes") or [])
+    comparison = compare_quotes(current_quotes(trip))
     cheapest = comparison.get("lowest_true_cash")
     fastest = comparison.get("fastest_door_to_door")
     sync = trip.get("feishu_sync") or {}
@@ -1326,15 +1336,24 @@ def build_trip_card(
         f"**同行与预算**：{comp_zh}｜成员 {', '.join(trip.get('travelers') or ['我'])}"
         + (f"｜总预算 ¥{trip['budget_cny']:.0f}" if trip.get("budget_cny") else ""),
     ]
+    budget_note = selected_budget(trip)
+    if budget_note:
+        summary_lines.append(budget_note)
     if hotel_anchor:
         summary_lines.append(f"**住宿锚点**：{hotel_anchor}")
-    if cheapest:
+    if cheapest and cheapest["mode"] != "hotel":
         summary_lines.append(
-            f"**最低真实落地价**：{cheapest['label']}（¥{cheapest['true_cash_total']:.0f}，门到门 {cheapest['door_to_door_display']}）"
+            f"**已核算方案中的最低落地价**：{cheapest['label']}（{cheapest['cash_display']}，门到门 {cheapest['door_to_door_display']}）"
         )
+    base = comparison.get("lowest_base_fare")
+    if base and base["true_cash_total"] is None:
+        summary_lines.append(f"**最低票面价**：{base['label']}（¥{base['base_fare']:g}，{base['cash_display']}）")
+    hotel = comparison.get("lowest_hotel")
+    if hotel:
+        summary_lines.append(f"**最低住宿报价**：{hotel['label']}（{hotel['cash_display']}）")
     if fastest and (not cheapest or fastest["label"] != cheapest["label"]):
         summary_lines.append(
-            f"**门到门最快**：{fastest['label']}（{fastest['door_to_door_display']}，真实落地 ¥{fastest['true_cash_total']:.0f}）"
+            f"**门到门最快**：{fastest['label']}（{fastest['door_to_door_display']}，{fastest['cash_display']}）"
         )
 
     day_digest = _build_card_day_digest(trip)
@@ -1442,14 +1461,14 @@ def build_doc_lines(trip: dict[str, Any], planning_style: str | None = None) -> 
     if trip.get("budget_cny") is not None:
         lines.append(f"预算目标：¥{trip['budget_cny']:.0f}")
 
-    comp = compare_quotes(trip.get("price_quotes") or [])
+    comp = compare_quotes(current_quotes(trip))
     if comp["items"]:
         lines.append("## 跨平台透明比价（真实落地总现金 vs 门到门耗时）")
         for it in comp["items"]:
             lines.append(
                 f"- {it['label']} ({it['platform'] or '-'} / {it['mode']})："
-                f"裸价 ¥{it['base_fare']:.0f} + 隐性现金 ¥{it['hidden_cash_total']:.0f} - 优惠 ¥{it['discount_total']:.0f} "
-                f"= 真实落地 ¥{it['true_cash_total']:.0f} ｜ 门到门耗时 {it['door_to_door_display']}"
+                f"裸价 ¥{it['base_fare']:.2f} ｜ 隐性现金 {it['hidden_cash_display']} ｜ 优惠 ¥{it['discount_total']:.2f} "
+                f"｜ 落地总额 {it['cash_display']} ｜ 门到门耗时 {it['door_to_door_display']}"
             )
         for w in comp["warnings"]:
             lines.append(f"提示：{w}")
@@ -1490,7 +1509,7 @@ def build_doc_lines(trip: dict[str, Any], planning_style: str | None = None) -> 
 
 def build_bitable_payload(trip: dict[str, Any]) -> dict[str, Any]:
     """Prepare structured Bitable tables (Quotes and Daily Itinerary)."""
-    comp = compare_quotes(trip.get("price_quotes") or [])
+    comp = compare_quotes(current_quotes(trip))
     itinerary_records: list[dict[str, Any]] = []
     for d_idx, day in enumerate(trip.get("itinerary") or [], start=1):
         day_label = f"Day {d_idx}"
@@ -1531,10 +1550,12 @@ def build_bitable_payload(trip: dict[str, Any]) -> dict[str, Any]:
                         "平台": it["platform"],
                         "方式": it["mode"],
                         "票面裸价": it["base_fare"],
-                        "硬性隐性现金": it["hidden_cash_total"],
-                        "真实落地总现金": it["true_cash_total"],
+                        **({"硬性隐性现金": it["hidden_cash_total"], "真实落地总现金": it["true_cash_total"]}
+                           if it["true_cash_total"] is not None else {}),
                         "门到门耗时": it["door_to_door_display"],
-                        "退改与备注": " / ".join(x for x in (it["refund_policy"], it["notes"]) if x),
+                        "退改与备注": " / ".join(x for x in (
+                            it["refund_policy"], it["notes"], it["cash_display"] if it["true_cash_total"] is None else ""
+                        ) if x),
                     }
                     for it in comp["items"]
                 ],

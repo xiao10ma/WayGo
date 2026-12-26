@@ -7,6 +7,10 @@ WayGo 原生遵循「**一套核心逻辑，三种通用接入面**」设计：
 
 ---
 
+## 面向多人试用
+
+个人模式可读写行程并连接飞书。多人产品请单独部署[只读查询模式](domestic-search.md#多人试用和公开发布)，使用 `--search-only` 启动并导出 OpenAPI。国内上游由运营方按授权启用，不向普通用户索取开发者凭证。
+
 ## 一、各平台适配矩阵与诚实边界
 
 | 平台 | 接入自由度 | 推荐接入方式 | 说明 |
@@ -58,11 +62,18 @@ WayGo 原生遵循「**一套核心逻辑，三种通用接入面**」设计：
      }
    }
    ```
-2. **暴露的 MCP 工具列表（22 个）**：
-   - 档案与行程：`waygo_status`、`waygo_profile_get`、`waygo_profile_update`、`waygo_trip_create`、`waygo_trip_list`、`waygo_trip_get`、`waygo_trip_update`、`waygo_trip_itinerary_patch`
-   - 实时查询与比价：`waygo_12306_query`、`waygo_amap_poi`、`waygo_amap_route`、`waygo_generate_links`、`waygo_compare_quotes`、`waygo_compare_offpeak`
-   - 天气、地图与打包：`waygo_check_weather`、`waygo_render_route_map`、`waygo_generate_reminders`、`waygo_generate_checklist`、`waygo_monitor_trip`
-   - 飞书扫码与同步：`waygo_feishu_auth_begin`、`waygo_feishu_auth_poll`、`waygo_feishu_sync`（默认 `confirm=false` Dry-run 保护）
+2. **可用工具以 `tools/list` 为准**。按用途查找时可参考下表。
+
+   | 用途 | MCP 工具 |
+   |---|---|
+   | 档案与行程 | `waygo_status`、`waygo_profile_get`、`waygo_profile_update`、`waygo_trip_create`、`waygo_trip_list`、`waygo_trip_get`、`waygo_trip_update`、`waygo_trip_itinerary_patch` |
+   | 往返决策和本地存档 | `waygo_decide_trip`、`waygo_apply_plan`（[预览和确认流程](domestic-search.md#确认方案与生成行程)） |
+   | 查价与错峰 | `waygo_quick_search`、`waygo_domestic_search`、`waygo_travel_guides`、`waygo_generate_links`、`waygo_12306_query`、`waygo_train_quotes`、`waygo_flight_quotes`、`waygo_hotel_quotes`、`waygo_compare_quotes`、`waygo_compare_offpeak` |
+   | 天气、提醒与复查 | `waygo_check_weather`、`waygo_generate_reminders`、`waygo_generate_checklist`、`waygo_monitor_trip` |
+   | 地图 | `waygo_amap_poi`、`waygo_amap_route`、`waygo_geocode_place`、`waygo_transfer_route`、`waygo_render_route_map` |
+   | 飞书 | `waygo_feishu_auth_begin`、`waygo_feishu_auth_poll`、`waygo_feishu_sync` |
+
+   国内机酒先按[国内平台说明](domestic-search.md)查价，也可使用 [Wego 公开 MCP](price-comparison.md#wego-机票和住宿报价)。火车票可用内置 `waygo_12306_query`，也可在运行 WayGo 的机器上[配置可选的 12306 MCP](price-comparison.md#可选的-12306-实时车票查询)。地图定位用 `city` 和 `place` 查询，未配置高德时可使用免密钥服务。将返回的 `lat`、`lng` 和 `coord_sys` 一起传给地图的 `stops`，避免坐标偏移。同步飞书和发送地图都先用 `confirm=false` 预览，用户明确确认后再写入。
 
 ---
 

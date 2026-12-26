@@ -115,6 +115,7 @@
     background-position: center;
     color: #faf8f5;
   }
+  .cover-card:not(.has-photo) { min-height: 100px; }
   .cover-card.has-photo::before {
     content: "";
     position: absolute;
@@ -280,6 +281,16 @@
   body.poster-mode .map-card {
     height: 196px;
   }
+  .day-order {
+    margin: 12px 0 14px;
+    padding: 12px 14px;
+    background: var(--surface-tint);
+    border-radius: var(--radius-md);
+    font-size: 13px;
+    line-height: 1.8;
+  }
+  .day-order strong { display: block; font-size: 11px; color: var(--ink-soft); }
+  .day-order span { color: var(--accent); margin: 0 4px; }
   .leaflet-tile-pane {
     filter: saturate(0.72) contrast(1.02) brightness(1.01);
   }
@@ -952,6 +963,10 @@
     metaItems.push(`<span class="meta-item">${icon("hotel", 13)}<span>${esc(DATA.hotel_anchor)}</span></span>`);
   }
 
+  if (DATA.selected_budget) {
+    metaItems.push(`<span>${esc(DATA.selected_budget)}</span>`);
+  }
+
   function icsEscape(str) {
     return String(str || "")
       .replace(/\\/g, "\\\\")
@@ -1192,6 +1207,7 @@
         <svg id="svg-slot-${day.day_index}" viewBox="0 0 400 196" style="display:none;width:100%;height:100%;background:#f2ede6"></svg>
         <div id="hub-slot-${day.day_index}"></div>
       </div>
+      ${day.warning ? `<p class="meta-strip">${esc(day.warning)}</p>` : ""}
       <div class="stops-stack">${cardsHtml}</div>
       ${planBHtml}
     `;
@@ -1414,7 +1430,12 @@
     const pts = plotted.length ? plotted : (day.stops || []).filter(s => s.map_lat != null && s.map_lng != null);
     svgEl.style.display = "block";
     if (!pts.length) {
-      svgEl.innerHTML = `<text x="200" y="102" text-anchor="middle" fill="#8c857b" font-size="12">行程站点定位中</text>`;
+      const card = document.getElementById(`map-card-${day.day_index}`);
+      const order = day.stops.map(s => esc(s.place || s.short_name || s.name)).join("<span>→</span>");
+      card.className = "day-order";
+      card.innerHTML = order
+        ? `<strong>今日顺序 · 暂无地图坐标</strong>${order}`
+        : `<strong>${esc(day.theme || "自由安排")}</strong>`;
       return;
     }
     const minLat = Math.min(...pts.map(p => p.map_lat));
@@ -1435,6 +1456,7 @@
     const segs = [];
     for (let i = 0; i < coords.length - 1; i++) {
       const a = coords[i], b = coords[i + 1];
+      if (b.stop.seq !== a.stop.seq + 1) continue;
       const mx = (a.x + b.x) / 2, my = (a.y + b.y) / 2;
       const dx = b.x - a.x, dy = b.y - a.y;
       const cx = mx - dy * 0.14, cy = my + dx * 0.14;
@@ -1514,6 +1536,7 @@
     const lineColor = DAY_COLORS[(day.day_index - 1) % DAY_COLORS.length];
     for (let i = 0; i < plotted.length - 1; i++) {
       const a = plotted[i], b = plotted[i + 1];
+      if (b.seq !== a.seq + 1) continue;
       const polyPts = Array.isArray(a.route_polyline) && a.route_polyline.length >= 2
         ? a.route_polyline
         : [[a.map_lat, a.map_lng], [b.map_lat, b.map_lng]];

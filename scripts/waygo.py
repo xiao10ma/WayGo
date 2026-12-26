@@ -15,8 +15,9 @@ SCRIPT_DIR = Path(__file__).resolve().parent
 if str(SCRIPT_DIR) not in sys.path:
     sys.path.insert(0, str(SCRIPT_DIR))
 
-from lib.amap import estimate_route, search_poi
+from lib.amap import MAP_PROVIDER, estimate_route, search_poi
 from lib.deeplinks import generate_links
+from lib.domestic import domestic_search, domestic_status
 from lib.feishu import (
     FeishuError,
     auto_send_map_images_to_personal_dm,
@@ -29,17 +30,24 @@ from lib.feishu import (
     sync_trip_to_feishu,
 )
 from lib.feishu_auth import begin_qr_registration, check_current_feishu_status, poll_qr_registration
+from lib.guides import travel_guides
 from lib.itinerary import patch_itinerary
 from lib.journal import render_trip_journal
 from lib.pricing import (
     compare_offpeak_windows,
     compare_quotes,
+    current_quotes,
     diff_price_snapshots,
+    previous_prices,
     render_comparison_markdown,
 )
+from lib import decision
+from lib.apply_plan import apply_plan
+from lib.quick import QUICK_FIELDS, quick_search
+from lib.rail import rail_configured, train_quotes
 from lib.rail12306 import merge_quotes_into_trip, query_12306_trains
 from lib.reminders import generate_packing_checklist, generate_reminders
-from lib.routemap import render_route_map, render_trip_route_map
+from lib.routemap import render_route_map, render_trip_route_map, transfer_route
 from lib.storage import (
     add_trip_review,
     capability_status,
@@ -55,6 +63,7 @@ from lib.storage import (
     update_trip,
 )
 from lib.weather import fetch_weather
+from lib.wego import wego_quotes
 from lib.wizard import run_interactive_menu
 
 
@@ -88,6 +97,8 @@ def _split_csv(val: str | None) -> list[str] | None:
 
 def cmd_status(_args: argparse.Namespace) -> None:
     status = capability_status()
+    status["rail_mcp_configured"] = rail_configured()
+    status["domestic"] = domestic_status()
     profile = load_profile()
     status["profile_initialized"] = bool(profile.get("home_city") or profile.get("updated_at"))
     status["home_city"] = profile.get("home_city", "")
@@ -258,22 +269,85 @@ def cmd_links(args: argparse.Namespace) -> None:
     _emit(res)
 
 
+def cmd_quick(args: argparse.Namespace) -> None:
+    _emit(quick_search({k: getattr(args, k) for k in QUICK_FIELDS if getattr(args, k) is not None}))
+
+
+def cmd_decide(args: argparse.Namespace) -> None:
+    _emit(decision.decide_trip({k: getattr(args, k) for k in decision.FIELDS if getattr(args, k) is not None}))
+
+
+def cmd_apply_plan(args: argparse.Namespace) -> None:
+    result = json.load(sys.stdin) if args.file == "-" else _read_json_arg(args.file, None)
+    _emit(apply_plan(result, args.plan_index, confirm=args.confirm, posters=not args.no_poster))
+
+
+def cmd_domestic(args: argparse.Namespace) -> None:
+    providers = _split_csv(args.providers) if args.providers is not None else None
+    result = domestic_search(
+        args.kind, trip_id=args.trip, origin=args.origin, destination=args.destination, start_date=args.start,
+        end_date=args.end, adults=args.adults, providers=providers, limit=args.limit, save=args.save,
+    )
+    _emit(result)
+    if not result["ok"]:
+        raise SystemExit(1)
+
+
+def cmd_guides(args: argparse.Namespace) -> None:
+    notes = _read_json_arg(args.file, args.json) if args.file or args.json else None
+    _emit(travel_guides(trip_id=args.trip, destination=args.destination, topic=args.topic, notes=notes, save=args.save))
+
+
+def cmd_trains(args: argparse.Namespace) -> None:
+    result = train_quotes(
+        trip_id=args.trip, origin=args.origin, destination=args.destination, depart_date=args.depart,
+        seat=args.seat, limit=args.limit, save=args.save,
+    )
+    _emit(result)
+    if not result["ok"]:
+        raise SystemExit(1)
+
+
+def cmd_wego(args: argparse.Namespace) -> None:
+    result = wego_quotes(
+        args.kind, trip_id=args.trip, destination=args.destination, start_date=args.start,
+        origin=getattr(args, "origin", ""), end_date=getattr(args, "end", ""),
+        adults=getattr(args, "adults", 1), limit=args.limit, save=args.save,
+    )
+    _emit(result)
+    if not result["ok"]:
+        raise SystemExit(1)
+
+
+def cmd_transfer(args: argparse.Namespace) -> None:
+    _emit(transfer_route(args.city, args.origin, args.destination, args.scope))
+
+
 def cmd_compare(args: argparse.Namespace) -> None:
-    if args.file or args.json or not sys.stdin.isatty():
-        quotes = _read_json_arg(args.file, args.json)
-        if isinstance(quotes, dict) and "quotes" in quotes:
-            quotes = quotes["quotes"]
-        if args.trip:
-            trip = load_trip(args.trip)
-            trip["price_quotes"] = quotes
-            save_trip(trip)
+    inline = args.json
+    if not args.file and not inline and not sys.stdin.isatty():
+        inline = sys.stdin.read().strip()
+    if args.file or inline:
+        data = _read_json_arg(args.file, inline)
+        if isinstance(data, dict) and data.get("ok") is False:
+            raise ValueError("查询失败，未更新报价。")
+        quotes = data.get("quotes") if isinstance(data, dict) else data
+        if not isinstance(quotes, list) or not all(isinstance(q, dict) for q in quotes):
+            raise ValueError("报价应为数组或包含 quotes 数组的对象。")
+        if args.trip and isinstance(data, dict) and "price_snapshot" in data:
+            raise ValueError("请在查价命令上使用 --trip <id> --save，避免覆盖已有报价。")
     elif args.trip:
         trip = load_trip(args.trip)
-        quotes = trip.get("price_quotes") or []
+        quotes = current_quotes(trip)
     else:
         raise ValueError("请通过 --trip 或 --file/--json 提供待比价方案。")
 
-    res = compare_quotes(quotes)
+    transfers = json.loads(args.transfers) if args.transfers else None
+    res = compare_quotes(quotes, transfers)
+    if args.trip and (args.file or inline):
+        trip = load_trip(args.trip)
+        trip["price_quotes"] = quotes
+        save_trip(trip)
     if args.format == "markdown":
         _emit(render_comparison_markdown(res), as_json=False)
     else:
@@ -377,6 +451,7 @@ def cmd_amap(args: argparse.Namespace) -> None:
     if args.action == "poi":
         res = search_poi(
             keywords=args.keywords,
+            map_provider=args.map_provider or "auto",
             city=args.city or "",
             types=args.types or "",
             limit=args.limit,
@@ -389,6 +464,7 @@ def cmd_amap(args: argparse.Namespace) -> None:
             city=args.city or "",
             dest_city=args.dest_city or "",
             mode=args.mode,
+            map_provider=args.map_provider or "auto",
         )
         _emit(res)
 
@@ -418,8 +494,22 @@ def cmd_monitor(args: argparse.Namespace) -> None:
 
     if args.snapshot_file or args.snapshot_json:
         current_items = _read_json_arg(args.snapshot_file, args.snapshot_json)
+        if isinstance(current_items, dict):
+            # Accept full provider results without mixing dates or routes.
+            hotel = current_items.get("source") in ("wego/hotel", "domestic/hotel")
+            matches = (
+                current_items.get("destination") == trip["destination"].strip()
+                and current_items.get("depart_date") == trip["start_date"]
+                and (current_items.get("check_out") == trip["end_date"] if hotel
+                     else current_items.get("origin") == trip["origin"].strip())
+            )
+            if current_items.get("ok") is not True or not matches or not current_items.get("price_snapshot"):
+                raise ValueError("查询无有效报价或路线日期与行程不符，未记录快照。")
+            current_items = current_items["price_snapshot"]
+        if not isinstance(current_items, list) or not all(isinstance(item, dict) for item in current_items):
+            raise ValueError("价格快照应为数组或查价命令的完整结果。")
         snapshots = trip.setdefault("price_snapshots", [])
-        prev_items = snapshots[-1]["items"] if snapshots else []
+        prev_items = previous_prices(snapshots, current_items)
         diff = diff_price_snapshots(prev_items, current_items, target_price=args.target_price)
         report["price_diff"] = diff
         report["alerts"].extend(diff["alerts"])
@@ -834,11 +924,104 @@ def build_parser() -> argparse.ArgumentParser:
     s_links.add_argument("--adults", type=int, default=1)
     s_links.set_defaults(func=cmd_links)
 
+    decide = sub.add_parser("decide", help="1 至 9 位成人往返方案，比较票价、住宿、预算和游玩时间")
+    for field, spec in decision.FIELDS.items():
+        flag = {"start_date": "start", "end_date": "end"}.get(field, field.replace("_", "-"))
+        options = {"dest": field, "required": field in decision.REQUIRED, "help": spec.get("description")}
+        if spec["type"] == "boolean":
+            options["action"] = "store_true"
+        else:
+            options["type"] = {"object": json.loads, "array": json.loads, "number": float, "integer": int}.get(spec["type"], str)
+            options["choices"] = spec.get("enum")
+        decide.add_argument("--" + flag, **options)
+    decide.set_defaults(func=cmd_decide)
+
+    apply = sub.add_parser("apply-plan", help="预览或确认选中的往返方案，生成本地行程和手账")
+    apply.add_argument("--file", required=True, help="本次 decide 原始输出，- 表示标准输入")
+    apply.add_argument("--plan-index", required=True, type=int, help="方案序号，从 0 开始")
+    apply.add_argument("--confirm", action="store_true", help="用户确认后新建行程，不发送飞书")
+    apply.add_argument("--no-poster", action="store_true", help="仅生成本地手账页面，跳过 PNG")
+    apply.set_defaults(func=cmd_apply_plan)
+
+    quick = sub.add_parser("quick", help="免配置查天气、余票和机票，比较含接驳和机建燃油的总价或耗时")
+    quick.add_argument("--guide-topic")
+    quick.add_argument("--depth", choices=QUICK_FIELDS["depth"]["enum"])
+    quick.add_argument("--origin-place")
+    quick.add_argument("--destination-place")
+    quick.add_argument("--transfer-mode", choices=QUICK_FIELDS["transfer_mode"]["enum"])
+    quick.add_argument("--origin")
+    quick.add_argument("--destination", required=True)
+    quick.add_argument("--start", dest="start_date", required=True)
+    quick.add_argument("--end", dest="end_date")
+    quick.add_argument("--kind", choices=QUICK_FIELDS["kind"]["enum"])
+    quick.add_argument("--preference", choices=QUICK_FIELDS["preference"]["enum"])
+    quick.add_argument("--adults", type=int, choices=range(1, 10))
+    quick.add_argument("--rooms", type=int, choices=range(1, 10))
+    quick.add_argument("--keep-dates", action="store_true", help="用户已确认保留有降雨风险的日期")
+    quick.add_argument("--transfers", type=json.loads, help="按站点提供接驳费 JSON，默认每人，整车用 scope=party")
+    quick.add_argument("--flight-fees", type=json.loads, help="按报价 ID 或航班号提供已核实的机建燃油 JSON")
+    quick.add_argument("--map-provider", choices=MAP_PROVIDER["enum"], help="open 仅使用开源地图，跳过高德")
+    quick.set_defaults(func=cmd_quick)
+
+    domestic = sub.add_parser("domestic", help="查询国内平台，分开返回可比票价和待核候选")
+    domestic.add_argument("kind", choices=["flight", "train", "hotel"])
+    domestic.add_argument("--trip", default="")
+    domestic.add_argument("--origin", default="")
+    domestic.add_argument("--destination", default="")
+    domestic.add_argument("--start", default="")
+    domestic.add_argument("--end", default="")
+    domestic.add_argument("--adults", type=int, default=1)
+    domestic.add_argument("--providers", help="逗号分隔 fliggy,ctrip,meituan，空字符串只生成链接")
+    domestic.add_argument("--limit", type=int, default=5)
+    domestic.add_argument("--save", action="store_true", help="只更新有明确票价的来源")
+    domestic.set_defaults(func=cmd_domestic)
+
+    guides = sub.add_parser("guides", help="生成小红书攻略搜索，整理主动分享的笔记")
+    guides.add_argument("--trip", default="")
+    guides.add_argument("--destination", default="")
+    guides.add_argument("--topic", default="")
+    guides.add_argument("--file", help="笔记数组，每条含 url，可选 summary 和 published")
+    guides.add_argument("--json")
+    guides.add_argument("--save", action="store_true")
+    guides.set_defaults(func=cmd_guides)
+
+    s_trains = sub.add_parser("trains", help="通过本机 12306 MCP 查询有余票的直达车次和单人票面价")
+    s_trains.add_argument("--trip")
+    s_trains.add_argument("--origin")
+    s_trains.add_argument("--destination")
+    s_trains.add_argument("--depart")
+    s_trains.add_argument("--seat", default="二等座")
+    s_trains.add_argument("--limit", type=int, default=5)
+    s_trains.add_argument("--save", action="store_true", help="更新行程中的自动车票报价，保留手动报价")
+    s_trains.set_defaults(func=cmd_trains)
+
+    for kind, help_text in (("flight", "查询单人单程直飞经济舱票价"), ("hotel", "查询一间房全程含税房价")):
+        query = sub.add_parser(kind + "s", help=help_text)
+        query.add_argument("--trip", default="")
+        query.add_argument("--destination", default="")
+        query.add_argument("--start", default="")
+        if kind == "flight":
+            query.add_argument("--origin", default="")
+        else:
+            query.add_argument("--end", default="", help="退房日期")
+            query.add_argument("--adults", type=int, choices=[1, 2], default=1)
+        query.add_argument("--limit", type=int, default=5)
+        query.add_argument("--save", action="store_true", help="仅更新行程中的该来源报价")
+        query.set_defaults(func=cmd_wego, kind=kind)
+
+    s_transfer = sub.add_parser("transfer", help="查询市内接驳路线距离和估时")
+    s_transfer.add_argument("--city", required=True)
+    s_transfer.add_argument("--origin", required=True)
+    s_transfer.add_argument("--destination", required=True)
+    s_transfer.add_argument("--scope", choices=["domestic", "international"], default="domestic")
+    s_transfer.set_defaults(func=cmd_transfer)
+
     # compare
     s_cmp = sub.add_parser("compare", help="计算真实落地总现金并对比门到门耗时")
     s_cmp.add_argument("--trip")
     s_cmp.add_argument("--file")
     s_cmp.add_argument("--json")
+    s_cmp.add_argument("--transfers", help="本次比价的接驳 JSON，按车站或机场代码提供 cash、minutes 和出发前 buffer_min")
     s_cmp.add_argument("--format", choices=["json", "markdown"], default="json")
     s_cmp.set_defaults(func=cmd_compare)
 
@@ -892,11 +1075,11 @@ def build_parser() -> argparse.ArgumentParser:
     s_rail.add_argument("--train-codes", help="逗号分隔指定要转为比价方案的车次号，如 G12,D3201")
     s_rail.add_argument("--save-to-trip", help="将生成的比价方案合并保存到指定 trip_id")
     s_rail.add_argument("--save-quotes", action="store_true", help="配合 --trip 使用，直接合并保存到该行程")
-    s_rail.add_argument("--origin-transfer", type=float, default=25.0)
-    s_rail.add_argument("--dest-transfer", type=float, default=20.0)
-    s_rail.add_argument("--origin-transfer-min", type=int, default=30)
-    s_rail.add_argument("--dest-transfer-min", type=int, default=25)
-    s_rail.add_argument("--buffer-min", type=int, default=35)
+    s_rail.add_argument("--origin-transfer", type=float, help="已确认的出发站接驳费（元），免费填 0，未知留空")
+    s_rail.add_argument("--dest-transfer", type=float, help="已确认的到达站接驳费（元），免费填 0，未知留空")
+    s_rail.add_argument("--origin-transfer-min", type=int, help="到出发站的接驳分钟数")
+    s_rail.add_argument("--dest-transfer-min", type=int, help="离开到达站的接驳分钟数")
+    s_rail.add_argument("--buffer-min", type=int, help="预留进站及候车分钟数")
     s_rail.set_defaults(func=cmd_12306)
 
     # amap POI & multi-modal commute route
@@ -907,6 +1090,7 @@ def build_parser() -> argparse.ArgumentParser:
     a_poi.add_argument("--city", help="限定城市（如 成都 / 临海）")
     a_poi.add_argument("--types", help="高德 POI 类型码（可选）")
     a_poi.add_argument("--limit", type=int, default=5)
+    a_poi.add_argument("--map-provider", choices=MAP_PROVIDER["enum"], help="open 仅使用开源地图，跳过高德")
     a_poi.set_defaults(func=cmd_amap)
 
     a_route = amap_sub.add_parser("route", help="测算两点间步行/公交地铁/驾车（含打车估价）耗时与距离")
@@ -915,6 +1099,7 @@ def build_parser() -> argparse.ArgumentParser:
     a_route.add_argument("--city", help="起点所在城市")
     a_route.add_argument("--dest-city", help="终点所在城市（跨城公交时使用）")
     a_route.add_argument("--mode", choices=["all", "walking", "transit", "driving"], default="all")
+    a_route.add_argument("--map-provider", choices=MAP_PROVIDER["enum"], help="open 仅使用开源地图，跳过高德")
     a_route.set_defaults(func=cmd_amap)
 
     # monitor

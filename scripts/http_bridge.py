@@ -18,6 +18,7 @@ import hmac
 import json
 import os
 import sys
+import threading
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 from typing import Any
@@ -27,20 +28,37 @@ if str(SCRIPT_DIR) not in sys.path:
     sys.path.insert(0, str(SCRIPT_DIR))
 
 from lib import __version__
-from lib.amap import estimate_route, search_poi
+from lib.amap import MAP_PROVIDER, estimate_route, search_poi
 from lib.deeplinks import generate_links
+from lib import decision
+from lib.domestic import PROVIDERS, SEARCH_FIELDS, domestic_search
 from lib.feishu import FeishuError, sync_trip_to_feishu
+from lib.guides import GUIDE_FIELDS, travel_guides
 from lib.itinerary import patch_itinerary
-from lib.pricing import compare_offpeak_windows, compare_quotes, diff_price_snapshots, render_comparison_markdown
-from lib.rail12306 import merge_quotes_into_trip, query_12306_trains
+from lib.pricing import compare_offpeak_windows, compare_quotes, diff_price_snapshots, previous_prices, render_comparison_markdown
+from lib.quick import QUICK_FIELDS, SOURCES, quick_search
+from lib.rail12306 import RAIL_ACCESS_FIELDS, merge_quotes_into_trip, query_12306_trains
 from lib.reminders import generate_packing_checklist, generate_reminders
 from lib.storage import capability_status, load_config, load_trip, now_iso, save_trip
 from lib.weather import fetch_weather
 
 
-def build_openapi_spec(server_url: str = "https://your-waygo-host.example.com") -> dict[str, Any]:
+SEARCH_PATHS = {"/api/links", "/api/domestic", "/api/guides", "/api/quick", "/api/decide", "/api/compare", "/api/offpeak"}
+_UPSTREAM_SLOTS = threading.BoundedSemaphore(4)
+
+
+def _search_schema(operation: str, summary: str, fields: dict, required: list[str]) -> dict:
+    schema = {"type": "object", "properties": fields, "required": required, "additionalProperties": False}
+    return {"post": {
+        "operationId": operation, "summary": summary,
+        "requestBody": {"required": True, "content": {"application/json": {"schema": schema}}},
+        "responses": {"200": {"description": "Read-only results and verification links"}},
+    }}
+
+
+def build_openapi_spec(server_url: str = "https://your-waygo-host.example.com", *, search_only: bool = False) -> dict[str, Any]:
     """Build an OpenAPI 3.0.3 schema ready to import into Coze (扣子) or OpenAI Actions."""
-    return {
+    spec = {
         "openapi": "3.0.3",
         "info": {
             "title": "WayGo Travel Planner Plugin API",
@@ -55,6 +73,24 @@ def build_openapi_spec(server_url: str = "https://your-waygo-host.example.com") 
         },
         "security": [{"BearerAuth": []}],
         "paths": {
+            "/api/decide": _search_schema(
+                "decideTrip", "Plan a domestic round trip for 1–9 adults. Show group and per-person amounts. Respect confirm_dates. Confirm hotel preferences "
+                "before searching stays. Return the selected itinerary in chat. No persistence. Never invent fees or call a subtotal a total.",
+                decision.FIELDS, decision.REQUIRED,
+            ),
+            "/api/quick": _search_schema(
+                "quickTravelSearch", "Compare same-flight fares, tax and transfers. Keep market_offers and room_offers out of total rankings. "
+                "Use guide_topic for POIs and notes. Check weather first.",
+                QUICK_FIELDS, ["destination", "start_date"],
+            ),
+            "/api/domestic": _search_schema(
+                "searchDomesticTravel", "Check domestic flights, trains or hotels. Only quotes are comparable.",
+                SEARCH_FIELDS, ["kind", "destination", "start_date"],
+            ),
+            "/api/guides": _search_schema(
+                "organizeTravelGuides", "Build Xiaohongshu searches and review shared notes without saving.",
+                GUIDE_FIELDS, ["destination"],
+            ),
             "/api/links": {
                 "post": {
                     "operationId": "generateTravelLinks",
@@ -92,7 +128,8 @@ def build_openapi_spec(server_url: str = "https://your-waygo-host.example.com") 
                                 "schema": {
                                     "type": "object",
                                     "required": ["quotes"],
-                                    "properties": {"quotes": {"type": "array", "items": {"type": "object"}}},
+                                    "properties": {"quotes": {"type": "array", "items": {"type": "object"}},
+                                                   "transfers": {"type": "object"}},
                                 }
                             }
                         },
@@ -190,6 +227,7 @@ def build_openapi_spec(server_url: str = "https://your-waygo-host.example.com") 
                                         "limit": {"type": "integer", "default": 15},
                                         "to_quotes": {"type": "boolean", "default": False},
                                         "quote_train_codes": {"type": "array", "items": {"type": "string"}},
+                                        **RAIL_ACCESS_FIELDS,
                                         "save_to_trip": {"type": "string"},
                                     },
                                 }
@@ -213,6 +251,7 @@ def build_openapi_spec(server_url: str = "https://your-waygo-host.example.com") 
                                     "properties": {
                                         "keywords": {"type": "string"},
                                         "city": {"type": "string"},
+                                        "map_provider": MAP_PROVIDER,
                                         "types": {"type": "string"},
                                         "limit": {"type": "integer", "default": 5},
                                     },
@@ -239,6 +278,7 @@ def build_openapi_spec(server_url: str = "https://your-waygo-host.example.com") 
                                         "destination": {"type": "string"},
                                         "city": {"type": "string"},
                                         "dest_city": {"type": "string"},
+                                        "map_provider": MAP_PROVIDER,
                                         "mode": {"type": "string", "enum": ["all", "walking", "transit", "driving"], "default": "all"},
                                     },
                                 }
@@ -355,9 +395,54 @@ def build_openapi_spec(server_url: str = "https://your-waygo-host.example.com") 
             },
         },
     }
+    if search_only:
+        spec["paths"] = {k: v for k, v in spec["paths"].items() if k in SEARCH_PATHS}
+        spec["info"]["description"] = "Read-only WayGo search, travel guides and price comparison."
+    return spec
 
 
-def handle_api_post(path: str, payload: dict[str, Any]) -> dict[str, Any]:
+def handle_api_post(path: str, payload: dict[str, Any], *, search_only: bool = False) -> dict[str, Any]:
+    if search_only and path not in SEARCH_PATHS:
+        raise KeyError("Unknown endpoint")
+    if not isinstance(payload, dict):
+        raise ValueError("请求须为 JSON 对象。")
+    if path in ("/api/quick", "/api/decide"):
+        allowed = SOURCES.intersection(s.strip() for s in os.getenv("WAYGO_BRIDGE_PROVIDERS", "").split(","))
+        search = quick_search if path == "/api/quick" else decision.decide_trip
+        slots = 1 if path == "/api/quick" else 2 + int(payload.get("stay") in ("private", "shared_ok"))
+        acquired = 0
+        try:
+            if allowed:
+                for _ in range(slots):
+                    if not _UPSTREAM_SLOTS.acquire(blocking=False):
+                        return search(payload, sources=frozenset())
+                    acquired += 1
+            return search(payload, sources=allowed)
+        finally:
+            for _ in range(acquired):
+                _UPSTREAM_SLOTS.release()
+    if path in ("/api/domestic", "/api/guides"):
+        fields = SEARCH_FIELDS if path == "/api/domestic" else GUIDE_FIELDS
+        if payload.keys() - fields.keys() or "destination" not in payload:
+            raise ValueError("只读查询需指定目的地，且只接受查询条件。")
+        if path == "/api/guides":
+            return travel_guides(**payload)
+        if not {"kind", "start_date"} <= payload.keys():
+            raise ValueError("请指定查价类别和日期。")
+        # The operator alone decides which upstream services may receive a query.
+        enabled = {s.strip() for s in os.getenv("WAYGO_BRIDGE_PROVIDERS", "").split(",")}
+        providers = [p for p in PROVIDERS if p in enabled]
+        if not providers or not _UPSTREAM_SLOTS.acquire(blocking=False):
+            result = domestic_search(**payload, providers=[])
+            result["message"] = "实时查询繁忙，请先打开平台核价。" if providers else "请选择平台查看实时价格。"
+            return result
+        try:
+            result = domestic_search(**payload, providers=providers)
+        finally:
+            _UPSTREAM_SLOTS.release()
+        if not result["ok"]:
+            result.update(mode="links_only", message="暂未取得实时结果，请打开平台核价。")
+        return result
     if path == "/api/links":
         return generate_links(
             origin=payload["origin"],
@@ -366,9 +451,10 @@ def handle_api_post(path: str, payload: dict[str, Any]) -> dict[str, Any]:
             return_date=payload.get("return_date", ""),
             scope=payload.get("scope", "domestic"),
             adults=int(payload.get("adults", 1)),
+            lookup_stations=not search_only,
         )
     if path == "/api/compare":
-        res = compare_quotes(payload["quotes"])
+        res = compare_quotes(payload["quotes"], payload.get("transfers"))
         res["markdown"] = render_comparison_markdown(res)
         return res
     if path == "/api/offpeak":
@@ -410,11 +496,7 @@ def handle_api_post(path: str, payload: dict[str, Any]) -> dict[str, Any]:
             seat_preference=payload.get("seat_preference"),
             to_quotes=need_quotes,
             quote_train_codes=payload.get("quote_train_codes"),
-            origin_transfer_cny=float(payload.get("origin_transfer_cny", 25.0)),
-            dest_transfer_cny=float(payload.get("dest_transfer_cny", 20.0)),
-            origin_transfer_min=int(payload.get("origin_transfer_min", 30)),
-            dest_transfer_min=int(payload.get("dest_transfer_min", 25)),
-            buffer_min=int(payload.get("buffer_min", 35)),
+            **{key: payload[key] for key in RAIL_ACCESS_FIELDS if key in payload},
         )
         if save_to_trip and res.get("ok") and res.get("compare_quotes"):
             target_trip = trip if (trip and trip["trip_id"] == save_to_trip) else load_trip(save_to_trip)
@@ -428,6 +510,7 @@ def handle_api_post(path: str, payload: dict[str, Any]) -> dict[str, Any]:
             keywords=payload["keywords"],
             city=payload.get("city", ""),
             types=payload.get("types", ""),
+            map_provider=payload.get("map_provider", "auto"),
             limit=int(payload.get("limit", 5)),
         )
     if path == "/api/amap/route":
@@ -437,6 +520,7 @@ def handle_api_post(path: str, payload: dict[str, Any]) -> dict[str, Any]:
             city=payload.get("city", ""),
             dest_city=payload.get("dest_city", ""),
             mode=payload.get("mode", "all"),
+            map_provider=payload.get("map_provider", "auto"),
         )
     if path == "/api/trip/get":
         return load_trip(payload["trip_id"])
@@ -488,7 +572,7 @@ def handle_api_post(path: str, payload: dict[str, Any]) -> dict[str, Any]:
         price_diff = None
         if payload.get("price_snapshot"):
             snaps = trip.setdefault("price_snapshots", [])
-            prev = snaps[-1]["items"] if snaps else []
+            prev = previous_prices(snaps, payload["price_snapshot"])
             price_diff = diff_price_snapshots(prev, payload["price_snapshot"], target_price=payload.get("target_price"))
             alerts.extend(price_diff["alerts"])
             snaps.append({"recorded_at": now_iso(), "items": payload["price_snapshot"]})
@@ -524,7 +608,7 @@ def handle_api_post(path: str, payload: dict[str, Any]) -> dict[str, Any]:
     raise KeyError(f"Unknown endpoint: {path}")
 
 
-def make_handler(token: str, public_url: str) -> type[BaseHTTPRequestHandler]:
+def make_handler(token: str, public_url: str, *, search_only: bool = False) -> type[BaseHTTPRequestHandler]:
     class WayGoHandler(BaseHTTPRequestHandler):
         def _send_json(self, status: int, data: Any) -> None:
             body = json.dumps(data, ensure_ascii=False, indent=2).encode("utf-8")
@@ -543,10 +627,13 @@ def make_handler(token: str, public_url: str) -> type[BaseHTTPRequestHandler]:
 
         def do_GET(self) -> None:
             if self.path == "/health":
-                self._send_json(200, {"ok": True, "version": __version__, "status": capability_status()})
+                health = {"ok": True, "version": __version__}
+                if not search_only:
+                    health["status"] = capability_status()
+                self._send_json(200, health)
                 return
             if self.path == "/openapi.json":
-                self._send_json(200, build_openapi_spec(public_url))
+                self._send_json(200, build_openapi_spec(public_url, search_only=search_only))
                 return
             self._send_json(404, {"ok": False, "error": "Not found"})
 
@@ -556,13 +643,16 @@ def make_handler(token: str, public_url: str) -> type[BaseHTTPRequestHandler]:
                 return
             try:
                 length = int(self.headers.get("Content-Length", "0"))
+                if search_only and not 0 <= length <= 128 * 1024:
+                    self._send_json(413, {"ok": False, "error": "Invalid request size"})
+                    return
                 raw = self.rfile.read(length) if length > 0 else b"{}"
                 payload = json.loads(raw.decode("utf-8"))
-                result = handle_api_post(self.path, payload)
+                result = handle_api_post(self.path, payload, search_only=search_only)
                 self._send_json(200, result)
             except KeyError as exc:
                 self._send_json(404, {"ok": False, "error": str(exc)})
-            except (ValueError, FileNotFoundError, FeishuError, json.JSONDecodeError) as exc:
+            except (ValueError, FileNotFoundError, FeishuError, TypeError, AttributeError, OverflowError) as exc:
                 self._send_json(400, {"ok": False, "error": str(exc)})
 
         def log_message(self, fmt: str, *args: Any) -> None:
@@ -577,11 +667,12 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument("--port", type=int, default=8765)
     parser.add_argument("--public-url", default="", help="Public HTTPS base URL to embed in OpenAPI spec")
     parser.add_argument("--dump-openapi", action="store_true", help="Print OpenAPI 3.0 JSON to stdout and exit")
+    parser.add_argument("--search-only", action="store_true", help="Only expose stateless search and comparison endpoints")
     args = parser.parse_args(argv)
 
     public_url = args.public_url or f"http://{args.host}:{args.port}"
     if args.dump_openapi:
-        print(json.dumps(build_openapi_spec(public_url), ensure_ascii=False, indent=2))
+        print(json.dumps(build_openapi_spec(public_url, search_only=args.search_only), ensure_ascii=False, indent=2))
         return 0
 
     token = os.environ.get("WAYGO_BRIDGE_TOKEN", "")
@@ -591,7 +682,7 @@ def main(argv: list[str] | None = None) -> int:
         )
         return 2
 
-    server = ThreadingHTTPServer((args.host, args.port), make_handler(token, public_url))
+    server = ThreadingHTTPServer((args.host, args.port), make_handler(token, public_url, search_only=args.search_only))
     sys.stderr.write(f"WayGo HTTP Bridge listening on http://{args.host}:{args.port} (OpenAPI: /openapi.json)\n")
     try:
         server.serve_forever()
