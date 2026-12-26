@@ -5,10 +5,12 @@ from __future__ import annotations
 import datetime as dt
 import http.client
 import re
+import subprocess
 from threading import Lock
 from concurrent.futures import ThreadPoolExecutor
 from typing import Any
 
+from . import provider_auth, tuniu
 from .access import ACCESS_FIELDS, access_routes, map_key, validate_access
 from .amap import MAP_PROVIDER
 from .deeplinks import generate_links
@@ -48,7 +50,7 @@ QUICK_FIELDS = {
 }
 _REQUIRED = {"destination", "start_date"}
 _PROVIDER_ERRORS = (OSError, ValueError, RuntimeError, TypeError, AttributeError, KeyError,
-                    IndexError, OverflowError, http.client.HTTPException)
+                    IndexError, OverflowError, http.client.HTTPException, subprocess.SubprocessError)
 _RAIL_SLOT = Lock()
 
 
@@ -161,7 +163,7 @@ def _recommend(rows: list[dict], preference: str) -> dict:
     message = f"{pick['platform']} {pick['label']}，票面 ¥{pick['base_fare']:g}"
     if comparable and cost["total"] is not None:
         if pick["mode"] == "flight":
-            label = "税费合计" if pick["source"] == "tourmind/flight" else "另计机建燃油"
+            label = "税费合计" if cost.get("fee_detail") == "aggregate" else "另计机建燃油"
             message += f"，{label} ¥{cost['ticket_fees']:g}" if cost["ticket_fees"] else "，机建燃油无需另加"
         message += (f"，两端接驳 ¥{cost['origin_transfer']:g} + ¥{cost['dest_transfer']:g}，"
                     f"{'预计' if cost['status'] == 'estimated' else ''}合计 ¥{cost['total']:g}")
@@ -367,9 +369,24 @@ def quick_search(request: dict[str, Any], *, sources: frozenset[str] = SOURCES, 
     key = map_key(sources, sources is SOURCES) if need_map and not use_open and "amap" in sources else ""
     if kind == "explore":
         guides = discover(dest, topic, key, sources)
+        status = result["sources"]
+        status.update({p: guides[p] for p in ("amap", "tavily", "photon") if p in guides})
+        if local_auth and "tuniu" in sources and request.get("depth") != "fast":
+            try:
+                offers = tuniu.tickets(provider_auth.tuniu_home(), dest, topic, start)
+                status["tuniu"] = "reference" if offers else "no_matching_price"
+                if offers:
+                    result["ticket_offers"] = {"tuniu": offers}
+            except FileNotFoundError:
+                status["tuniu"] = "not_installed"
+            except PermissionError:
+                status["tuniu"] = "authorization_required"
+            except _PROVIDER_ERRORS:
+                status["tuniu"] = "unavailable"
+            result.update(provider_auth.hints(status))
         return {**result, "guides": guides, "checked_at": now_iso(),
-                "sources": {p: guides[p] for p in ("amap", "tavily", "photon") if p in guides},
-                "status": "results" if guides["places"] or guides["indexed_notes"] else "no_verified_places"}
+                "status": "results" if guides["places"] or guides["indexed_notes"] or result.get("ticket_offers")
+                else "no_verified_places"}
 
     # A trip's last day is not a request for a return ticket.
     # Other channels and their deep links currently describe a solo ticket or one room.
@@ -383,7 +400,11 @@ def quick_search(request: dict[str, Any], *, sources: frozenset[str] = SOURCES, 
     product = "flight" if kind == "transport" else kind
     params = {"origin": "" if kind == "hotel" else origin, "destination": dest, "start_date": start,
               "end_date": end if kind == "hotel" else "", "adults": adults}
-    providers = [p for p in PROVIDERS if p in sources]
+    providers = [p for p in PROVIDERS if p in sources and (local_auth or p != "tuniu")]
+    if kind == "train" and rail:
+        # Preserve direct 12306 lookup. Only add Tuniu for users who opted in.
+        providers = (["tuniu"] if not group and "tuniu" in providers and
+                     provider_auth.tuniu_status()["state"] in ("configured", "refresh_pending") else [])
     status = result["sources"]
     if group:
         skipped = set(providers)
@@ -398,7 +419,7 @@ def quick_search(request: dict[str, Any], *, sources: frozenset[str] = SOURCES, 
             jobs["guides"] = pool.submit(discover, dest, topic, key, sources)
         if rail:
             jobs["12306"] = pool.submit(_rail_search, origin, dest, start, adults)
-        if not group and providers and not (kind == "train" and rail):
+        if not group and providers:
             jobs["domestic"] = pool.submit(domestic_search, product, providers=providers, limit=10,
                                            local_auth=local_auth, **params)
         if "tourmind" in sources and product in ("flight", "hotel"):
@@ -481,6 +502,11 @@ def quick_search(request: dict[str, Any], *, sources: frozenset[str] = SOURCES, 
             result.update(status="room_rates", recommendation={
                 "basis": "room_only", "message": f"TourMind 查到 {result['hotels_priced']} 家酒店的房型。"
                 f"{first['hotel']} {first['room']} 全程房费 ¥{first['room_total']:g}，含税总价待核。"})
+    if kind == "hotel" and result.get("unverified", {}).get("tuniu"):
+        result["warnings"].append("途牛酒店仅提供起价，不计入整段住宿费用。")
+        if not rows and not result.get("room_offers"):
+            result.update(status="reference_prices", recommendation={
+                "basis": "reference_only", "message": "途牛查到酒店起价，入住全程实付金额待核。"})
     if result.get("market_offers"):
         result["warnings"].append("market_offers 是各渠道的参考价，保留原币、计价单位和估算标记，不参与总价排名。")
         if not rows and not result.get("room_offers"):

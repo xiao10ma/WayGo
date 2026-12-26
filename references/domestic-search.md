@@ -180,9 +180,42 @@ python3 scripts/waygo.py status
 
 支持已安装在 PATH 的 `flyai` 和 `mttravel`。桌面客户端可通过 `WAYGO_NODE` 指定 Node 绝对路径。飞猪 CLI 可能发送设备环境信息。只在用户同意安装后执行所选平台的安装命令，再用 `auth status` 核对。
 
+### 途牛网页登录
+
+适用于个人本机 CLI 和 stdio MCP。使用[途牛官方命令行工具](https://open.tuniu.com/mcp/docs/apidoc/cli/install.html)和 [OAuth 授权](https://open.tuniu.com/mcp/docs/guide/mcp-auth.html)。先检查 `auth status` 中的 `providers.tuniu`。若为 `install_cli`，征得同意后用 Node.js 18 以上版本安装。以下命令固定版本，禁用安装脚本以免改写其他 Agent 的技能目录。已有可用的 `tuniu` 命令也可直接用。
+
+```bash
+npm install --prefix "$HOME/.local/share/waygo/tuniu-1.1.4" --save-exact --ignore-scripts tuniu-cli@1.1.4
+```
+
+1. 用户同意后调用 `waygo_provider_auth`，传 `{"action":"begin","provider":"tuniu","confirm":true}`。官方 CLI 用 `auth login --daemon` 等待授权回调，WayGo 核对官方地址并尝试打开浏览器。若 `browser_opened=false`，将当次 `setup` 登录链接提供给本人。不要让用户复制令牌、验证码或回调地址。
+2. 用户在官网确认后再调用 `status`。`pending` 表示仍在等待，`authorized=true` 表示 CLI 已有有效登录，具体可用服务以查询为准。`refresh_pending` 表示本机令牌已到刷新阶段，实际查询时由 CLI 尝试续期。`reconnect` 时提示重新登录。需要退出时经用户确认后用 `remove`，不传 `--all`。
+3. 官方 CLI 的凭证和临时授权文件仅由该用户的本地工具管理。WayGo 使用独立的 `$WAYGO_HOME/provider-auth/tuniu` 作为 CLI 主目录，默认位置在 `~/.config/waygo/` 下。不会继承用户其他客户端的登录或 `TUNIU_API_KEY`。HTTP 桥即使显式设置 `tuniu` 也不调用个人途牛账号。
+
+CLI 对应命令如下。登录与退出分别在需要时执行。
+
+```bash
+python3 scripts/waygo.py auth begin tuniu --confirm
+python3 scripts/waygo.py auth status
+python3 scripts/waygo.py auth remove tuniu --confirm
+```
+
+仅开放以下四个查询工具的第一页，不调用下单、支付或取消操作。
+
+| 用户需求 | 途牛工具 | WayGo 处理 |
+| --- | --- | --- |
+| [机票](https://open.tuniu.com/mcp/docs/apidoc/mcp/flightMCP.html) | `searchLowestPriceFlight` | 单人国内直飞经济舱。核对日期、机场与城市、余位，按 `basePrice` 和实际返回的 `totalTax` 计价。无法匹配机场的航班不参与排名。缺税费时仅显示票面价 |
+| [火车票](https://open.tuniu.com/mcp/docs/apidoc/mcp/trainMCP.html) | `searchLowestPriceTrain` | 单人直达 G/D/C 二等座，需有余票且车站可匹配城市。指定 `kind=train` 查询，保留 12306 独立结果 |
+| [酒店](https://open.tuniu.com/mcp/docs/apidoc/mcp/hotelMCP.html) | `tuniuHotelSearch` | 一间房、1 至 2 名成人，按入住及退房日查。最低价仅作候选起价，不计为全程房费 |
+| [门票](https://open.tuniu.com/mcp/docs/apidoc/mcp/ticketMCP.html) | `query_cheapest_tickets` | 本机 `quick` 的 `kind=explore, depth=full` 会发送目的地、公开景点名和日期。只展示覆盖出游日期的票种及起价对应团期，不作为指定日期实付价 |
+
+### 美团酒旅扫码验证
+
+2026-12-26 在隔离环境检查了[美团认证发布者的酒旅 Skill](https://skillhub.cn/skills/org-tzvk0vz3/meituan-trip) [1.0.1 版本包](https://api.skillhub.cn/api/v1/download?slug=meituan-trip&namespace=org-tzvk0vz3&version=1.0.1)。其中的授权子技能说明仅支持美团内网。安装器查找 `mtuser-pt-passport-*.tgz` 时退出，发布包里没有该文件，公共 npm 查询 `@mtuser/pt-passport` 返回 404。未能生成扫码授权请求，无法验证扫码后的酒旅权限。WayGo 保留[美团官方公开版的 Token 方式](https://skills.meituan.com/plaza/4)，不借用其他业务的扫码授权。
+
 ### 管理个人查价授权
 
-适用于单人本机的 Skill、CLI 和 stdio MCP。安装更新后重新加载 MCP 工具。用户可以先查价，跳过所有配置。需要增加渠道时，Agent 使用 `waygo_provider_auth`。除 `status` 外均需用户明确同意本次操作并传 `confirm=true`。平台参数 `provider` 只用于 `begin`、`connect`、`remove`，可选 `ctrip`、`fliggy`、`meituan`。
+适用于单人本机的 Skill、CLI 和 stdio MCP。安装更新后重新加载 MCP 工具。用户可以先查价，跳过所有配置。需要增加渠道时，Agent 使用 `waygo_provider_auth`。除 `status` 外均需用户明确同意本次操作并传 `confirm=true`。途牛单独按[网页登录](#途牛网页登录)操作。以下密钥流程适用于 `ctrip`、`fliggy`、`meituan`，平台参数 `provider` 只用于 `begin`、`connect`、`remove`。
 
 1. `status` 只检查本机。按 `state` 展示可尝试体验（`trial`）、需装官方工具（`install_cli`）、需配置（`key_required`）、已配置待实查（`configured`）或文件异常（`check_storage`）。不得把查询失败或额度用尽说成授权过期。
 2. `begin` 尝试打开[携程问道](https://www.ctrip.com/wendao/openclaw)、[飞猪 FlyAI](https://flyai.open.fliggy.com/) 或[美团开发者平台](https://developer.meituan.com/zh/v2/dev/token)。若浏览器未打开，展示返回的 `setup`。由用户在官网完成登录和申请，能否开通以平台为准。不要代填验证码。
@@ -208,7 +241,7 @@ HTTP 桥不提供授权管理或个人引导，也不读取该目录的个人凭
 
 ### 指定平台查询
 
-在日期确认后使用 `waygo_domestic_search`，一次只查一类。可传 `trip_id` 或单独的 `destination`、`start_date`，交通再传 `origin`，住宿再传 `end_date` 和 `adults`。只接受中文城市名。默认尝试三个平台，可用 `providers` 数组限制来源，空数组只生成链接。
+在日期确认后使用 `waygo_domestic_search`，一次只查一类。可传 `trip_id` 或单独的 `destination`、`start_date`，交通再传 `origin`，住宿再传 `end_date` 和 `adults`。只接受中文城市名。默认尝试可用渠道，可用 `providers` 数组限制来源，如 `["tuniu"]`。空数组只生成链接。
 
 ```bash
 python3 scripts/waygo.py domestic flight --trip <trip_id> --providers fliggy,ctrip --limit 5

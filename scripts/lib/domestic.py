@@ -15,12 +15,12 @@ from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 from typing import Any
 
-from . import fliggy_top, provider_auth
+from . import fliggy_top, provider_auth, tuniu
 from .deeplinks import CITY_META, generate_links
 from .pricing import save_live_batches
 from .storage import load_trip, now_iso
 
-PROVIDERS = {"fliggy": "飞猪", "fliggy_top": "飞猪京杭", "ctrip": "携程", "meituan": "美团"}
+PROVIDERS = {"fliggy": "飞猪", "fliggy_top": "飞猪京杭", "ctrip": "携程", "meituan": "美团", "tuniu": "途牛"}
 SEARCH_FIELDS = {
     "kind": {"type": "string", "enum": ["flight", "train", "hotel"]},
     "origin": {"type": "string", "description": "Chinese city name, required for flights and trains"},
@@ -263,6 +263,10 @@ def _ctrip_hotels(text: str, start: str, end: str) -> list[dict]:
 
 def _query(provider: str, kind: str, origin: str, dest: str, start: str, end: str,
            adults: int, limit: int, local: bool) -> tuple[list, dict]:
+    if provider == "tuniu":
+        if not local:
+            raise PermissionError
+        return tuniu.search(provider_auth.tuniu_home(), kind, origin, dest, start, end, adults, limit)
     if provider == "fliggy_top":
         return fliggy_top.search(origin, dest, start), {}
     if provider == "fliggy":
@@ -294,7 +298,7 @@ def domestic_search(
         providers = list(PROVIDERS)
     if (not isinstance(providers, list) or any(not isinstance(p, str) or p not in PROVIDERS for p in providers)
             or len(set(providers)) != len(providers)):
-        raise ValueError("请选择不重复的 fliggy、fliggy_top、ctrip、meituan 来源。")
+        raise ValueError("请选择不重复的 fliggy、fliggy_top、ctrip、meituan、tuniu 来源。")
     if kind not in ("flight", "train", "hotel") or type(limit) is not int or not 1 <= limit <= 20:
         raise ValueError("请选择机票、火车或酒店，每个平台返回 1 到 20 个候选。")
     if type(adults) is not int or adults not in (1, 2) or (kind != "hotel" and adults != 1):
@@ -327,6 +331,8 @@ def domestic_search(
                            lookup_stations=False)
     urls = links["hotels" if kind == "hotel" else "transport"]
     results, batches = {}, {}
+    if not local_auth:
+        providers = [p for p in providers if p != "tuniu"]
     if kind != "flight":
         providers = [p for p in providers if p != "fliggy_top"]
     with ThreadPoolExecutor(max_workers=4) as pool:
@@ -353,6 +359,8 @@ def domestic_search(
                            currency="CNY", notes="单人票面价，税费及行李额需核实" if kind == "flight" else "单人二等座")
                 if p == "fliggy_top":
                     row["notes"] = "单人销售价，已取得机建燃油明细，行李额需核实"
+                elif p == "tuniu" and "ticket_total" in row:
+                    row["notes"] = "单人票面价，途牛另返回税费合计，未拆分机建和燃油费"
                 elif row.get("hidden_cash_costs", {}).get("ticket_fees") == 0:
                     row["notes"] = "单人含税报价，行李额需核实"
                 chosen.setdefault(key, row)

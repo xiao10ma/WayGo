@@ -152,37 +152,40 @@ def run_feishu_setup() -> None:
 
 
 def run_provider_setup() -> None:
-    labels = {"check_storage": "请检查文件权限或格式", "install_cli": "需安装官方工具",
+    labels = {"login_required": "可用浏览器登录", "pending": "正在等待官网确认", "reconnect": "请重新登录",
+              "refresh_pending": "下次查价时尝试刷新", "check_storage": "请检查文件权限或格式", "install_cli": "需安装官方工具",
               "configured": "已配置，待查价核实", "key_required": "待配置", "trial": "可尝试免密钥查询"}
     while True:
         state = provider_auth.status()
         choices = [(p, f"{info['name']} · {labels[info['state']]}") for p, info in state["providers"].items()]
         toggle = "resume" if state["skipped"] else "skip"
         items = [(str(i), label) for i, (_, label) in enumerate(choices, 1)]
+        toggle_key = str(len(items) + 1)
         pick = _ask_choice("可选查价授权 · 跳过也能查价", items + [
-            ("4", "恢复接入提示" if state["skipped"] else "不再提示接入新渠道"), ("0", "暂时跳过 / 返回")
+            (toggle_key, "恢复接入提示" if state["skipped"] else "不再提示接入新渠道"), ("0", "暂时跳过 / 返回")
         ], default="0")
         if pick == "0":
             return
         try:
-            if pick == "4":
+            if pick == toggle_key:
                 provider_auth.manage(toggle, confirm=True)
                 return
             provider = choices[int(pick) - 1][0]
             info = state["providers"][provider]
             if not info["installed"]:
                 print("还需按 references/domestic-search.md 安装官方查询工具。")
-            action = _ask_choice(info["name"], [
+            options = [("1", "打开途牛官网登录"), ("3", "退出途牛登录"), ("0", "返回")] if provider == "tuniu" else [
                 ("1", "打开官方申请页面"), ("2", "输入或替换本机授权码（本机文件保存，未加密）"),
                 ("3", "移除 WayGo 保存的副本"), ("0", "返回")
-            ], default="0")
+            ]
+            action = _ask_choice(info["name"], options, default="0")
             if action == "0" or (action == "3" and _ask("确认移除？(y/N)").lower() != "y"):
                 continue
             result = provider_auth.manage({"1": "begin", "2": "connect", "3": "remove"}[action],
                                           provider, confirm=True, terminal=action == "2")
             print(result["message"])
-            if action == "1" and not result["browser_opened"]:
-                print(info["setup"])
+            if action == "1" and result.get("browser_opened") is False:
+                print(result["setup"])
         except ValueError as exc:
             print(_c(str(exc), YELLOW))
 
@@ -224,7 +227,7 @@ def run_interactive_menu(first_run: bool = False) -> int:
                 ("3", "重新配置个人偏好档案"),
                 ("4", "飞书扫码一键绑定 / 修改飞书凭证"),
                 ("5", "查看手机端接入指引（扣子 Coze / 蚂蚁灵光 2.0）"),
-                ("6", "管理携程、飞猪和美团查价授权"),
+                ("6", "管理途牛、携程、飞猪和美团查价授权"),
                 ("0", "退出（回到你的 AI Agent 对话即可随时自然语言唤起 WayGo）"),
             ],
             default="0",

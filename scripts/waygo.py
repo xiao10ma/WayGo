@@ -798,7 +798,7 @@ def build_parser() -> argparse.ArgumentParser:
 
     auth = sub.add_parser("auth", help="本机查价授权管理，密钥只能在弹窗或交互终端中输入")
     auth.add_argument("action", choices=provider_auth.ACTIONS, nargs="?", default="status")
-    auth.add_argument("provider", choices=list(provider_auth.PROVIDERS), nargs="?")
+    auth.add_argument("provider", choices=list(provider_auth.TARGETS), nargs="?")
     auth.add_argument("--confirm", action="store_true", help="用户明确同意本次操作")
     auth.add_argument("--terminal", action="store_true", help="connect 时改用本人终端隐藏输入")
     auth.set_defaults(func=cmd_auth)
@@ -984,7 +984,7 @@ def build_parser() -> argparse.ArgumentParser:
     domestic.add_argument("--start", default="")
     domestic.add_argument("--end", default="")
     domestic.add_argument("--adults", type=int, default=1)
-    domestic.add_argument("--providers", help="逗号分隔 fliggy,ctrip,meituan，空字符串只生成链接")
+    domestic.add_argument("--providers", help="逗号分隔 fliggy,fliggy_top,ctrip,meituan,tuniu，空字符串只生成链接")
     domestic.add_argument("--limit", type=int, default=5)
     domestic.add_argument("--save", action="store_true", help="只更新有明确票价的来源")
     domestic.set_defaults(func=cmd_domestic)

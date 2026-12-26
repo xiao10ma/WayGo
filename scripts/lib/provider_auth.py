@@ -14,6 +14,8 @@ import tempfile
 import warnings
 import webbrowser
 
+from . import tuniu
+
 # The CLIs read their own config format under HOME. Give each managed key a
 # private HOME, so replacing/removing it never modifies another app's config.
 PROVIDERS = {
@@ -26,6 +28,7 @@ BUNDLES = {
     "meituan": "mttravel-1.0.16/node_modules/@meituan-travel/travel-cli/mttravel-bundle.cjs",
 }
 ACTIONS = ("status", "begin", "connect", "remove", "skip", "resume")
+TARGETS = (*PROVIDERS, "tuniu")
 
 
 def command(provider: str) -> list[str]:
@@ -47,7 +50,7 @@ def provider_home(provider: str) -> Path:
     return _root() / provider
 
 
-def _private(path: Path, *, create=False) -> Path:
+def _private(path: Path, *, create=False, directory=False) -> Path:
     """Reject symlinks and insecure permissions within the managed tree."""
     root = _root()
     if create:
@@ -55,13 +58,13 @@ def _private(path: Path, *, create=False) -> Path:
     current = root.parent
     for part in path.relative_to(root.parent).parts:
         current = current / part
-        if create and current != path:
+        if create and (directory or current != path):
             current.mkdir(mode=0o700, exist_ok=True)
         try:
             info = current.lstat()
         except FileNotFoundError:
             break
-        expected = stat.S_ISREG if current == path else stat.S_ISDIR
+        expected = stat.S_ISREG if current == path and not directory else stat.S_ISDIR
         if (not expected(info.st_mode) or (os.name == "posix" and
                 (info.st_uid != os.getuid() or info.st_mode & 0o077))):
             raise PermissionError
@@ -115,6 +118,22 @@ def _skipped() -> bool:
         return False
 
 
+def tuniu_home(*, create=False) -> Path:
+    home = _private(provider_home("tuniu"), create=create, directory=True)
+    for path in (".tuniu-cli", ".tuniu-cli/auth.json", ".tuniu-cli/auth-pending", ".tuniu-mcp", ".tuniu-mcp/config.json"):
+        if (home / path).is_symlink():
+            raise PermissionError
+    return home
+
+
+def tuniu_status() -> dict:
+    try:
+        return tuniu.status(tuniu_home())
+    except OSError:
+        return {"name": "途牛", "setup": tuniu.SETUP, "installed": bool(tuniu.command()),
+                "state": "check_storage", "source": "oauth", "key_configured": False, "authorized": False}
+
+
 def status() -> dict:
     providers = {}
     for p, (label, url, _, _) in PROVIDERS.items():
@@ -132,9 +151,11 @@ def status() -> dict:
             "name": label, "setup": url, "installed": installed, "key_configured": bool(key),
             "source": source, "state": state,
         }
+    providers["tuniu"] = tuniu_status()
     skipped = _skipped()
     return {"ok": True, "providers": providers, "skipped": skipped,
-            "offer_setup": not skipped and any(v["state"] != "configured" for v in providers.values()),
+            "offer_setup": not skipped and any(v["state"] not in ("configured", "refresh_pending", "pending")
+                                                for v in providers.values()),
             "message": "仅检查本机配置，实际权限以查价结果为准。请勿把密钥发进聊天。"}
 
 
@@ -160,6 +181,13 @@ def hints(*feeds: dict) -> dict:
                 action = "connect"
         if not skipped or action in ("reconnect", "check_storage"):
             suggestions[p] = {"name": label, "action": action, "setup": url}
+    observed = {feed.get("tuniu") for feed in feeds}
+    if observed.intersection({"authorization_required", "not_installed"}):
+        state = tuniu_status()["state"]
+        action = {"login_required": "begin", "install_cli": "install_cli",
+                  "check_storage": "check_storage"}.get(state, "reconnect")
+        if state != "pending" and (not skipped or action in ("reconnect", "check_storage")):
+            suggestions["tuniu"] = {"name": "途牛", "action": action, "method": "oauth", "setup": tuniu.SETUP}
     if not suggestions:
         return {}
     return {"provider_auth": {"optional": True, "suggestions": suggestions,
@@ -215,7 +243,7 @@ def _prompt(provider: str, terminal: bool) -> str:
 def manage(action="status", provider=None, confirm=False, *, terminal=False) -> dict:
     targeted = action in ("begin", "connect", "remove")
     if (action not in ACTIONS or type(confirm) is not bool or (terminal and action != "connect")
-            or (targeted and (not isinstance(provider, str) or provider not in PROVIDERS))
+            or (targeted and (not isinstance(provider, str) or provider not in TARGETS))
             or (not targeted and provider is not None)):
         raise ValueError("请选择有效操作和对应的查价平台。")
     if action == "status":
@@ -223,6 +251,8 @@ def manage(action="status", provider=None, confirm=False, *, terminal=False) -> 
     if not confirm:
         raise ValueError("请先征得用户明确同意，再传 confirm=true。")
     try:
+        if provider == "tuniu":
+            return tuniu.manage(tuniu_home(create=action == "begin"), action)
         if action in ("skip", "resume"):
             path = _root() / "skip"
             if action == "skip":

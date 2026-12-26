@@ -407,7 +407,7 @@ def handle_api_post(path: str, payload: dict[str, Any], *, search_only: bool = F
     if not isinstance(payload, dict):
         raise ValueError("请求须为 JSON 对象。")
     if path in ("/api/quick", "/api/decide"):
-        allowed = SOURCES.intersection(s.strip() for s in os.getenv("WAYGO_BRIDGE_PROVIDERS", "").split(","))
+        allowed = (SOURCES - {"tuniu"}).intersection(s.strip() for s in os.getenv("WAYGO_BRIDGE_PROVIDERS", "").split(","))
         search = quick_search if path == "/api/quick" else decision.decide_trip
         slots = 1 if path == "/api/quick" else 2 + int(payload.get("stay") in ("private", "shared_ok"))
         acquired = 0
@@ -431,7 +431,7 @@ def handle_api_post(path: str, payload: dict[str, Any], *, search_only: bool = F
             raise ValueError("请指定查价类别和日期。")
         # The operator alone decides which upstream services may receive a query.
         enabled = {s.strip() for s in os.getenv("WAYGO_BRIDGE_PROVIDERS", "").split(",")}
-        providers = [p for p in PROVIDERS if p in enabled]
+        providers = [p for p in PROVIDERS if p in enabled and p != "tuniu"]
         if not providers or not _UPSTREAM_SLOTS.acquire(blocking=False):
             result = domestic_search(**payload, providers=[], local_auth=False)
             result["message"] = "实时查询繁忙，请先打开平台核价。" if providers else "请选择平台查看实时价格。"

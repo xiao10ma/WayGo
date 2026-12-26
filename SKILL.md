@@ -3,7 +3,7 @@ name: waygo
 description: >-
   End-to-end domestic and international travel planning copilot.
   Use when the user wants help deciding where/when to travel, checking live 12306 trains
-  and Amap POI/commute routes, comparing prices across Ctrip/Fliggy/Meituan/12306/Booking/Agoda/Trip.com/Google Flights
+  and Amap POI/commute routes, comparing prices across Tuniu/Ctrip/Fliggy/Meituan/12306/Booking/Agoda/Trip.com/Google Flights
   with true landed cash cost and off-peak advice, synthesizing Xiaohongshu/map guides
   into realistic day-by-day itineraries with incremental updates, rain Plan B and packing checklists,
   or syncing reminders/docs/bitables to Feishu.
@@ -51,7 +51,13 @@ WayGo 覆盖「灵感拍板 → 跨平台透明比价 → 社媒去噪与错峰�
 7. 只比较当次明确报价，`unverified` 只供核实。某个渠道没装或授权不足时，优先交付其余渠道的结果。确需会员价、最终房型或未取得价格时，才给对应平台核价入口。遇到登录或验证码立即停止该渠道的自动操作。
 8. 如还要查某景点，随请求给 `guide_topic`，只查地点用 `kind=explore`。使用返回的 `guides.places`、`nearby_indoor` 和 `indexed_notes`，区分地图信息与近期公开索引摘要，不把营销笔记、缺失时间或过期信息当作营业证明。未取得资料时直接说明范围。参数和数据源详见[一键查价接入方式](references/domestic-search.md#一次调用完成查价)。
 
-## 主动引导查价授权（可跳过，仅限个人本机）
+## 途牛查价和网页登录（仅限个人本机）
+
+- 用户要求连接途牛时，先查看 `waygo_provider_auth` 的 `status`。需要安装时，征得同意后按[途牛网页登录](references/domestic-search.md#途牛网页登录)安装官方工具。用户同意登录后用 `action=begin, provider=tuniu, confirm=true`。官网确认即可，无需 API Key，不调用 `connect`。浏览器未打开时仅向当前本人提供本次 `setup` 授权链接，不保存、转发或索取回调地址。
+- `pending` 表示等待确认，不重复发起。用户确认后再查 `status`。看到 `authorized=true` 后复查原请求，`refresh_pending` 时由官方工具在查价时尝试刷新。登录失败保留其他渠道结果。用户确认退出时用 `remove`。美团酒旅外网扫码尚未验证可用，不展示扫码按钮。
+- 本机单程和往返会尝试途牛机票。单查途牛用 `waygo_domestic_search` 的 `providers=["tuniu"]`。只报本渠道返回的税费合计，不补机建和燃油明细。酒店的 `unverified.tuniu` 或 `hotel_starting_prices.tuniu` 为候选起价。查景点门票用 `waygo_quick_search` 的 `kind=explore, depth=full`，传公开景点名 `guide_topic`、目的地和游玩日期。`ticket_offers.tuniu` 标明起价对应日期 `lowest_price_date`，不承诺指定日实价。不要将任何起价计入预算总价。
+
+## 其他查价授权（可跳过，仅限个人本机）
 
 - **先交付本次查询结果**。本机单程、往返或指定平台查询返回 `provider_auth.suggestions` 时，结合实际渠道在末尾简短问一次，例如「可以再接入携程或飞猪比价。想连接哪家，还是先跳过？」同一对话不重复推介。只提示返回的渠道，不为人数不支持、超时、降雨改期或纯链接查询催促授权。用户明确要求免配置时直接跳过。
 - 安装后或首次初始化时看 `waygo_status` / CLI `status` 的 `provider_auth.offer_setup` 和 `domestic`。为真时主动提供选项。用户主动问「管理查价授权」时随时可用 `waygo_provider_auth` 的 `status` 查看。已配置不代表已联网验证。没有本机能力的 HTTP 客户端不收个人密钥。

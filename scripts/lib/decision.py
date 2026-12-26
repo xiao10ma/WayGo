@@ -204,6 +204,9 @@ def decide_trip(request, *, sources=quick.SOURCES, local_auth=True):
                   checked_at=now_iso())
     if local_auth:
         result.update(provider_auth.hints(*result["sources"].values()))
+        candidates = feeds.get("hotel", {}).get("unverified", {}).get("tuniu")
+        if candidates:
+            result["hotel_starting_prices"] = {"tuniu": candidates}
     result["coverage"] = {k: sorted({q["mode"] for q in feeds[k]["quotes"]}) for k in ("outbound", "return")}
     result["warnings"] = ["报价是本次查询快照，未进行订单验价。"]
     stops = [d for d in days.values() if d.get("stops")]
