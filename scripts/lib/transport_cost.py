@@ -100,6 +100,8 @@ def valid_transport_price(q, adults):
 def _flight_cost(q, cash, entry):
     """A confirmed zero is different from an absent fee. Never add to an inclusive fare."""
     confirmed = cash.get("ticket_fees")
+    if confirmed is not None and q.get("price_origin") == "user_checkout":
+        return {"fee_basis": "checkout", "fee_source": q["source"]}
     if confirmed is not None and "airport_fee" in q and "fuel_surcharge" in q:
         return {"fee_basis": "provider", "fee_source": q["source"], "airport_fee": q["airport_fee"], "fuel_surcharge": q["fuel_surcharge"]}
     if confirmed is not None:
@@ -154,7 +156,7 @@ def _cost(q: dict, cities: tuple, request: dict, entry: dict | None) -> dict:
     fees = _flight_cost(q, cash, entry) if is_flight else {}
     if is_flight:
         fees["fee_detail"] = ("itemized" if "airport_fee" in fees else
-                              "included" if fees["fee_basis"] == "included" else
+                              "included" if cash.get("ticket_fees") == 0 else
                               "aggregate" if cash.get("ticket_fees") is not None else "unknown")
     if is_flight and cash.get("ticket_fees") is None:
         missing.append("ticket_fees")

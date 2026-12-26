@@ -973,6 +973,7 @@ def build_parser() -> argparse.ArgumentParser:
     quick.add_argument("--keep-dates", action="store_true", help="用户已确认保留有降雨风险的日期")
     quick.add_argument("--transfers", type=json.loads, help="按站点提供接驳费 JSON，默认每人，整车用 scope=party")
     quick.add_argument("--flight-fees", type=json.loads, help="按报价 ID 或航班号提供已核实的机建燃油 JSON")
+    quick.add_argument("--checkouts", type=json.loads, help="用户确认的飞猪、携程或美团结算价 JSON 数组，不含个人信息")
     quick.add_argument("--map-provider", choices=MAP_PROVIDER["enum"], help="open 仅使用开源地图，跳过高德")
     quick.set_defaults(func=cmd_quick)
 

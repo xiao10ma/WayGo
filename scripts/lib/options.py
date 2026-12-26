@@ -61,7 +61,7 @@ def _legs(rows, limits, outbound, excluded, adults):
             c = q["cost"]
             air = q["mode"] == "flight"
             if air:
-                if c.get("fee_basis") not in ("provider", "included") or c.get("fee_source") != q["source"]:
+                if c.get("fee_basis") not in ("provider", "included", "checkout") or c.get("fee_source") != q["source"]:
                     excluded["unverified_flight_fees"] += 1
                     continue
             elif q["mode"] != "train" or q.get("availability") in ("无", "候补", "--", "0"):
@@ -120,7 +120,7 @@ def _room_options(request, feed, nights, excluded):
                 continue
             if q["platform"] == "TourMind":
                 amount = q["room_total"]
-            elif q["platform"] == "OneBookingOnline" and q["basis"] == "stay":
+            elif (q["platform"] == "OneBookingOnline" or q.get("price_origin") == "user_checkout") and q["basis"] == "stay":
                 amount = q["price"]
             else:
                 raise ValueError
@@ -152,7 +152,7 @@ def _ticket(leg):
     q = leg.quote
     return {**{k: q[k] for k in ("id", "platform", "source", "number", "mode", "label", "departure", "arrival",
                                  "from_stop", "to_stop", "availability", "seller", "baggage", "checked_at", "url",
-                                 "base_fare", "access", "cost", "fee_evidence", "from_terminal", "to_terminal", "adults", "unit_fare", "price_scope") if k in q},
+                                 "base_fare", "access", "cost", "fee_evidence", "price_origin", "from_terminal", "to_terminal", "adults", "unit_fare", "price_scope") if k in q},
             "ticket_total": leg.ticket / 100}
 
 

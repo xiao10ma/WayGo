@@ -13,6 +13,7 @@ from typing import Any
 from . import provider_auth, tuniu
 from .access import ACCESS_FIELDS, access_routes, map_key, validate_access
 from .amap import MAP_PROVIDER
+from .checkout import CHECKOUTS, checkout_rows
 from .deeplinks import generate_links
 from .discovery import discover
 from .domestic import PROVIDERS, domestic_search
@@ -30,6 +31,7 @@ SOURCES = frozenset({"weather", "12306", "wego", "tourmind", "amap", "photon", "
                      *PROVIDERS, *SUPPLIERS})
 QUICK_FIELDS = {
     **COST_FIELDS, **ACCESS_FIELDS,
+    "checkouts": CHECKOUTS,
     "map_provider": MAP_PROVIDER,
     "guide_topic": {"type": "string", "maxLength": 60,
                     "description": "Optional public destination POI or attraction, for Amap and indexed Xiaohongshu notes"},
@@ -102,10 +104,11 @@ def _recommend(rows: list[dict], preference: str) -> dict:
         return {"message": "这次没有可核实的明确价格，暂不推荐最低价方案。"}
     fare = min(rows, key=lambda q: (q["base_fare"], q.get("main_leg_min") or float("inf")))
     if fare["mode"] == "hotel":
+        origin = "（用户确认的结算价）" if fare.get("price_origin") == "user_checkout" else ""
         return {"pick": fare["id"], "basis": "stay_total",
-                "message": f"已查到的含税全程价中，{fare['label']} 最低，¥{fare['base_fare']:g}。请核对房型和取消条件。"}
+                "message": f"含税全程价中，{fare['platform']}{origin} {fare['label']} 最低，¥{fare['base_fare']:g}。请核对房型和取消条件。"}
 
-    confirmed_bases = {"included", "provider", "provided"}
+    confirmed_bases = {"included", "provider", "provided", "checkout"}
     eligible = [q for q in rows if q["mode"] == "train" or q["cost"].get("fee_basis") in confirmed_bases]
     if not eligible:
         display = {}
@@ -160,7 +163,9 @@ def _recommend(rows: list[dict], preference: str) -> dict:
     reason = {"time": f"{time_label}时间最短", "price": f"{price_label}最低",
               "balanced": f"在最低{price_label}上浮 10% 以内，{time_label}时间最短"}[preference]
     cost = pick["cost"]
-    message = f"{pick['platform']} {pick['label']}，票面 ¥{pick['base_fare']:g}"
+    origin = "（用户确认的结算价）" if pick.get("price_origin") == "user_checkout" else ""
+    fare_label = "含税票价" if cost.get("fee_detail") == "included" else "票面"
+    message = f"{pick['platform']}{origin} {pick['label']}，{fare_label} ¥{pick['base_fare']:g}"
     if comparable and cost["total"] is not None:
         if pick["mode"] == "flight":
             label = "税费合计" if cost.get("fee_detail") == "aggregate" else "另计机建燃油"
@@ -190,7 +195,8 @@ def _recommend(rows: list[dict], preference: str) -> dict:
         else:
             message += f"两边最低{price_label}相同。"
     if confirmed:
-        message += f"明确含费或有税费明细的机票中，{verified['platform']} 最低 ¥{rec['verified_flight_price']:g}，未计接驳。"
+        origin = "（用户确认的结算价）" if verified.get("price_origin") == "user_checkout" else ""
+        message += f"明确含费或有税费明细的机票中，{verified['platform']}{origin} 最低 ¥{rec['verified_flight_price']:g}，未计接驳。"
     # Keep each domestic platform's own best card available even if its fee basis
     # cannot be compared to a confirmed total or no other source saw that flight.
     for source in ("fliggy/flight", "ctrip/flight"):
@@ -243,6 +249,8 @@ def _same_flights(rows, request, recommendation):
             cost = q["cost"]
             offer = {"quote_id": q["id"], "platform": q["platform"], "display_price": q["base_fare"],
                      "fee_basis": cost["fee_basis"], "ticket_total": None}
+            if q.get("price_origin"):
+                offer["price_origin"] = q["price_origin"]
             if q.get("seller"):
                 offer["seller"] = q["seller"]
                 # Two channels can quote one seller. Retain both prices and
@@ -255,12 +263,17 @@ def _same_flights(rows, request, recommendation):
             if cost["ticket_fees"] is not None:
                 offer["ticket_total"] = round(q["base_fare"] + cost["ticket_fees"], 2)
             offers.append(offer)
+        priced = [o for o in offers if o["ticket_total"] is not None]
+        best = min(priced, key=lambda o: o["ticket_total"], default=None)
         matches.append({"number": number, "from_stop": a, "to_stop": b, "departure": dep, "arrival": arr,
-                        "arrival_day_offset": offset, "offers": offers})
+                        "arrival_day_offset": offset, "offers": offers,
+                        "lowest_inclusive": best["quote_id"] if best else None,
+                        "unpriced_fees": [o["quote_id"] for o in offers if o["ticket_total"] is None]})
 
     def priority(match):
         offers = match["offers"]
-        return (not any(o["quote_id"] in leaders for o in offers), -sum("same_seller_as" not in o for o in offers),
+        return (not any(o["quote_id"] in leaders for o in offers), match["lowest_inclusive"] is None,
+                -sum("same_seller_as" not in o for o in offers),
                 min(o["ticket_total"] or float("inf") for o in offers))
 
     return sorted(matches, key=priority)[:3]
@@ -292,13 +305,22 @@ def _wego(product: str, params: dict) -> dict:
         if data.get("ok"):
             if not data.get("complete"):
                 return {"status": "partial", "quotes": []}
+            if product == "hotel" and data["quotes"]:
+                # The hotel list reports nightly rates. A multiplication is not a quoted stay total.
+                nightly = [{"hotel": q["hotel"], "platform": q["platform"], "basis": "night",
+                            "currency": q["currency"], "price": q["nightly_cny"], "tax_inclusive": True,
+                            "check_in": params["start_date"], "check_out": params["end_date"],
+                            "adults": params["adults"], "rooms": 1, "url": q["url"], "checked_at": q["checked_at"]}
+                           for q in data["quotes"] if "nightly_cny" in q]
+                if nightly:
+                    return {"status": "reference_prices", "quotes": [], "market_offers": nightly}
             return {"status": "quoted" if data["quotes"] else "no_matching_price", "quotes": data["quotes"]}
     except _PROVIDER_ERRORS:
         pass
     return {"status": "unavailable", "quotes": []}
 
 
-def validate_query(request: dict[str, Any]) -> None:
+def validate_query(request: dict[str, Any]) -> list[dict]:
     if not isinstance(request, dict) or request.keys() - QUICK_FIELDS.keys() or not _REQUIRED <= request.keys():
         raise ValueError("请提供目的地和出发日期，交通另需出发地。")
     kind = request.get("kind", "transport")
@@ -340,11 +362,14 @@ def validate_query(request: dict[str, Any]) -> None:
 
     validate_costs(request, kind if transport else "hotel")
     validate_access(request, kind if transport else "hotel")
+    return checkout_rows(request)
 
 
 def quick_search(request: dict[str, Any], *, sources: frozenset[str] = SOURCES, trip_weather=None, local_auth=True) -> dict:
     """Only the internal round-trip planner supplies a prechecked forecast and needs all rows."""
-    validate_query(request)
+    if not local_auth and isinstance(request, dict) and "checkouts" in request:
+        raise ValueError("结算价仅用于本机比价。")
+    checkouts = validate_query(request)
     kind, preference = request.get("kind", "transport"), request.get("preference", "balanced")
     adults, topic = request.get("adults", 1), request.get("guide_topic", "")
     dest, start = request["destination"], request["start_date"]
@@ -413,6 +438,9 @@ def quick_search(request: dict[str, Any], *, sources: frozenset[str] = SOURCES, 
             skipped.update(p for p, kinds in SUPPLIERS.items() if product in kinds)
         status.update({p: "unsupported_party" for p in sorted(skipped & sources)})
     rows = result["quotes"]
+    if checkouts:
+        rows.extend(checkouts)
+        status["user_checkout"] = "confirmed_by_user"
     with ThreadPoolExecutor(max_workers=8) as pool:
         jobs = {}
         if topic:
@@ -450,6 +478,8 @@ def quick_search(request: dict[str, Any], *, sources: frozenset[str] = SOURCES, 
                         status[p] = info["status"]
                         if info.get("candidates"):
                             result.setdefault("unverified", {})[p] = info["candidates"][:3]
+                        if p == "meituan" and info.get("reference_text"):
+                            result.setdefault("unverified", {})[p] = [{"reference_text": info["reference_text"]}]
                 else:
                     status[name] = data["status"]
                     if data.get("market_offers"):
@@ -462,8 +492,15 @@ def quick_search(request: dict[str, Any], *, sources: frozenset[str] = SOURCES, 
                 status[name] = "timeout"
             except _PROVIDER_ERRORS:
                 status[name] = "unavailable"
-    # Fast mode avoids waiting for long polling when domestic flights are already available.
-    if not group and product == "flight" and "wego" in sources and "wego" not in status and not any(q["mode"] == "flight" for q in rows):
+    # In a flight search or round-trip decision a bare fare cannot substitute for an inclusive quote.
+    need_total = kind == "flight" or trip_weather is not None
+
+    def usable_flight(q):
+        return (valid_transport_price(q, adults) and q["mode"] == "flight"
+                and (not need_total or (q.get("hidden_cash_costs") or {}).get("ticket_fees") is not None))
+
+    if (not group and product == "flight" and "wego" in sources and "wego" not in status
+            and not any(usable_flight(q) for q in rows)):
         fallback = _wego("flight", params)
         rows.extend(fallback["quotes"])
         status["wego"] = fallback["status"]
@@ -480,6 +517,9 @@ def quick_search(request: dict[str, Any], *, sources: frozenset[str] = SOURCES, 
         elif rows and ("amap" in sources or request.keys() & ACCESS_FIELDS.keys()):
             rows, status["amap"] = access_routes(rows, request, key)
         rows = cost_quotes(rows, request)
+        for row in rows:
+            if row["mode"] == "flight" and row["cost"]["ticket_fees"] is not None:
+                row["ticket_total"] = round(row["base_fare"] + row["cost"]["ticket_fees"], 2)
     if trip_weather is not None:
         # Do not discard daytime departures or rooms before combining both legs.
         return {**result, "quotes": rows, "checked_at": now_iso()}
@@ -495,6 +535,8 @@ def quick_search(request: dict[str, Any], *, sources: frozenset[str] = SOURCES, 
                   warnings=compare_quotes(shortlist)["warnings"] if kind == "hotel" else _warnings(rows))
     if result.get("rejected_prices"):
         result["warnings"].append("已剔除金额、人数或币种不一致的报价。")
+    if checkouts:
+        result["warnings"].append("用户确认的结算价单独标注，未向平台复验，优惠条件和库存可能变化。")
     if result.get("room_offers"):
         result["warnings"].append("TourMind 房费为整段住宿的房型报价，含税情况及支付费用待核，单列展示。")
         if not rows:
@@ -512,4 +554,6 @@ def quick_search(request: dict[str, Any], *, sources: frozenset[str] = SOURCES, 
         if not rows and not result.get("room_offers"):
             result.update(status="reference_prices", recommendation={
                 "basis": "reference_only", "message": "已取得渠道报价，税费或计价条件待核，暂不推荐最低总价。"})
+    if result.get("unverified", {}).get("meituan"):
+        result["warnings"].append("美团返回的文字仅供参考，未核实结算条件，不参与价格排名。")
     return result

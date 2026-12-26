@@ -102,6 +102,8 @@ def credential(provider: str, *, local=True) -> tuple[str, str]:
     if provider == "ctrip":
         key = os.getenv("WENDAO_API_KEY") or os.getenv("TRIPAI_API_KEY") or ""
         return (key, "environment") if key else ("", "none")
+    if provider == "meituan" and (key := os.getenv("MEITUAN_HT_TOKEN", "").strip()):
+        return key, "environment"
     try:
         key = _key(Path.home() / relative, field)
         if key:
@@ -138,7 +140,7 @@ def status() -> dict:
     providers = {}
     for p, (label, url, _, _) in PROVIDERS.items():
         key, source = credential(p)
-        installed = p not in BUNDLES or bool(command(p))
+        installed = p != "fliggy" or bool(command(p))
         if source == "unreadable":
             state = "check_storage"
         elif not installed:

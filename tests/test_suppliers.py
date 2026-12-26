@@ -128,6 +128,43 @@ class SupplierTests(unittest.TestCase):
         self.call.side_effect = [search, detail]
         self.assertFalse(quick.quick_search(self.hotel, sources={"onebooking"})["quotes"])
 
+    def test_obo_limited_inventory_and_independent_property_lookups(self):
+        stay = dict(check_in=self.day, check_out=self.end, nights=2, currency="CNY",
+                    occupancy=dict(adults=2, children=0, rooms=1))
+
+        def listing(i):
+            link = (f"https://onebookingonline.com/hotel/{i}?check_in={self.day}&check_out={self.end}"
+                    "&adults=2&rooms=1&cur=CNY")
+            return dict(hotel_id=i, name=f"Hotel {i}", city="Beijing", country_code="CN", currency="CNY",
+                        cheapest_offer_summary={"on_request": False}, price={"total": {"currency": "CNY", "amount": 99}},
+                        total_price=99, booking_url=link)
+
+        def detail(provider, tool, **params):
+            if tool == "search_hotels":
+                return dict(stay, country="CN", destination="Beijing", results=[listing(i) for i in range(1, 5)])
+            i = params["hotel_id"]
+            if i == 1:
+                raise TimeoutError()
+
+            def room(n, amount, tax=True, status="limited"):
+                return dict(listing(i), rooms=[dict(room_name="Twin", adults=2, children=0)],
+                            availability={"status": status, "rooms_left": n}, on_request=False,
+                            cancellation={"kind": "free"}, meal_plan="room_only", total_price=amount,
+                            price={"total": {"currency": "CNY", "amount": amount}, "taxes_included": tax,
+                                   "fees_included": tax, "extra_charges": []})
+
+            return dict(stay, hotel={"hotel_id": i}, live_prices="ok", available=True, offers=[
+                room(0, 10), room(0, 20, status="available"), room(None, 21), room(True, 25), room(2, 50, None),
+                room(1, 230 + i), room(2, 280), room(3, 40, status="sold_out")])
+
+        self.call.side_effect = detail
+        result = quick.quick_search(self.hotel, sources={"onebooking"})
+        self.assertEqual(self.call.call_count, 4)
+        self.assertEqual([q["base_fare"] for q in result["quotes"]], [232, 233])
+        self.assertEqual(result["quotes"][0]["hotel"], "Hotel 2")
+        self.assertEqual(result["market_offers"]["onebooking"][0]["price"], 50)
+        self.assertEqual(result["recommendation"]["basis"], "stay_total")
+
     def test_hotel_bases_do_not_mix(self):
         code = "gdh_BJS_day_offer"
         route = dict(guests={"adults": 2}, check_in=self.day, check_out=self.end, nights=2, property_type="hotel",

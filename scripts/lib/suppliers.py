@@ -6,6 +6,7 @@ import datetime as dt
 import re
 import time
 import urllib.parse
+from concurrent.futures import ThreadPoolExecutor
 from dataclasses import dataclass
 
 from .deeplinks import CITY_AIRPORTS, CITY_META
@@ -210,7 +211,8 @@ def _onebooking(q):
         return row
 
     def listing(item):
-        _require(item["country_code"] == "CN" and item["city"].casefold() == q.city.casefold()
+        _require(type(item["hotel_id"]) in (int, str) and re.fullmatch(r"[A-Za-z0-9_-]{1,80}", str(item["hotel_id"]))
+                 and item["country_code"] == "CN" and item["city"].casefold() == q.city.casefold()
                  and item["cheapest_offer_summary"].get("on_request") is False)
         # The top-level city can echo the query even for hotels in a different province.
         # Require independent location evidence when the nested property record is present.
@@ -225,33 +227,49 @@ def _onebooking(q):
     matches = _items(data["results"], listing)
     if not matches:
         return []
-    # Resolve a real room for the first property. Never attach a room to a
-    # different rate, even if its name and price appear to match the listing.
-    first, hotel_id = matches[0]
-    try:
+    def detail(first, hotel_id):
         rates = call("onebooking", "get_hotel_offers", hotel_id=hotel_id, **stay)
         check(rates)
-        _require(rates["hotel"]["hotel_id"] == hotel_id)
+        _require(rates["hotel"]["hotel_id"] == hotel_id and rates.get("available", True) is True
+                 and rates.get("live_prices", "ok") == "ok")
 
         def room(item):
             unit, = item["rooms"]
+            stock = item["availability"]
+            left = stock.get("rooms_left")
+            _require(stock["status"] in ("available", "limited"))
+            if stock["status"] == "limited" or left is not None:
+                _require(type(left) is int and left > 0)
             _require(item["hotel_id"] == hotel_id and item["on_request"] is False
-                     and item["availability"]["status"] == "available" and unit["adults"] == q.adults
-                     and unit["children"] == 0)
+                     and unit["adults"] == q.adults and unit["children"] == 0)
             row = parse(item, first["hotel"], first["url"])
             price = item["price"]
             if (price.get("taxes_included") is True and price.get("fees_included") is True
                     and price.get("extra_charges") == []):
                 row["tax_inclusive"] = True
-            return {**row, "link_scope": "hotel", "room": _label(unit["room_name"]), "meal": _label(item["meal_plan"]),
-                    "cancellation": _label(item["cancellation"]["kind"])}
+            return {**row, "hotel_id": hotel_id, "link_scope": "hotel", "room": _label(unit["room_name"]),
+                    "meal": _label(item["meal_plan"]), "cancellation": _label(item["cancellation"]["kind"])}
 
-        rooms = _items(rates["offers"], room)
-        if rooms:
-            matches[0] = min(rooms, key=lambda r: r["price"]), hotel_id
-    except SOURCE_ERRORS:
-        pass
-    return [row for row, _ in matches]
+        rooms = sorted(_items(rates["offers"], room), key=lambda r: r["price"])
+        # Do not let a cheap rate with unknown fees hide a complete rate for the same stay.
+        choices = {}
+        for r in rooms:
+            choices.setdefault((r["tax_inclusive"], r["room"], r["meal"], r["cancellation"]), r)
+        return list(choices.values()) or [first]
+
+    # Resolve at most three properties. Keep the original dated listing if detail fails.
+    rows = []
+    unique = {}
+    for row, hotel_id in matches:
+        unique.setdefault(hotel_id, row)
+    with ThreadPoolExecutor(max_workers=3) as pool:
+        jobs = {key: pool.submit(detail, row, key) for key, row in list(unique.items())[:3]}
+        for key, first in unique.items():
+            try:
+                rows.extend(jobs[key].result() if key in jobs else [first])
+            except SOURCE_ERRORS:
+                rows.append(first)
+    return sorted(rows, key=lambda r: r["price"])
 
 
 def _pilot(q):
@@ -415,10 +433,15 @@ def supplier_search(provider, kind, *, origin, destination, start_date, end_date
         for row in sorted(rows, key=lambda r: r["base_fare"]):
             chosen.setdefault(row["id"], row)
         return {"status": "quoted", "quotes": list(chosen.values())}
-    if provider == "onebooking" and rows[0]["tax_inclusive"] is True:
-        offer = rows[0]
-        row = {**offer, "mode": "hotel", "source": "onebooking/hotel", "base_fare": offer["price"],
-               "label": f"{offer['hotel']} {offer['room']}（{q.adults}成人，1间{q.nights}晚）",
-               "id": f"onebooking:hotel:{q.destination}:{q.start_date}:{q.end_date}:{q.adults}:{offer['hotel']}"}
-        return {"status": "quoted", "quotes": [row], "market_offers": rows[1:4]}
+    if provider == "onebooking":
+        quotes = []
+        for offer in rows:
+            if offer["tax_inclusive"] is True:
+                key = ":".join(str(offer[k]) for k in ("hotel_id", "room", "meal", "cancellation"))
+                quotes.append({**offer, "mode": "hotel", "source": "onebooking/hotel", "base_fare": offer["price"],
+                               "label": f"{offer['hotel']} {offer['room']}（{q.adults}成人，1间{q.nights}晚）",
+                               "id": f"onebooking:hotel:{q.start_date}:{q.end_date}:{q.adults}:{key}"})
+        if quotes:
+            return {"status": "quoted", "quotes": quotes,
+                    "market_offers": [r for r in rows if r["tax_inclusive"] is not True][:3]}
     return {"status": "reference_prices", "quotes": [], "market_offers": rows[:3]}

@@ -31,6 +31,7 @@ SEARCH_FIELDS = {
     "limit": {"type": "integer", "minimum": 1, "maximum": 20, "default": 5},
 }
 _ENDPOINT = "https://wendao-skill-prod.ctrip.com/skill/query"
+_MEITUAN = "https://mcp-open-cater.meituan.com/v1/api/voyage/openapi/query"
 _MAX_BYTES = 1024 * 1024
 
 
@@ -45,7 +46,7 @@ def domestic_status(auth=None) -> dict:
 
 _AUTH_ERROR = re.compile(
     r"验证码|人机验证|鉴权失败|请先登录|(?:token|api[ _-]?key|授权码|令牌).{0,12}(?:失效|无效|过期|invalid|expired)"
-    r"|(?:invalid|expired)[ _-]+(?:token|api[ _-]?key)|unauthorized", re.I)
+    r"|(?:invalid|expired)[ _-]+(?:token|api[ _-]?key)|unauthorized|无效的访问令牌|authorization failed", re.I)
 
 
 def _check_auth_error(text: str) -> None:
@@ -65,12 +66,14 @@ def _check_auth_error(text: str) -> None:
 
 
 def _run(provider: str, args: list[str], *, local: bool) -> str:
-    command = provider_auth.command(provider)
-    if not command:
-        raise FileNotFoundError
     token, source = provider_auth.credential(provider, local=local)
     if source == "unreadable" or (provider == "meituan" and not token):
         raise PermissionError
+    command = provider_auth.command(provider)
+    if provider == "meituan" and (source == "environment" or not command):
+        return _meituan(*args, token)
+    if not command:
+        raise FileNotFoundError
     home = provider_auth.provider_home(provider) if source == "waygo" else Path.home()
     env = {"PATH": os.environ.get("PATH", ""), "HOME": str(home), "TZ": "Asia/Shanghai"}
     proc = subprocess.run(command + args, stdin=subprocess.DEVNULL, stdout=subprocess.PIPE,
@@ -93,6 +96,33 @@ def _run(provider: str, args: list[str], *, local: bool) -> str:
 class _NoRedirect(urllib.request.HTTPRedirectHandler):
     def redirect_request(self, *args):
         return None  # Never forward a credential-bearing POST to another endpoint.
+
+
+def _meituan(city: str, query: str, token: str) -> str:
+    """Public ht-ai query contract. Send only WayGo's fixed search, never the conversation."""
+    payload = {"city": city, "query": query, "channel": "default"}
+    req = urllib.request.Request(_MEITUAN, data=json.dumps(payload).encode(),
+                                 headers={"Content-Type": "application/json", "Authorization": token})
+    try:
+        with urllib.request.build_opener(_NoRedirect).open(req, timeout=40) as response:
+            raw = response.read(_MAX_BYTES + 1)
+    except urllib.error.HTTPError as exc:
+        if exc.code in (401, 403):
+            raise PermissionError from None
+        raise
+    if len(raw) > _MAX_BYTES:
+        raise ValueError
+    data = json.loads(raw)
+    if not isinstance(data, dict):
+        raise ValueError
+    _check_auth_error(raw.decode())
+    text = data.get("data")
+    if type(data.get("code")) is not int or data["code"] != 0 or not isinstance(text, str) or not text.strip():
+        raise ValueError
+    _check_auth_error(text)
+    if token in text or urllib.parse.quote(token, safe="") in text:
+        raise ValueError
+    return text
 
 
 def _wendao(query: str, *, local=True) -> str:
@@ -279,7 +309,9 @@ def _query(provider: str, kind: str, origin: str, dest: str, start: str, end: st
     else:
         prompt = f"查询{start}{origin}到{dest}直达火车二等座，一位成人，请列出车次、时刻、余票和票价。只查价，不预订。"
     if provider == "meituan":
-        return [], {"reference_text": _run(provider, [origin or dest, prompt], local=local)}
+        text = _run(provider, [origin or dest, prompt], local=local)
+        # The service returns prose. Do not promote it to an offer or relay tracking links.
+        return [], {"reference_text": re.sub(r"https?://[^\s<>）]+", "", text)[:4000]}
     text = _wendao(prompt, local=local)
     rows = _ctrip_flights(text, origin, dest, start) if kind == "flight" else []
     details = {"reference_text": re.sub(r"\[([^\]\n]*)\]\(<?https?://[^\n)]*\)", r"\1", text)}
@@ -363,6 +395,8 @@ def domestic_search(
                     row["notes"] = "单人票面价，途牛另返回税费合计，未拆分机建和燃油费"
                 elif row.get("hidden_cash_costs", {}).get("ticket_fees") == 0:
                     row["notes"] = "单人含税报价，行李额需核实"
+                if kind == "flight" and (fees := row.get("hidden_cash_costs", {}).get("ticket_fees")) is not None:
+                    row.setdefault("ticket_total", round(row["base_fare"] + fees, 2))
                 chosen.setdefault(key, row)
             if chosen:
                 batches[source] = list(chosen.values())[:limit]

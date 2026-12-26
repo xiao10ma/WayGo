@@ -27,7 +27,7 @@ _DAY = {"date": {"type": "string", "format": "date"},
                   "items": {"type": "string", "maxLength": 80}},
         "commute_min": {"type": "integer", "minimum": 0, "maximum": 1440}, "cash": _MONEY}
 FIELDS = {
-    **{k: quick.QUICK_FIELDS[k] for k in REQUIRED + ["depth", "keep_dates", "adults", "rooms",
+    **{k: quick.QUICK_FIELDS[k] for k in REQUIRED + ["depth", "keep_dates", "adults", "rooms", "checkouts",
                                                      "map_provider", *access.ACCESS_FIELDS]},
     "strategy": {"type": "string", "enum": ["balanced", "price", "comfort"], "default": "balanced"},
     "stay": {"type": "string", "enum": ["pending", "private", "shared_ok", "arranged"], "default": "pending",
@@ -102,6 +102,17 @@ def _queries(req):
         queries["hotel"] = dict(common, kind="hotel", destination=b, start_date=start, end_date=end)
         if "rooms" in req:
             queries["hotel"]["rooms"] = req["rooms"]
+    if "checkouts" in req:
+        items = req["checkouts"]
+        if not isinstance(items, list) or not 1 <= len(items) <= FIELDS["checkouts"]["maxItems"]:
+            raise ValueError("请提供 1 至 12 条已确认的结算价。")
+        for item in items:
+            if not isinstance(item, dict) or item.get("kind") not in ("hotel", "flight"):
+                raise ValueError("仅支持机票与酒店的结算价。")
+            leg = "hotel" if item["kind"] == "hotel" else ("outbound" if item.get("start_date") == start else "return")
+            if leg not in queries:
+                raise ValueError("请先确认住宿偏好，再比较酒店结算价。")
+            queries[leg].setdefault("checkouts", []).append(item)
     for query in queries.values():
         quick.validate_query(query)
     for city in (a.removesuffix("市"), b.removesuffix("市")):
@@ -186,6 +197,8 @@ def _local_days(req, sources):
 
 
 def decide_trip(request, *, sources=quick.SOURCES, local_auth=True):
+    if not local_auth and isinstance(request, dict) and "checkouts" in request:
+        raise ValueError("结算价仅用于本机比价。")
     queries = _queries(request)
     args = {k: request[k] for k in REQUIRED}
     weather = (quick._forecast(args["destination"], args["start_date"], args["end_date"])
@@ -209,6 +222,8 @@ def decide_trip(request, *, sources=quick.SOURCES, local_auth=True):
             result["hotel_starting_prices"] = {"tuniu": candidates}
     result["coverage"] = {k: sorted({q["mode"] for q in feeds[k]["quotes"]}) for k in ("outbound", "return")}
     result["warnings"] = ["报价是本次查询快照，未进行订单验价。"]
+    if request.get("checkouts"):
+        result["warnings"].append("user_checkout 为用户确认的全员结算价，未向平台复验，优惠条件和库存可能变化。")
     stops = [d for d in days.values() if d.get("stops")]
     if stops:
         complete = sum(d.get("commute_min") is not None for d in stops)

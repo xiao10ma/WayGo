@@ -161,7 +161,7 @@ def _flights(origin: str, dest: str, start: str, limit: int) -> tuple[dict, str,
         })
         if trip.get("taxInclusive") is True:
             quotes[-1]["hidden_cash_costs"] = {"ticket_fees": 0}
-        if data["status"] == "complete" and trip.get("tripId") and len(details) < 3:
+        if data["status"] == "complete" and trip.get("tripId") and len(details) < 5:
             details[len(quotes) - 1] = trip["tripId"]
     if details:
         with ThreadPoolExecutor(max_workers=3) as pool:
@@ -193,10 +193,11 @@ def _hotels(dest: str, start: str, end: str, adults: int, limit: int) -> tuple[d
             continue
         quotes.append({
             "id": f"wego:hotel:{code}:{hotel['id']}:{start}:{end}:{adults}",
+            "hotel": hotel["name"], "basis": "nightly_projection",
             "label": f"{hotel['name']}（{adults}成人，1间{nights}晚）",
             "base_fare": round(nightly * nights, 2), "nightly_cny": nightly, "nights": nights,
             "district": hotel.get("districtName", ""), "property_type": hotel.get("propertyType", ""),
-            "notes": f"{start} 至 {end}，含税每晚 ¥{nightly}，房型及到店费用需复核",
+            "notes": f"{start} 至 {end}，含税每晚 ¥{nightly}，全程按晚数折算，房型及到店费用需复核",
         })
     return data, url, quotes
 

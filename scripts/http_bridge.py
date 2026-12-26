@@ -76,12 +76,12 @@ def build_openapi_spec(server_url: str = "https://your-waygo-host.example.com", 
             "/api/decide": _search_schema(
                 "decideTrip", "Plan a domestic round trip for 1–9 adults. Show group and per-person amounts. Respect confirm_dates. Confirm hotel preferences "
                 "before searching stays. Return the selected itinerary in chat. No persistence. Never invent fees or call a subtotal a total.",
-                decision.FIELDS, decision.REQUIRED,
+                {k: v for k, v in decision.FIELDS.items() if k != "checkouts"}, decision.REQUIRED,
             ),
             "/api/quick": _search_schema(
                 "quickTravelSearch", "Compare same-flight fares, tax and transfers. Keep market_offers and room_offers out of total rankings. "
                 "Use guide_topic for POIs and notes. Check weather first.",
-                QUICK_FIELDS, ["destination", "start_date"],
+                {k: v for k, v in QUICK_FIELDS.items() if k != "checkouts"}, ["destination", "start_date"],
             ),
             "/api/domestic": _search_schema(
                 "searchDomesticTravel", "Check domestic flights, trains or hotels. Only quotes are comparable.",

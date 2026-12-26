@@ -56,7 +56,7 @@ class ProviderAuthTests(unittest.TestCase):
                 result = quick.quick_search(self.route, sources={"ctrip", "meituan"})
             actions = result["provider_auth"]["suggestions"]
             self.assertEqual(actions["ctrip"]["action"], "connect")
-            self.assertEqual(actions["meituan"]["action"], "install_cli")
+            self.assertEqual(actions["meituan"]["action"], "connect")
             self.assertFalse(self.state.exists())
             browser.assert_not_called()
             prompt.assert_not_called()
