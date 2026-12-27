@@ -721,6 +721,17 @@ class WayGoTestSuite(unittest.TestCase):
         todo_blocks = [op["block"] for op in spec["ops"] if op["kind"] == "block" and op["block"].get("block_type") == 17]
         self.assertEqual([b["todo"]["style"]["done"] for b in todo_blocks], [True, False])
 
+        # Verify booked-status doc omits obsolete quotes, booking reminders, and station/hotel rows
+        booked_trip = json.loads(json.dumps(trip))
+        booked_trip["status"] = "booked"
+        booked_spec = build_rich_doc_spec(booked_trip, bitable_url="https://feishu.cn/base/app_demo")
+        booked_json = json.dumps(booked_spec, ensure_ascii=False)
+        self.assertNotIn("跨平台比价与预算摘要", booked_json)
+        self.assertNotIn("临海站", booked_json)
+        self.assertNotIn("紫阳街酒店", booked_json)
+        self.assertIn("台州府城墙", booked_json)
+        self.assertIn("https%3A%2F%2Fwww.xiaohongshu.com%2Fexplore%2F68fa00880000000003018d8f", booked_json)
+
         # Verify card preview contains day digest & mobile handbook button once doc_url is set
         trip["feishu_sync"] = {"doc_url": "https://feishu.cn/docx/doc_demo", "bitable_url": "https://feishu.cn/base/app_demo"}
         card = build_trip_card(trip)

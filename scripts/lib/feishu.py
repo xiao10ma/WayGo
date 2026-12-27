@@ -824,6 +824,7 @@ def build_rich_doc_spec(
 
     # 1. Top Mobile Handbook Overview Callout (Light Blue)
     day_cnt = _trip_day_count(trip)
+    is_booked = str(trip.get("status") or "").strip().lower() == "booked"
     comp_key = str(trip.get("companion", "solo"))
     comp_zh = _COMPANION_LABELS.get(comp_key, comp_key)
     travelers = ", ".join(trip.get("travelers") or ["我"])
@@ -856,9 +857,9 @@ def build_rich_doc_spec(
         ),
     ]
     budget_note = selected_budget(trip)
-    if budget_note:
+    if budget_note and not is_booked:
         overview_blocks.append(_doc_text_block([_doc_run(budget_note)]))
-    if hotel_anchor:
+    if hotel_anchor and not is_booked:
         hotel_nav = build_stop_nav_links(hotel_anchor, place=hotel_anchor, city=dest, scope=scope)
         nav_link_count += 1
         overview_blocks.append(
@@ -928,7 +929,12 @@ def build_rich_doc_spec(
                 )
                 embedded_map_count += 1
 
-            for stop_idx, item in enumerate(day.get("items") or [], start=1):
+            visible_items = [
+                it
+                for it in (day.get("items") or [])
+                if not (is_booked and str(it.get("type") or "spot") in ("station", "airport", "train", "flight", "hotel"))
+            ]
+            for stop_idx, item in enumerate(visible_items, start=1):
                 t = format_item_time(item, style)
                 title = str(item.get("title") or item.get("name") or "").strip()
                 place = str(item.get("place") or "").strip()
@@ -1025,6 +1031,8 @@ def build_rich_doc_spec(
 
     # 3. Key Booking / Ticket-Release / Departure Reminders
     reminders = trip.get("reminders") or []
+    if is_booked:
+        reminders = [r for r in reminders if str(r.get("category") or "") != "booking"]
     if reminders:
         _add_block(_doc_divider_block())
         _add_heading("抢票、预约与出发提醒", level=2)
@@ -1038,8 +1046,8 @@ def build_rich_doc_spec(
             rem_blocks.append(_doc_bullet_block(runs))
         _add_callout(rem_blocks, background_color=1, border_color=1, emoji_id="")
 
-    # 4. Transparent Price Comparison Summary
-    if comp["items"]:
+    # 4. Transparent Price Comparison Summary (omit once transport & hotel are already booked)
+    if comp["items"] and not is_booked:
         _add_block(_doc_divider_block())
         _add_heading("跨平台比价与预算摘要", level=2)
         summary_children: list[dict[str, Any]] = []
@@ -1896,7 +1904,6 @@ def sync_trip_to_feishu(
                 sync_state["bitable_tables"][tkey] = table_id
             inserted = client.add_bitable_records(app_token, table_id, tdef["records"])
             table_summary[tkey] = {"table_id": table_id, "inserted": inserted}
-
         bt_perm_res: dict[str, Any] = {"granted": bool(sync_state.get("bitable_permission_granted_for"))}
         target_rid = str(feishu_cfg.get("chat_id") or "").strip()
         target_rtype = str(feishu_cfg.get("receive_id_type") or "chat_id").strip()
