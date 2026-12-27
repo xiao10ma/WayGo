@@ -1051,10 +1051,10 @@ def build_rich_doc_spec(
                     heading_label += f"（{place}）"
                 _add_heading(heading_label, level=3)
 
-                # Compact metadata & action bar: Type · Time ｜ Map Nav · Xiaohongshu
+                # Compact action bar: Time (if shown) ｜ Map Nav · Xiaohongshu (no redundant 漫游/食味 labels)
                 meta_runs: list[dict[str, Any]] = []
-                meta_head = f"{type_tag} · {t}" if t else type_tag
-                meta_runs.append(_doc_run(meta_head, bold=True))
+                if t:
+                    meta_runs.append(_doc_run(t, bold=True))
 
                 nav_query = place or title
                 sp = stop_meta_lookup.get((idx, orig_seq)) or {}
@@ -1069,7 +1069,8 @@ def build_rich_doc_spec(
                         scope=scope,
                     )
                     nav_link_count += 1
-                    meta_runs.append(_doc_run("  ｜  "))
+                    if meta_runs:
+                        meta_runs.append(_doc_run("  ｜  "))
                     meta_runs.append(_doc_run(nav["primary_label"], bold=True, link_url=nav["primary_url"]))
                     if itype not in ("station", "train", "airport", "flight"):
                         raw_xhs = str(
