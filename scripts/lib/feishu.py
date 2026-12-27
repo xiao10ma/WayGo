@@ -13,6 +13,7 @@ import datetime as dt
 import hashlib
 import json
 import mimetypes
+import re
 import urllib.error
 import urllib.parse
 import urllib.request
@@ -458,19 +459,41 @@ class FeishuClient:
             raise FeishuError("Feishu doc media upload did not return file_token.")
         return file_token
 
-    def append_doc_image(self, doc_id: str, image_path: str | Path) -> str:
-        """Insert a local PNG image into a Feishu Docx (3-step create -> upload -> replace_image)."""
+    def append_doc_image(
+        self,
+        doc_id: str,
+        image_path: str | Path,
+        *,
+        width: int | None = None,
+        align: int = 1,
+    ) -> str:
+        """Insert a local image into a Feishu Docx with optional display width & alignment."""
         created = self.append_doc_blocks(doc_id, [{"block_type": 27, "image": {}}])
         image_block_id = (created[0] or {}).get("block_id", "") if created else ""
         if not image_block_id:
             raise FeishuError("创建云文档图片占位块失败，未返回 block_id。")
         try:
             file_token = self.upload_doc_media(image_path, parent_node=image_block_id, parent_type="docx_image")
-            self._request(
-                "PATCH",
-                f"/open-apis/docx/v1/documents/{doc_id}/blocks/{image_block_id}",
-                body={"replace_image": {"token": file_token}},
-            )
+            replace_payload: dict[str, Any] = {"token": file_token}
+            if width and int(width) > 0:
+                replace_payload["width"] = int(width)
+            if align in (1, 2, 3):
+                replace_payload["align"] = int(align)
+            try:
+                self._request(
+                    "PATCH",
+                    f"/open-apis/docx/v1/documents/{doc_id}/blocks/{image_block_id}",
+                    body={"replace_image": replace_payload},
+                )
+            except FeishuError:
+                if len(replace_payload) > 1:
+                    self._request(
+                        "PATCH",
+                        f"/open-apis/docx/v1/documents/{doc_id}/blocks/{image_block_id}",
+                        body={"replace_image": {"token": file_token}},
+                    )
+                else:
+                    raise
             return file_token
         except FeishuError:
             # Best-effort cleanup so failed media uploads do not leave an empty image placeholder
@@ -552,7 +575,12 @@ class FeishuClient:
                     continue
                 _flush()
                 try:
-                    self.append_doc_image(doc_id, img_path)
+                    self.append_doc_image(
+                        doc_id,
+                        img_path,
+                        width=op.get("width"),
+                        align=int(op.get("align", 1)),
+                    )
                     images_embedded += 1
                     blocks_written += 1
                 except FeishuError as exc:
@@ -914,11 +942,13 @@ def build_rich_doc_spec(
 
         for idx, day in enumerate(itinerary, start=1):
             date_str = day.get("date", "")
+            short_date = date_str[5:] if len(date_str) == 10 else date_str
             theme = day.get("theme", "")
-            day_title = f"Day {idx}" + (f"｜{date_str}" if date_str else "") + (f" · {theme}" if theme else "")
-            _add_heading(day_title, level=3)
+            day_title = f"Day {idx}" + (f" · {short_date}" if short_date else "") + (f"｜{theme}" if theme else "")
+            _add_block(_doc_divider_block())
+            _add_heading(day_title, level=2)
 
-            # Embed this day's vertical journal poster (or route map PNG) right under the Day header
+            # Overview: embed this day's clean route map PNG right under the Day header
             day_map = map_by_day.get(idx)
             if day_map and day_map.get("png_path"):
                 ops.append(
@@ -927,6 +957,8 @@ def build_rich_doc_spec(
                         "day_index": idx,
                         "label": day_map.get("day_label") or day_title,
                         "png_path": day_map["png_path"],
+                        "width": 640,
+                        "align": 2,
                     }
                 )
                 embedded_map_count += 1
@@ -944,18 +976,17 @@ def build_rich_doc_spec(
                 itype = str(item.get("type") or "spot")
                 type_tag = _STOP_TYPE_TAGS.get(itype, "站点")
 
-                runs: list[dict[str, Any]] = []
-                if style == "p":
-                    runs.append(_doc_run(f"{stop_idx}. [{type_tag}] "))
-                else:
-                    runs.append(_doc_run(f"[{type_tag}] "))
-                if t:
-                    runs.append(_doc_run(f"{t} ", bold=True))
-                runs.append(_doc_run(title, bold=True))
+                # Clean editorial numbered sub-heading (indexed in Feishu TOC for 1-tap jump)
+                heading_label = f"{stop_idx:02d} · {title}"
                 if place and place != title and place not in title:
-                    runs.append(_doc_run(f"（{place}）"))
+                    heading_label += f"（{place}）"
+                _add_heading(heading_label, level=3)
 
-                # Append one-tap navigation & verified real Xiaohongshu post link (never a search URL)
+                # Compact metadata & action bar: Type · Time ｜ Map Nav · Xiaohongshu
+                meta_runs: list[dict[str, Any]] = []
+                meta_head = f"{type_tag} · {t}" if t else type_tag
+                meta_runs.append(_doc_run(meta_head, bold=True))
+
                 nav_query = place or title
                 sp = stop_meta_lookup.get((idx, orig_seq)) or {}
                 if nav_query:
@@ -969,8 +1000,8 @@ def build_rich_doc_spec(
                         scope=scope,
                     )
                     nav_link_count += 1
-                    runs.append(_doc_run("  "))
-                    runs.append(_doc_run(nav["primary_label"], bold=True, link_url=nav["primary_url"]))
+                    meta_runs.append(_doc_run("  ｜  "))
+                    meta_runs.append(_doc_run(nav["primary_label"], bold=True, link_url=nav["primary_url"]))
                     if itype not in ("station", "train", "airport", "flight"):
                         raw_xhs = str(
                             item.get("xhs_url")
@@ -991,18 +1022,15 @@ def build_rich_doc_spec(
                                 real_xhs_url = normalize_xhs_post_url(cached_post["url"])
                         if real_xhs_url:
                             xhs_post_link_count += 1
-                            runs.append(_doc_run(" · "))
-                            runs.append(_doc_run("小红书实拍", link_url=real_xhs_url))
+                            meta_runs.append(_doc_run(" · "))
+                            meta_runs.append(_doc_run("小红书实拍", link_url=real_xhs_url))
 
-                if style == "p":
-                    _add_block(_doc_text_block(runs))
-                else:
-                    _add_block(_doc_bullet_block(runs))
+                _add_block(_doc_text_block(meta_runs))
 
                 if note:
-                    _add_block(_doc_text_block([_doc_run(f"    {note}", italic=True)]))
+                    _add_block(_doc_text_block([_doc_run(note)]))
 
-                # Always embed per-stop real preview photo under the stop for Overview+Detail ("总分结构")
+                # Compact per-stop preview photo (half-width 360px for effortless scrolling)
                 if sp.get("photo_local_path") and Path(sp["photo_local_path"]).is_file():
                     ops.append(
                         {
@@ -1010,6 +1038,8 @@ def build_rich_doc_spec(
                             "day_index": idx,
                             "label": title,
                             "png_path": sp["photo_local_path"],
+                            "width": 360,
+                            "align": 1,
                         }
                     )
                     embedded_map_count += 1
@@ -1038,11 +1068,12 @@ def build_rich_doc_spec(
         _add_heading("抢票、预约与出发提醒", level=2)
         rem_blocks: list[dict[str, Any]] = []
         for r in reminders:
-            ts = str(r.get("start_time", ""))[:16].replace("T", " ")
+            ts = str(r.get("start_time", ""))[5:16].replace("T", " ")
+            clean_title = re.sub(r"^\[WayGo[^\]]*\]\s*", "", str(r.get("title", ""))).strip()
             desc_first = str(r.get("description") or "").splitlines()[0] if r.get("description") else ""
-            runs = [_doc_run(f"{ts} ", bold=True), _doc_run(str(r.get("title", "")), bold=True)]
+            runs = [_doc_run(f"{ts}  ", bold=True), _doc_run(clean_title, bold=True)]
             if desc_first:
-                runs.append(_doc_run(f"：{desc_first}"))
+                runs.append(_doc_run(f" — {desc_first}"))
             rem_blocks.append(_doc_bullet_block(runs))
         _add_callout(rem_blocks, background_color=1, border_color=1, emoji_id="")
 
