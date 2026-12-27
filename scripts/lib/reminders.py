@@ -94,10 +94,7 @@ def generate_reminders(trip: dict[str, Any], tz_offset: str = "+08:00") -> list[
             "end_time": _iso_local(d3, "09:30", tz_offset),
             "alert_before_min": 15,
             "description": (
-                f"请打开对话或运行 `waygo.py monitor --trip {trip['trip_id']}`：\n"
-                "1) 复查最新逐日天气，确认雨天/降温是否需要切换室内 Plan B；\n"
-                "2) 核对酒店免费取消截止前是否有更低价格；\n"
-                "3) 确认景区/餐厅预约状态。"
+                "复查最新逐日天气（确认雨天/降温是否需要切换室内 Plan B），核对酒店免费取消截止前是否有更低价格及景区/餐厅预约状态。"
             ),
         }
     )
