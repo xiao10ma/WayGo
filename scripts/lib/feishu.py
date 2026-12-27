@@ -978,16 +978,6 @@ def build_rich_doc_spec(
                 ]
             )
         )
-    overview_blocks.append(
-        _doc_text_block(
-            [
-                _doc_run(
-                    "使用提示：右下角目录可按天快切 · 每站附地图一键导航与小红书真实笔记 · 底部打包清单支持直接勾选",
-                    italic=True,
-                )
-            ]
-        )
-    )
     _add_callout(overview_blocks, background_color=2, border_color=2, emoji_id="")
 
     # 2. Day-by-Day Itinerary: Overview Route Map + Native Stop List with Per-Stop Preview Photos & Real XHS Links
@@ -1006,9 +996,6 @@ def build_rich_doc_spec(
 
     itinerary = trip.get("itinerary") or []
     if itinerary:
-        _add_block(_doc_divider_block())
-        _add_heading("每日漫游手账（导航与实拍笔记）", level=2)
-
         for idx, day in enumerate(itinerary, start=1):
             date_str = day.get("date", "")
             short_date = date_str[5:] if len(date_str) == 10 else date_str
