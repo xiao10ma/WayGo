@@ -647,12 +647,12 @@ if (suburbanHubs.length) {
     const h = grp.primary;
     const slot = h.hub_edge_slot || "top-left";
     const arrow = slotArrows[slot] || "↖";
-    const icon = (TYPE_META[h.type] || TYPE_META.station).icon;
+    const iconKey = (TYPE_META[h.type] || TYPE_META.station).iconKey;
     const estMin = Math.max(10, Math.round((h.hub_distance_km || 8) * 1.3 / 28 * 60));
     const pill = document.createElement("div");
     pill.className = "suburban-hub-pill";
     pill.style.cssText = slotPos[slot] || slotPos["top-left"];
-    pill.innerHTML = `<span style="font-size:14px;font-weight:800;color:#5a7d9a">${arrow}</span><span class="suburban-hub-badge">${grp.seqs.join("/")}</span><div><div style="font-weight:700">${icon} ${escapeHtml(h.short_name || h.name)}</div><div class="suburban-hub-meta">${escapeHtml(h.hub_direction_zh || "")}约 ${h.hub_distance_km || ""} km · 打车约 ${estMin} 分钟</div></div>`;
+    pill.innerHTML = `<span style="font-size:14px;font-weight:800;color:#5a7d9a">${arrow}</span><span class="suburban-hub-badge">${grp.seqs.join("/")}</span><div><div style="font-weight:700">${svgIcon(iconKey, 12)} ${escapeHtml(h.short_name || h.name)}</div><div class="suburban-hub-meta">${escapeHtml(h.hub_direction_zh || "")}约 ${h.hub_distance_km || ""} km · 打车约 ${estMin} 分钟</div></div>`;
     mapWrap.appendChild(pill);
     for (const sq of grp.seqs) hubPillElements.set(sq, pill);
   }
@@ -691,11 +691,11 @@ function renderSvgFallback() {
   for (const s of plotted) {
     const [x, y] = project(s.map_lat, s.map_lng);
     const c = stopColor(s);
-    const icon = (TYPE_META[s.type] || TYPE_META.other).icon;
+    const tm = TYPE_META[s.type] || TYPE_META.other;
     out += `<circle cx="${x}" cy="${y}" r="16" fill="${c}" stroke="#fffdf9" stroke-width="3"/>`;
     out += `<text x="${x}" y="${y + 5}" text-anchor="middle" fill="#fff" font-size="12.5" font-weight="800">${s.seq}</text>`;
     out += `<rect x="${x + 20}" y="${y - 13}" rx="8" ry="8" width="${Math.min(220, (s.short_name || s.name).length * 13 + 34)}" height="26" fill="rgba(255,253,249,0.96)" stroke="#e7d4be"/>`;
-    out += `<text x="${x + 28}" y="${y + 4}" fill="#3a2e28" font-size="11.5" font-weight="700">${icon} ${escapeHtml(s.short_name || s.name)}</text>`;
+    out += `<text x="${x + 28}" y="${y + 4}" fill="#3a2e28" font-size="11.5" font-weight="700">[${tm.label}] ${escapeHtml(s.short_name || s.name)}</text>`;
   }
   svg.innerHTML = out;
 }
@@ -1030,9 +1030,9 @@ if (typeof L === "undefined" || !plotted.length) {
       ];
       for (const dp of displayPts) {
         const s = dp.item.primary;
-        const icon = (TYPE_META[s.type] || TYPE_META.other).icon;
-        const labelText = `${icon} ${s.short_name || s.name}`;
-        const estW = measureLabelW(labelText);
+        const iconKey = (TYPE_META[s.type] || TYPE_META.other).iconKey;
+        const rawLabel = s.short_name || s.name;
+        const estW = measureLabelW(rawLabel) + 18;
         const estH = 26;
 
         let bestChoice = null;
@@ -1064,7 +1064,7 @@ if (typeof L === "undefined" || !plotted.length) {
           zIndexOffset: 760,
           icon: L.divIcon({
             className: "",
-            html: `<div class="wg-callout">${escapeHtml(labelText)}</div>`,
+            html: `<div class="wg-callout">${svgIcon(iconKey, 12)} ${escapeHtml(rawLabel)}</div>`,
           }),
         }).addTo(map);
         dynamicMarkers.push(mk);
