@@ -724,6 +724,20 @@ class WayGoTestSuite(unittest.TestCase):
         # Verify booked-status doc omits obsolete quotes, booking reminders, and station/hotel rows
         booked_trip = json.loads(json.dumps(trip))
         booked_trip["status"] = "booked"
+        booked_rems = generate_reminders(
+            booked_trip,
+            now=dt.datetime.fromisoformat("2026-12-26T10:00:00+08:00"),
+        )
+        booked_rem_keys = [r["key"] for r in booked_rems]
+        self.assertNotIn("train-release-outbound", booked_rem_keys)
+        self.assertNotIn("train-release-return", booked_rem_keys)
+        # Also verify past reminders are dropped for upcoming unbooked trips
+        upcoming_rems = generate_reminders(
+            trip,
+            now=dt.datetime.fromisoformat("2026-12-26T10:00:00+08:00"),
+        )
+        self.assertNotIn("train-release-outbound", [r["key"] for r in upcoming_rems])
+        self.assertIn("pretrip-d1-packing", [r["key"] for r in upcoming_rems])
         booked_spec = build_rich_doc_spec(booked_trip, bitable_url="https://feishu.cn/base/app_demo")
         booked_json = json.dumps(booked_spec, ensure_ascii=False)
         self.assertNotIn("跨平台比价与预算摘要", booked_json)

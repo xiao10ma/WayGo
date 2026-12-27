@@ -20,12 +20,19 @@ def _shift_iso(date_str: str, hm: str, delta_minutes: int, tz_offset: str = "+08
     )
 
 
-def generate_reminders(trip: dict[str, Any], tz_offset: str = "+08:00") -> list[dict[str, Any]]:
+def generate_reminders(
+    trip: dict[str, Any],
+    tz_offset: str = "+08:00",
+    *,
+    now: dt.datetime | None = None,
+    include_past: bool = False,
+) -> list[dict[str, Any]]:
     """Reverse-calculate all pre-trip & in-trip reminders (Feishu Calendar ready)."""
     start_date = dt.date.fromisoformat(trip["start_date"])
     end_date = dt.date.fromisoformat(trip["end_date"])
     dest = trip.get("destination", "目的地")
     scope = trip.get("scope", "domestic")
+    is_booked = str(trip.get("status") or "").strip().lower() == "booked"
     reminders: list[dict[str, Any]] = []
 
     # 1. International passport / visa / eSIM checks
@@ -55,8 +62,8 @@ def generate_reminders(trip: dict[str, Any], tz_offset: str = "+08:00") -> list[
             }
         )
 
-    # 2. 12306 ticket release (15 days before departure, domestic)
-    if scope == "domestic":
+    # 2. 12306 ticket release (15 days before departure, domestic; skip when already booked)
+    if scope == "domestic" and not is_booked:
         d15_out = (start_date - dt.timedelta(days=15)).isoformat()
         reminders.append(
             {
@@ -203,6 +210,24 @@ def generate_reminders(trip: dict[str, Any], tz_offset: str = "+08:00") -> list[
                 )
 
     reminders.sort(key=lambda r: r["start_time"])
+    # For upcoming trips, automatically drop past booking/ticket-release reminders
+    # (keep pre-trip packing/departure reminders even if planning late the night before)
+    if not include_past:
+        ref_now = now or dt.datetime.now().astimezone()
+        if start_date >= ref_now.date():
+            filtered: list[dict[str, Any]] = []
+            for r in reminders:
+                if str(r.get("category") or "") == "booking":
+                    try:
+                        st = dt.datetime.fromisoformat(r["start_time"])
+                        if st.tzinfo is None and ref_now.tzinfo is not None:
+                            st = st.replace(tzinfo=ref_now.tzinfo)
+                        if st < ref_now:
+                            continue
+                    except ValueError:
+                        pass
+                filtered.append(r)
+            reminders = filtered
     return reminders
 
 
