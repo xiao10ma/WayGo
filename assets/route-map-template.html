@@ -422,6 +422,14 @@
     display: inline-block;
     box-shadow: 0 2px 8px rgba(105, 65, 38, 0.12);
   }
+  .ic {
+    display: inline-block;
+    vertical-align: -0.16em;
+    flex-shrink: 0;
+  }
+  .brand-pill .ic, .meta-chip .ic, .strip-node .ic, .stop-name .ic, .legend-item .ic, .wg-leg-chip .ic {
+    margin-right: 3px;
+  }
   .wg-leg-chip-hub {
     background: rgba(244, 249, 253, 0.96);
     color: #3b5d7a;
@@ -433,7 +441,7 @@
 <header>
   <div class="header-top">
     <div class="brand-title">
-      <span class="brand-pill" id="brand-pill">✦ WayGo 漫游手账</span>
+      <span class="brand-pill" id="brand-pill">WayGo 漫游手账</span>
       <h1 id="trip-title">行程动线可视化地图</h1>
     </div>
     <div class="meta-line" id="trip-meta"></div>
@@ -448,11 +456,11 @@
   </div>
   <aside>
     <div class="aside-header">
-      <h2>🧭 顺路动线手账</h2>
+      <h2 id="aside-heading">顺路动线手账</h2>
       <span class="aside-badge" id="stop-count"></span>
     </div>
     <div class="timeline" id="timeline"></div>
-    <div class="aside-footer">WayGo · 慢慢逛、不赶路、少走回头路 ☀️</div>
+    <div class="aside-footer">WayGo · 慢慢逛、不赶路、少走回头路</div>
   </aside>
 </main>
 
@@ -460,16 +468,37 @@
 <script>
 const DATA = __WAYGO_MAP_DATA__;
 
+// Bespoke Editorial Inline SVG Icon & Logo System (Zero Emoji)
+const ICON_PATHS = {
+  logo: '<circle cx="12" cy="12" r="9"/><path d="m15.8 8.2-2.2 5.4-5.4 2.2 2.2-5.4 5.4-2.2Z"/>',
+  train: '<rect x="5" y="3.5" width="14" height="13.5" rx="3"/><path d="M5 10.5h14"/><circle cx="8.5" cy="13.8" r="1" fill="currentColor" stroke="none"/><circle cx="15.5" cy="13.8" r="1" fill="currentColor" stroke="none"/><path d="m8 17-2 3.5m10-3.5 2 3.5M7.5 19.5h9"/>',
+  plane: '<path d="M17.8 19.2 16 11l3.5-3.5C21 6 21.5 4 21 3c-1-.5-3 0-4.5 1.5L13 8 4.8 6.2c-.5-.1-.9.1-1.1.5l-.3.5c-.2.5-.1 1 .3 1.3L9 12l-2 3H4l-1 1 3 2 2 3 1-1v-3l3-2 3.5 5.3c.3.4.8.5 1.3.3l.5-.2c.4-.3.6-.7.5-1.2Z"/>',
+  hotel: '<path d="M3 18v-8a2 2 0 0 1 2-2h14a2 2 0 0 1 2 2v8"/><path d="M3 14h18"/><path d="M6 11.5h4a1.5 1.5 0 0 1 1.5 1.5V14H6v-2.5Z"/><path d="M3 18v2m18-2v2"/>',
+  food: '<path d="M4 11h16a7 7 0 0 1-7 7h-2a7 7 0 0 1-7-7Z"/><path d="M8.5 18.5 7.5 20.5m8-2 1 2"/><path d="M9 7.5c0-1.1.8-1.6.8-2.7M12 7.5c0-1.1.8-1.6.8-2.7M15 7.5c0-1.1.8-1.6.8-2.7"/>',
+  spot: '<path d="M12 21s-6.5-5.6-6.5-11a6.5 6.5 0 1 1 13 0c0 5.4-6.5 11-6.5 11Z"/><circle cx="12" cy="10" r="2.3"/>',
+  calendar: '<rect x="3.5" y="4.5" width="17" height="16" rx="2.5"/><path d="M3.5 9.5h17M8 2.8v3.2M16 2.8v3.2"/>',
+  route: '<circle cx="6" cy="18" r="2.2"/><circle cx="18" cy="6" r="2.2"/><path d="M8.2 18h3.3a3.5 3.5 0 0 0 0-7h-1a3.5 3.5 0 0 1 0-7h5.3"/>',
+  walk: '<circle cx="13" cy="4.5" r="1.6"/><path d="m10 20 1.8-5.2 2.2 2v3.2"/><path d="M9.5 11.5 12 8.5l2.8 2.2 2.2.8"/><path d="m11.5 13-2.5 3.5"/>',
+  car: '<path d="M5 11.5 6.8 7a2 2 0 0 1 1.9-1.3h6.6a2 2 0 0 1 1.9 1.3l1.8 4.5"/><rect x="3.5" y="11.5" width="17" height="5.5" rx="1.8"/><circle cx="7.2" cy="14.3" r="1" fill="currentColor" stroke="none"/><circle cx="16.8" cy="14.3" r="1" fill="currentColor" stroke="none"/><path d="M5.5 17v1.8m13-1.8v1.8"/>',
+  arrowRight: '<path d="M5 12h14m-5-5 5 5-5 5"/>',
+};
+
+function svgIcon(name, size) {
+  const s = size || 13;
+  const body = ICON_PATHS[name] || ICON_PATHS.spot;
+  return `<svg class="ic" width="${s}" height="${s}" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">${body}</svg>`;
+}
+
 const DAY_COLORS = ["#de755a", "#4c9a8b", "#9b72aa", "#d46a7e", "#6088a8", "#88a45c"];
 const TYPE_META = {
-  station: { icon: "🚄", label: "车站", color: "#5a7d9a", cls: "tag-station" },
-  airport: { icon: "✈️", label: "机场", color: "#5a7d9a", cls: "tag-station" },
-  train:   { icon: "🚄", label: "高铁", color: "#5a7d9a", cls: "tag-station" },
-  flight:  { icon: "✈️", label: "航班", color: "#5a7d9a", cls: "tag-station" },
-  hotel:   { icon: "🏨", label: "酒店锚点", color: "#df9a3c", cls: "tag-hotel" },
-  food:    { icon: "🍜", label: "美食", color: "#d66853", cls: "tag-food" },
-  spot:    { icon: "📍", label: "景点", color: "#4c9a8b", cls: "tag-spot" },
-  other:   { icon: "📌", label: "行程点", color: "#7a685c", cls: "tag-spot" },
+  station: { iconKey: "train", label: "车站", color: "#5a7d9a", cls: "tag-station" },
+  airport: { iconKey: "plane", label: "机场", color: "#5a7d9a", cls: "tag-station" },
+  train:   { iconKey: "train", label: "高铁", color: "#5a7d9a", cls: "tag-station" },
+  flight:  { iconKey: "plane", label: "航班", color: "#5a7d9a", cls: "tag-station" },
+  hotel:   { iconKey: "hotel", label: "酒店锚点", color: "#df9a3c", cls: "tag-hotel" },
+  food:    { iconKey: "food",  label: "美食", color: "#d66853", cls: "tag-food" },
+  spot:    { iconKey: "spot",  label: "景点", color: "#4c9a8b", cls: "tag-spot" },
+  other:   { iconKey: "route", label: "行程点", color: "#7a685c", cls: "tag-spot" },
 };
 
 function stopColor(stop) {
@@ -488,17 +517,20 @@ const focusDay = DATA.day_index || null;
 const brandPillEl = document.getElementById("brand-pill");
 if (focusDay) {
   const focusColor = DAY_COLORS[(focusDay - 1) % DAY_COLORS.length];
-  brandPillEl.textContent = `✦ WayGo · Day ${focusDay} 漫游手账`;
+  brandPillEl.innerHTML = `${svgIcon("logo", 14)}WayGo · Day ${focusDay} 漫游手账`;
   brandPillEl.style.background = focusColor;
   brandPillEl.style.boxShadow = `0 2px 8px ${focusColor}4d`;
+} else {
+  brandPillEl.innerHTML = `${svgIcon("logo", 14)}WayGo 漫游手账`;
 }
+document.getElementById("aside-heading").innerHTML = `${svgIcon("route", 16)}顺路动线手账`;
 document.getElementById("trip-title").textContent = DATA.title || "WayGo 行程动线手账";
 const metaParts = [];
-if (DATA.origin && DATA.destination) metaParts.push(`🚂 ${DATA.origin} → ${DATA.destination}`);
-if (DATA.day_date) metaParts.push(`📅 ${DATA.day_date}`);
-else if (DATA.start_date && DATA.end_date) metaParts.push(`📅 ${DATA.start_date} ~ ${DATA.end_date}`);
-if (DATA.hotel_name) metaParts.push(`🏨 ${DATA.hotel_name}`);
-document.getElementById("trip-meta").innerHTML = metaParts.map(x => `<span class="meta-chip">${escapeHtml(x)}</span>`).join("");
+if (DATA.origin && DATA.destination) metaParts.push({ icon: "train", text: `${DATA.origin} → ${DATA.destination}` });
+if (DATA.day_date) metaParts.push({ icon: "calendar", text: DATA.day_date });
+else if (DATA.start_date && DATA.end_date) metaParts.push({ icon: "calendar", text: `${DATA.start_date} ~ ${DATA.end_date}` });
+if (DATA.hotel_name) metaParts.push({ icon: "hotel", text: DATA.hotel_name });
+document.getElementById("trip-meta").innerHTML = metaParts.map(x => `<span class="meta-chip">${svgIcon(x.icon, 13)}${escapeHtml(x.text)}</span>`).join("");
 
 const allStops = DATA.stops || [];
 document.getElementById("stop-count").textContent = focusDay ? `Day ${focusDay} · 共 ${allStops.length} 站` : `共 ${allStops.length} 站`;
@@ -508,9 +540,9 @@ const stripLimit = focusDay ? 9 : 7;
 const stripStops = allStops.slice(0, stripLimit);
 stripEl.innerHTML = stripStops.map((s, idx) => {
   const c = stopColor(s);
-  const icon = (TYPE_META[s.type] || TYPE_META.other).icon;
-  const arrow = idx < stripStops.length - 1 ? `<span class="strip-arrow">➜</span>` : (allStops.length > stripLimit ? `<span class="strip-arrow">➜ …</span>` : "");
-  return `<span class="strip-node"><span class="strip-num" style="background:${c}">${s.seq}</span>${icon} ${escapeHtml(s.short_name || s.name)}</span>${arrow}`;
+  const iconKey = (TYPE_META[s.type] || TYPE_META.other).iconKey;
+  const arrow = idx < stripStops.length - 1 ? `<span class="strip-arrow">${svgIcon("arrowRight", 12)}</span>` : (allStops.length > stripLimit ? `<span class="strip-arrow">${svgIcon("arrowRight", 12)}…</span>` : "");
+  return `<span class="strip-node"><span class="strip-num" style="background:${c}">${s.seq}</span>${svgIcon(iconKey, 12)}${escapeHtml(s.short_name || s.name)}</span>${arrow}`;
 }).join("");
 
 // 2. Right-Hand Cozy Timeline
@@ -544,7 +576,7 @@ for (const grp of byDay.values()) {
         <div class="stop-body">
           <div class="stop-top">
             ${s.time ? `<span class="stop-time">${escapeHtml(s.time)}</span>` : ""}
-            <span class="stop-name">${tm.icon} ${escapeHtml(s.name)}</span>
+            <span class="stop-name">${svgIcon(tm.iconKey, 13)}${escapeHtml(s.name)}</span>
             <span class="tag ${tm.cls}">${tm.label}</span>
           </div>
           ${s.note ? `<div class="stop-note">${escapeHtml(s.note)}</div>` : ""}
@@ -565,10 +597,10 @@ const hasHotelOnMap = allStops.some(s => s.type === "hotel");
 const hasHubOnMap = allStops.some(s => s.type === "station" || s.type === "airport" || s.type === "train" || s.type === "flight");
 const legendItems = [];
 if (hasHotelOnMap) {
-  legendItems.push(`<span class="legend-item"><span class="legend-dot" style="background:#df9a3c"></span>🏨 酒店锚点</span>`);
+  legendItems.push(`<span class="legend-item"><span class="legend-dot" style="background:#df9a3c"></span>${svgIcon("hotel", 12)}酒店锚点</span>`);
 }
 if (hasHubOnMap) {
-  legendItems.push(`<span class="legend-item"><span class="legend-dot" style="background:#5a7d9a"></span>🚄 车站/机场</span>`);
+  legendItems.push(`<span class="legend-item"><span class="legend-dot" style="background:#5a7d9a"></span>${svgIcon("train", 12)}车站/机场</span>`);
 }
 legendItems.push(
   `<span class="legend-item"><svg width="26" height="10" style="vertical-align:middle"><line x1="1" y1="5" x2="18" y2="5" stroke="${primaryDayColor}" stroke-width="2.6" stroke-dasharray="4 3" stroke-linecap="round"/><path d="M16 1.5 L24 5 L16 8.5 Z" fill="${primaryDayColor}"/></svg>步行</span>`,
@@ -809,17 +841,16 @@ if (typeof L === "undefined" || !plotted.length) {
 
     function formatShortLegPill(stop) {
       const txt = stop.leg_to_next_short || "";
-      if (!txt) return "";
+      if (!txt) return null;
       const m = txt.match(/(步行|打车|约)(\d+)m/);
       if (m) {
         const isWalk = m[1] === "步行" || (m[1] === "约" && stop.dist_to_next_km && stop.dist_to_next_km <= 1.5);
-        return `${isWalk ? "🚶" : "🚕"} ${m[2]}分`;
+        return { icon: isWalk ? "walk" : "car", text: `${m[2]}分` };
       }
       if (stop.dist_to_next_km) {
-        const icon = stop.dist_to_next_km <= 1.5 ? "🚶" : "🚕";
-        return `${icon} ${stop.dist_to_next_km.toFixed(1)}km`;
+        return { icon: stop.dist_to_next_km <= 1.5 ? "walk" : "car", text: `${stop.dist_to_next_km.toFixed(1)}km` };
       }
-      return "";
+      return null;
     }
 
     function renderAll() {
@@ -924,9 +955,9 @@ if (typeof L === "undefined" || !plotted.length) {
           routeBoxes.push({ x1: sp.x - 14, y1: sp.y - 14, x2: sp.x + 14, y2: sp.y + 14 });
         }
 
-        const pillTxt = formatShortLegPill(a);
-        if (pillTxt && arc.dist >= 88) {
-          legPillCandidates.push({ pt: arc.midPt, text: pillTxt, isHub: false });
+        const pillLeg = formatShortLegPill(a);
+        if (pillLeg && arc.dist >= 88) {
+          legPillCandidates.push({ pt: arc.midPt, text: pillLeg.text, icon: pillLeg.icon, isHub: false });
         }
       }
 
@@ -974,9 +1005,9 @@ if (typeof L === "undefined" || !plotted.length) {
         for (const sp of arc.samples) {
           routeBoxes.push({ x1: sp.x - 14, y1: sp.y - 14, x2: sp.x + 14, y2: sp.y + 14 });
         }
-        const hubTxt = formatShortLegPill(a) || "🚕 打车接驳";
+        const hubLeg = formatShortLegPill(a) || { icon: "car", text: "打车接驳" };
         if (arc.dist >= 110) {
-          legPillCandidates.push({ pt: arc.midPt, text: hubTxt, isHub: true });
+          legPillCandidates.push({ pt: arc.midPt, text: hubLeg.text, icon: hubLeg.icon, isHub: true });
         }
       }
 
@@ -1051,12 +1082,13 @@ if (typeof L === "undefined" || !plotted.length) {
           if (box.x1 < 8 || box.y1 < 8 || box.x2 > mapSize.x - 8 || box.y2 > mapSize.y - 8) continue;
           if (countOverlaps(box, solidBoxes) === 0) {
             solidBoxes.push(box);
+            const chipIcon = cand.icon ? svgIcon(cand.icon, 11) : "";
             const mk = L.marker(map.containerPointToLatLng([cx, cy]), {
               interactive: false,
               zIndexOffset: 680,
               icon: L.divIcon({
                 className: "",
-                html: `<span class="wg-leg-chip ${cand.isHub ? "wg-leg-chip-hub" : ""}">${escapeHtml(cand.text)}</span>`,
+                html: `<span class="wg-leg-chip ${cand.isHub ? "wg-leg-chip-hub" : ""}">${chipIcon}${escapeHtml(cand.text)}</span>`,
               }),
             }).addTo(map);
             dynamicMarkers.push(mk);
