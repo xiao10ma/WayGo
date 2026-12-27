@@ -893,8 +893,10 @@ def build_rich_doc_spec(
     )
     _add_callout(overview_blocks, background_color=2, border_color=2, emoji_id="")
 
-    # 2. Day-by-Day Itinerary with Embedded Posters/Maps, Real Stop Photos, XHS Real Posts & Nav Links
-    map_entries = _collect_route_map_images(trip, prefer_posters=True)
+    # 2. Day-by-Day Itinerary: Overview Route Map + Native Stop List with Per-Stop Preview Photos & Real XHS Links
+    map_entries = _collect_route_map_images(trip, prefer_posters=False)
+    if not map_entries:
+        map_entries = _collect_route_map_images(trip, prefer_posters=True)
     map_by_day: dict[int, dict[str, Any]] = {}
     for entry in map_entries:
         d_idx = int(entry.get("day_index") or 1)
