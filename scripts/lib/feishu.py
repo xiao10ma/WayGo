@@ -929,12 +929,12 @@ def build_rich_doc_spec(
                 )
                 embedded_map_count += 1
 
-            visible_items = [
-                it
-                for it in (day.get("items") or [])
+            visible_entries = [
+                (orig_seq, it)
+                for orig_seq, it in enumerate(day.get("items") or [], start=1)
                 if not (is_booked and str(it.get("type") or "spot") in ("station", "airport", "train", "flight", "hotel"))
             ]
-            for stop_idx, item in enumerate(visible_items, start=1):
+            for stop_idx, (orig_seq, item) in enumerate(visible_entries, start=1):
                 t = format_item_time(item, style)
                 title = str(item.get("title") or item.get("name") or "").strip()
                 place = str(item.get("place") or "").strip()
@@ -955,7 +955,7 @@ def build_rich_doc_spec(
 
                 # Append one-tap navigation & verified real Xiaohongshu post link (never a search URL)
                 nav_query = place or title
-                sp = stop_meta_lookup.get((idx, stop_idx)) or {}
+                sp = stop_meta_lookup.get((idx, orig_seq)) or {}
                 if nav_query:
                     nav = build_stop_nav_links(
                         title or nav_query,
@@ -1000,9 +1000,7 @@ def build_rich_doc_spec(
                 if note:
                     _add_block(_doc_text_block([_doc_run(f"    {note}", italic=True)]))
 
-                # Embed cached real attraction/food photo when not already using full photo posters
-                if day_map and day_map.get("kind") == "poster":
-                    continue
+                # Always embed per-stop real preview photo under the stop for Overview+Detail ("总分结构")
                 if sp.get("photo_local_path") and Path(sp["photo_local_path"]).is_file():
                     ops.append(
                         {
