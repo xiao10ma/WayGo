@@ -14,6 +14,7 @@ import hashlib
 import json
 import mimetypes
 import re
+import struct
 import urllib.error
 import urllib.parse
 import urllib.request
@@ -25,6 +26,64 @@ from .deeplinks import build_stop_nav_links
 from .photos import is_xiaohongshu_post_url, normalize_xhs_post_url, resolve_stop_xhs_post
 from .pricing import compare_quotes, current_quotes, selected_budget
 from .storage import format_item_time, resolve_planning_style
+
+
+def _read_image_dimensions(path: Path) -> tuple[int, int] | None:
+    """Read (width, height) from PNG, JPEG, or WebP headers using stdlib only."""
+    try:
+        data = path.read_bytes()
+    except OSError:
+        return None
+    if len(data) < 24:
+        return None
+    # PNG: 8-byte signature + IHDR chunk (width, height at bytes 16..24)
+    if data[:8] == b"\x89PNG\r\n\x1a\n" and data[12:16] == b"IHDR":
+        w, h = struct.unpack(">II", data[16:24])
+        return (w, h) if w > 0 and h > 0 else None
+    # WebP: RIFF....WEBP
+    if data[:4] == b"RIFF" and data[8:12] == b"WEBP" and len(data) >= 30:
+        chunk = data[12:16]
+        if chunk == b"VP8X" and len(data) >= 30:
+            w = 1 + int.from_bytes(data[24:27], "little")
+            h = 1 + int.from_bytes(data[27:30], "little")
+            return (w, h) if w > 0 and h > 0 else None
+        if chunk == b"VP8 " and len(data) >= 30:
+            w, h = struct.unpack("<HH", data[26:30])
+            w &= 0x3FFF
+            h &= 0x3FFF
+            return (w, h) if w > 0 and h > 0 else None
+        if chunk == b"VP8L" and len(data) >= 25:
+            bits = int.from_bytes(data[21:25], "little")
+            w = (bits & 0x3FFF) + 1
+            h = ((bits >> 14) & 0x3FFF) + 1
+            return (w, h) if w > 0 and h > 0 else None
+    # JPEG: walk SOF markers
+    if data[:2] == b"\xff\xd8":
+        i = 2
+        n = len(data)
+        while i + 9 < n:
+            if data[i] != 0xFF:
+                i += 1
+                continue
+            while i < n and data[i] == 0xFF:
+                i += 1
+            if i >= n:
+                break
+            marker = data[i]
+            i += 1
+            if marker in (0xD8, 0xD9, 0x01) or (0xD0 <= marker <= 0xD7):
+                continue
+            if i + 2 > n:
+                break
+            seg_len = struct.unpack(">H", data[i : i + 2])[0]
+            if seg_len < 2 or i + seg_len > n:
+                break
+            if marker in (0xC0, 0xC1, 0xC2, 0xC3, 0xC5, 0xC6, 0xC7, 0xC9, 0xCA, 0xCB, 0xCD, 0xCE, 0xCF):
+                if i + 7 <= n:
+                    h, w = struct.unpack(">HH", data[i + 3 : i + 7])
+                    return (w, h) if w > 0 and h > 0 else None
+            i += seg_len
+    return None
 
 
 class FeishuError(RuntimeError):
@@ -465,9 +524,10 @@ class FeishuClient:
         image_path: str | Path,
         *,
         width: int | None = None,
+        max_height: int | None = None,
         align: int = 1,
     ) -> str:
-        """Insert a local image into a Feishu Docx with optional display width & alignment."""
+        """Insert a local image into a Feishu Docx with exact proportional width & height."""
         created = self.append_doc_blocks(doc_id, [{"block_type": 27, "image": {}}])
         image_block_id = (created[0] or {}).get("block_id", "") if created else ""
         if not image_block_id:
@@ -475,8 +535,16 @@ class FeishuClient:
         try:
             file_token = self.upload_doc_media(image_path, parent_node=image_block_id, parent_type="docx_image")
             replace_payload: dict[str, Any] = {"token": file_token}
-            if width and int(width) > 0:
-                replace_payload["width"] = int(width)
+            dims = _read_image_dimensions(Path(image_path))
+            if width and int(width) > 0 and dims:
+                orig_w, orig_h = dims
+                target_w = min(int(width), orig_w) if orig_w > 0 else int(width)
+                target_h = max(1, round(target_w * orig_h / orig_w))
+                if max_height and target_h > int(max_height):
+                    target_h = int(max_height)
+                    target_w = max(1, round(target_h * orig_w / orig_h))
+                replace_payload["width"] = target_w
+                replace_payload["height"] = target_h
             if align in (1, 2, 3):
                 replace_payload["align"] = int(align)
             try:
@@ -579,6 +647,7 @@ class FeishuClient:
                         doc_id,
                         img_path,
                         width=op.get("width"),
+                        max_height=op.get("max_height"),
                         align=int(op.get("align", 1)),
                     )
                     images_embedded += 1
@@ -1030,7 +1099,7 @@ def build_rich_doc_spec(
                 if note:
                     _add_block(_doc_text_block([_doc_run(note)]))
 
-                # Compact per-stop preview photo (half-width 360px for effortless scrolling)
+                # Compact per-stop preview photo (proportional width<=360px, height<=260px, zero whitespace)
                 if sp.get("photo_local_path") and Path(sp["photo_local_path"]).is_file():
                     ops.append(
                         {
@@ -1039,6 +1108,7 @@ def build_rich_doc_spec(
                             "label": title,
                             "png_path": sp["photo_local_path"],
                             "width": 360,
+                            "max_height": 260,
                             "align": 1,
                         }
                     )
